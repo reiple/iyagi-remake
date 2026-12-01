@@ -216,6 +216,16 @@
             ><input id="auto-scroll" type="checkbox" checked /> 자동
             스크롤</label
           ><button
+            type="button"
+            class="icon-button"
+            id="text-help-toggle"
+            title="도움말"
+            aria-label="도움말"
+            aria-controls="text-help"
+            aria-expanded="false"
+          >
+            ?</button
+          ><button
             class="icon-button"
             data-close="text-dialog"
             aria-label="텍스트 화면 닫기"
@@ -224,52 +234,86 @@
           </button>
         </div>
       </div>
-      <div class="login-help" id="login-help" hidden>
-        <span
-          >자동 로그인이 진행되지 않으면 아래에서 안내에 따라 입력한 뒤 로그인
-          완료를 확인하세요.</span
-        ><button class="button small secondary" id="confirm-login">
-          로그인 완료 확인
-        </button>
-      </div>
-      <pre
-        id="terminal-output"
-        tabindex="0"
-        aria-label="서버 및 혼잣말 출력"
-      ></pre>
-      <form id="answer-form" class="answer-form" hidden>
-        <label for="answer-text" id="answer-prompt">혼잣말 입력</label>
-        <div class="input-row">
-          <input
-            id="answer-text"
-            autocomplete="off"
-            placeholder="혼잣말에 전달할 응답"
-          /><button class="button primary" type="submit">응답 보내기</button>
+      <div class="terminal-body">
+        <div class="terminal-main">
+          <div class="login-help" id="login-help" hidden>
+            <span
+              >자동 로그인이 진행되지 않으면 아래에서 안내에 따라 입력한 뒤
+              로그인 완료를 확인하세요.</span
+            ><button class="button small secondary" id="confirm-login">
+              로그인 완료 확인
+            </button>
+          </div>
+          <pre
+            id="terminal-output"
+            tabindex="0"
+            aria-label="서버 및 혼잣말 출력"
+          ></pre>
+          <form id="answer-form" class="answer-form" hidden>
+            <label for="answer-text" id="answer-prompt">혼잣말 입력</label>
+            <div class="input-row">
+              <input
+                id="answer-text"
+                autocomplete="off"
+                placeholder="혼잣말에 전달할 응답"
+              /><button class="button primary" type="submit">
+                응답 보내기
+              </button>
+            </div>
+          </form>
+          <form id="command-form" class="command-form">
+            <div class="command-caption">
+              <label for="command-input">게임 명령</label
+              ><label class="check-label"
+                ><input type="checkbox" id="command-secret" /> 비밀 입력</label
+              >
+            </div>
+            <div class="input-row">
+              <span class="command-prompt" aria-hidden="true">›</span
+              ><input
+                id="command-input"
+                autocomplete="off"
+                placeholder="명령을 입력하고 Enter를 누르세요"
+                maxlength="16000"
+              /><button class="button primary" type="submit" id="command-send">
+                전송 <span aria-hidden="true">↵</span>
+              </button>
+            </div>
+            <p id="command-hint" class="terminal-hint" aria-live="polite">
+              이 창을 닫아도 접속과 혼잣말 실행은 유지됩니다.
+            </p>
+          </form>
+          <p id="text-error" class="terminal-error" role="alert"></p>
         </div>
-      </form>
-      <form id="command-form" class="command-form">
-        <div class="command-caption">
-          <label for="command-input">게임 명령</label
-          ><label class="check-label"
-            ><input type="checkbox" id="command-secret" /> 비밀 입력</label
+        <aside
+          id="text-help"
+          class="terminal-help"
+          aria-labelledby="text-help-title"
+          hidden
+        >
+          <div class="terminal-help-heading">
+            <h2 id="text-help-title">도움말</h2>
+            <button
+              type="button"
+              class="icon-button"
+              id="text-help-close"
+              aria-label="도움말 닫기"
+            >
+              ×
+            </button>
+          </div>
+          <div
+            id="text-help-content"
+            class="terminal-help-content"
+            tabindex="0"
+            role="region"
+            aria-labelledby="text-help-title"
           >
-        </div>
-        <div class="input-row">
-          <span class="command-prompt" aria-hidden="true">›</span
-          ><input
-            id="command-input"
-            autocomplete="off"
-            placeholder="명령을 입력하고 Enter를 누르세요"
-            maxlength="16000"
-          /><button class="button primary" type="submit" id="command-send">
-            전송 <span aria-hidden="true">↵</span>
-          </button>
-        </div>
-        <p id="command-hint" class="terminal-hint" aria-live="polite">
-          이 창을 닫아도 접속과 혼잣말 실행은 유지됩니다.
-        </p>
-      </form>
-      <p id="text-error" class="terminal-error" role="alert"></p>
+            <p id="text-help-status" role="status"></p>
+            <article id="text-help-guide"></article>
+          </div>
+        </aside>
+      </div>
     </dialog>
 
     <dialog

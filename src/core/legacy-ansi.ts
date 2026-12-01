@@ -11,8 +11,16 @@ export function legacyForegroundColor(value: string): number | undefined {
   if (foregroundSgr[color] !== undefined) return color;
 }
 
+const literalForegroundSequence = /(\${1,2})#155=(\d{1,3})F/g;
+
+export function escapeLegacyForegroundText(text: string): string {
+  return text.replace(literalForegroundSequence, (token, _dollars, value) =>
+    legacyForegroundColor(value) === undefined ? token : "$" + token,
+  );
+}
+
 export function expandLegacyForeground(text: string): string {
-  return text.replace(/(\${1,2})#155=(\d{1,3})F/g, (token, dollars, value) => {
+  return text.replace(literalForegroundSequence, (token, dollars, value) => {
     const color = legacyForegroundColor(value);
     if (color === undefined) return token;
     return dollars === "$$" ? token.slice(1) : `\x9b=${color}F`;

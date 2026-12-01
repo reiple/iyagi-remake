@@ -148,6 +148,7 @@ export function createApp(options: AppOptions) {
         "/app.js": ["app.js", "text/javascript"],
         "/terminal-output.mjs": ["terminal-output.mjs", "text/javascript"],
         "/style.css": ["style.css", "text/css"],
+        "/tip.md": ["tip.md", "text/markdown"],
       };
       const file = staticFiles[url.pathname];
       if (method !== "GET" || !file)

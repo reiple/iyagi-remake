@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { Connection } from "../../src/core/connection";
 import {
+  escapeLegacyForegroundText,
   expandLegacyForeground,
   legacyForegroundToSgr,
 } from "../../src/core/legacy-ansi";
@@ -398,7 +399,8 @@ export class SessionManager {
     s.connection.send(command, recordable);
     if (!hidden) {
       const echo = recordable ? legacyForegroundToSgr(command) : text;
-      this.append(s, `\n> ${echo}${echo !== command ? "\x1b[39m" : ""}\n`);
+      const literal = escapeLegacyForegroundText(this.redact(s, echo, false));
+      this.append(s, `\n> ${literal}${echo !== command ? "\x1b[39m" : ""}\n`);
     }
     return recordable;
   }
@@ -411,7 +413,10 @@ export class SessionManager {
   }
   output(id: string) {
     const s = this.get(id);
-    return { character: this.view(s), text: this.redact(s, s.text) };
+    // Normalize the whole snapshot after masking, including codes split across TCP chunks.
+    const masked = this.redact(s, s.text);
+    const text = legacyForegroundToSgr(expandLegacyForeground(masked));
+    return { character: this.view(s), text: this.redact(s, text) };
   }
   remove(id: string) {
     const s = this.get(id);

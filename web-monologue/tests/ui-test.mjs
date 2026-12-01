@@ -359,6 +359,58 @@ test("Monologue browser commands, legacy ANSI colors and script controls", async
         ]);
         assert.notEqual(yellow, normal);
         assert.match(await terminal.textContent(), /서버 노란색서버 기본색/);
+
+        const socket = clients.get("첫째").socket;
+        socket.write(iconv.encode("$#155=1", "cp949"));
+        await terminal.getByText(/\$#155=1/).waitFor();
+        socket.write(
+          iconv.encode("14F문자열 노랑$#155=7F기본색 $#155=999F\r\n", "cp949"),
+        );
+        const textualColor = terminal
+          .locator(".terminal-fg-93")
+          .filter({ hasText: "문자열 노랑" });
+        await textualColor.waitFor({ timeout: 2000 });
+        assert.match(
+          await terminal.textContent(),
+          /문자열 노랑기본색 \$#155=999F/,
+        );
+        await send("$$#155=114F그대로");
+        await until(() =>
+          clients
+            .get("첫째")
+            .lines.some(
+              (line) => iconv.decode(line, "cp949") === "$#155=114F그대로",
+            ),
+        );
+        await terminal.getByText(/\$#155=114F그대로/).waitFor();
+
+        const helpToggle = page.getByRole("button", {
+          name: "도움말",
+          exact: true,
+        });
+        const help = page.getByRole("complementary", { name: "도움말" });
+        const title = help.getByRole("heading", { name: "캐릭터 육성 팁" });
+        await helpToggle.click();
+        await title.waitFor();
+        const [terminalBox, helpBox] = await Promise.all([
+          terminal.boundingBox(),
+          help.boundingBox(),
+        ]);
+        assert.ok(helpBox.x >= terminalBox.x + terminalBox.width - 1);
+        assert.equal(
+          await textualColor.evaluate((el) => getComputedStyle(el).color),
+          yellow,
+        );
+        await page.keyboard.press("Escape");
+        assert.equal(await help.isVisible(), false);
+        assert.equal(await terminal.isVisible(), true);
+
+        await page.setViewportSize({ width: 375, height: 667 });
+        await helpToggle.click();
+        await title.waitFor();
+        assert.equal(await terminal.isVisible(), false);
+        await help.getByRole("button", { name: "도움말 닫기" }).click();
+        assert.equal(await textualColor.isVisible(), true);
       },
     );
     assert.deepEqual(errors, []);
