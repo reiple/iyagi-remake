@@ -72,6 +72,14 @@ function uploadBytes(upload: Upload): Buffer {
   return data;
 }
 
+function expandGameCommand(text: string): string {
+  const command = expandLegacyForeground(text);
+  const alias = /^([ \t]*줄임말[ \t]+\S+[ \t]+)(.*)$/s.exec(command);
+  if (!alias) return command;
+  const [, prefix, template] = alias;
+  return prefix + template.replace(/(?<!\$)\$\$\*/g, () => "$*");
+}
+
 export class SessionManager {
   private sessions = new Map<string, Session>();
   private store: CharacterStore;
@@ -395,7 +403,7 @@ export class SessionManager {
       clearTimeout(s.timer);
     }
     const recordable = ready && !hidden && !knownSecret;
-    const command = recordable ? expandLegacyForeground(text) : text;
+    const command = recordable ? expandGameCommand(text) : text;
     s.connection.send(command, recordable);
     if (!hidden) {
       const echo = recordable ? legacyForegroundToSgr(command) : text;

@@ -384,6 +384,37 @@ test("Monologue browser commands, legacy ANSI colors and script controls", async
         );
         await terminal.getByText(/\$#155=114F그대로/).waitFor();
 
+        const aliasPrefix = iconv.encode("줄임말 색말 말 ", "cp949");
+        await send("줄임말 색말 말 $#155=114F$$*$#155=7F");
+        const aliasLine = () =>
+          clients
+            .get("첫째")
+            .lines.findLast((line) =>
+              line.subarray(0, aliasPrefix.length).equals(aliasPrefix),
+            );
+        await until(() => !!aliasLine());
+        await send("색말 안녕");
+        await until(() => received("첫째").includes("색말 안녕"));
+        const stored = aliasLine().subarray(aliasPrefix.length);
+        const argument = stored.indexOf("$*");
+        assert.notEqual(argument, -1);
+        socket.write(
+          Buffer.concat([
+            stored.subarray(0, argument),
+            iconv.encode("안녕", "cp949"),
+            stored.subarray(argument + 2),
+            Buffer.from("\r\n"),
+          ]),
+        );
+        const aliasOutput = terminal
+          .locator(".terminal-fg-93")
+          .filter({ hasText: /^\$?안녕$/ });
+        await aliasOutput.waitFor();
+        assert.equal(await aliasOutput.textContent(), "안녕");
+        assert.deepEqual(stored, Buffer.from("\x9b=14F$*\x9b=7F", "latin1"));
+        await send("말 $$*");
+        await until(() => received("첫째").includes("말 $$*"));
+
         const helpToggle = page.getByRole("button", {
           name: "도움말",
           exact: true,
