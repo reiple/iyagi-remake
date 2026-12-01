@@ -312,6 +312,60 @@ $("delete-form").onsubmit = async (event) => {
   }
 };
 
+let textHelpLoading = false;
+async function loadTextHelp() {
+  const guide = $("text-help-guide");
+  if (textHelpLoading || guide.hasChildNodes()) return;
+  const status = $("text-help-status");
+  textHelpLoading = true;
+  status.textContent = "도움말을 불러오는 중입니다…";
+  try {
+    const response = await fetch("/tip.md", {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) throw Error();
+    const markdown = (await response.text()).trim();
+    const article = document.createDocumentFragment();
+    // The bundled guide uses only headings and paragraphs.
+    for (const block of markdown.split(/\r?\n\s*\r?\n/)) {
+      const heading = block.match(/^(#{1,2}) (.+)$/);
+      const element = document.createElement(
+        heading ? `h${heading[1].length + 2}` : "p",
+      );
+      element.textContent = heading ? heading[2] : block;
+      article.append(element);
+    }
+    guide.append(article);
+    status.textContent = "";
+  } catch {
+    status.textContent =
+      "도움말을 불러오지 못했습니다. 닫았다가 다시 열어 주세요.";
+  } finally {
+    textHelpLoading = false;
+  }
+}
+
+function setTextHelpOpen(open) {
+  $("text-help").hidden = !open;
+  $("text-help-toggle").setAttribute("aria-expanded", String(open));
+  const dialog = $("text-dialog");
+  dialog.classList.toggle("help-open", open);
+  if (!dialog.open) return;
+  const output = $("terminal-output");
+  if ($("auto-scroll").checked) output.scrollTop = output.scrollHeight;
+  if (open) {
+    $("text-help-content").focus();
+    void loadTextHelp();
+  } else $("text-help-toggle").focus();
+}
+$("text-help-toggle").onclick = () => setTextHelpOpen($("text-help").hidden);
+$("text-help-close").onclick = () => setTextHelpOpen(false);
+$("text-dialog").addEventListener("cancel", (event) => {
+  if ($("text-help").hidden) return;
+  event.preventDefault();
+  setTextHelpOpen(false);
+});
+
 function openText(id) {
   const character = getCharacter(id);
   const panel = {
@@ -341,6 +395,7 @@ function openText(id) {
   void readOutput();
 }
 $("text-dialog").addEventListener("close", () => {
+  setTextHelpOpen(false);
   state.textPanel = null;
   $("command-input").value = "";
   $("answer-text").value = "";

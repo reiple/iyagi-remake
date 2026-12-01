@@ -41,6 +41,33 @@ const requestWithHost = (
     request.end(body === undefined ? undefined : JSON.stringify(body));
   });
 
+test("텍스트 화면 도움말을 UTF-8 Markdown으로 제공한다", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "iyagi-help-"));
+  const app = createApp({
+    dataDir,
+    workerPath: "unused",
+    publicDir: path.resolve(__dirname, "../public"),
+  });
+  try {
+    await new Promise<void>((resolve) =>
+      app.server.listen(0, "127.0.0.1", resolve),
+    );
+    const port = (app.server.address() as net.AddressInfo).port;
+    const response = await fetch(`http://127.0.0.1:${port}/tip.md`);
+    assert.equal(response.status, 200);
+    assert.match(
+      response.headers.get("content-type") ?? "",
+      /^text\/markdown; charset=utf-8$/,
+    );
+    const guide = await response.text();
+    assert.match(guide, /^# 캐릭터 육성 팁/m);
+    assert.match(guide, /정령계레벨 100정도부터/);
+  } finally {
+    await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("HTTP API는 암호를 반환하지 않고 외부 Origin과 잘못된 요청을 거부한다", async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "iyagi-http-"));
   const app = createApp({
