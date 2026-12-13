@@ -4,7 +4,7 @@ import { moveWithCheck, roomKey, command, id, script } from "./growth.mjs";
 const before =
   "<<  초가집 입구 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n... 갈수 있는 곳은 위 아래 이다.\n[1168,910,225]";
 const key = roomKey(before);
-test("실제 이동 거부와 전투 종료 출력을 재생하고 세션 변경은 거부", async (t) => {
+function simulate(t, responses) {
   const seen = [];
   let text = "시작\n" + before;
   const c = {
@@ -16,22 +16,62 @@ test("실제 이동 거부와 전투 종료 출력을 재생하고 세션 변경
     fileName: script.split("/").at(-1),
     connectionGeneration: 1,
   };
-  const responses = [
-    "전투중엔 움직일수 없습니다!\n[1168,910,225] 당신은 뱀귀신을 엑토스탭으로 사는게 뭔지도 생각 안날만큼 후려갈겼다. [598]\n싸움이 끝났습니다.",
-    before,
-    "<< 폐가촌 입구 >>",
-  ];
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert(url.includes("/characters/" + id + "/"));
     if (options.method === "POST") {
       const cmd = JSON.parse(options.body).text;
       seen.push(cmd);
-      text += "\n> " + cmd + "\n" + responses.shift();
+      const reply = responses.shift();
+      if (reply !== null) text += "\n> " + cmd + "\n" + reply;
       return Response.json({ ok: true });
     }
     return Response.json({ character: c, text });
   });
-  const send = (...args) => command(1, ...args);
+  return { send: (...args) => command(1, ...args), seen, c };
+}
+test("수련 결과 한가운데 들어온 모니터 조회 기록만 제거", async (t) => {
+  const { send, seen } = simulate(t, [
+    "당신은 경험치 7462점과 동전 746개를 주고 인내를 수\n> 경험치\n련하였습니다.\n\n[1660,1694,374] 당신의 남은 경험치 : 17114",
+    "인내를 수\n> 서\n련하였습니다.",
+  ]);
+  const re = /인내를 수련하였습니다/;
+  assert.match(await send("인내 수련", re), re);
+  await assert.rejects(send("인내 수련", re), /중단/);
+  assert.deepEqual(seen, ["인내 수련", "인내 수련"]);
+});
+test("조회만 한 번 재전송하고 무응답, 거절, 입력 기록 누락을 구분", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => (now += 3500));
+  const { send, seen } = simulate(t, [
+    "",
+    before,
+    "[1,2,3]",
+    "",
+    "",
+    "모르는 명령",
+    null,
+  ]);
+  assert.equal(await send("봐", /초가집/), before);
+  await assert.rejects(send("소지품", /무게/), /응답 없음/);
+  await assert.rejects(send("접수", /보상/), /실행 여부 불명/);
+  await assert.rejects(send("점수", /레벨/), /중단/);
+  await assert.rejects(send("수련도", /다리힘/), /응답 확인 실패/);
+  assert.deepEqual(seen, [
+    "봐",
+    "봐",
+    "소지품",
+    "소지품",
+    "접수",
+    "점수",
+    "수련도",
+  ]);
+});
+test("실제 이동 거부와 전투 종료 출력을 재생하고 세션 변경은 거부", async (t) => {
+  const { send, seen, c } = simulate(t, [
+    "전투중엔 움직일수 없습니다!\n[1168,910,225] 당신은 뱀귀신을 엑토스탭으로 사는게 뭔지도 생각 안날만큼 후려갈겼다. [598]\n싸움이 끝났습니다.",
+    before,
+    "<< 폐가촌 입구 >>",
+  ]);
   await moveWithCheck(send, "서", /폐가촌 입구/, key);
   c.connectionGeneration++;
   await assert.rejects(send("서", /경계선/), /세션 변경/);

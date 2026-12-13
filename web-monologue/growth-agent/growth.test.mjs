@@ -4,6 +4,7 @@ import {
   guard,
   plan,
   cycle,
+  MissingReply,
   delta,
   checkpoint,
   table,
@@ -119,7 +120,7 @@ const skill = (v, x) =>
   "\n오  행  술 : " +
   v +
   " 4778 477\n부  적  술 : 0 1000 100\n";
-async function replay(bad = false) {
+async function replay(bad = false, silent = false) {
   const responses = [
     ...route,
     square,
@@ -155,8 +156,9 @@ async function replay(bad = false) {
   await cycle(
     async (cmd, re) => {
       const reply = responses.shift();
-      assert.match(reply, re);
       sent.push(cmd);
+      if (silent && cmd.endsWith(" 수련")) throw new MissingReply(cmd);
+      assert.match(reply, re);
       return reply;
     },
     { 민첩성: 80, 지능: 80 },
@@ -170,5 +172,30 @@ async function replay(bad = false) {
   assert.equal(sent.at(-1), "1층");
 }
 test("full return, exchange, training and square", () => replay());
+test("수련 응답 누락 시 수련도 증가와 경험치 차감으로만 확인", async () => {
+  await replay(false, true);
+  await assert.rejects(replay(true, true), /결과 불일치/);
+});
+test("이동 무응답 시 한 번만 이동하고 봐로 목적지를 확인", async () => {
+  const start = route[0] + "\n[1,2,3]";
+  const destination = "<< 길 >>\n출구는 동 서 북 쪽\n[1,2,3]";
+  for (const room of [start, destination, start + destination]) {
+    const sent = [];
+    await assert.rejects(
+      cycle(async (cmd) => {
+        sent.push(cmd);
+        if (sent.length === 1) return start;
+        if (sent.length === 2) throw new MissingReply(cmd);
+        if (sent.length === 3) return room;
+        throw Error("다음 단계");
+      }, {}),
+      room === destination ? /다음 단계/ : /목적지 미확인/,
+    );
+    assert.deepEqual(
+      sent,
+      room === destination ? ["봐", "서", "봐", "서"] : ["봐", "서", "봐"],
+    );
+  }
+});
 test("stop immediately on mismatched gain", () =>
   assert.rejects(replay(true), /결과 불일치/));
