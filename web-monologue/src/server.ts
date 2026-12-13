@@ -1,6 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { loadCatalog } from "./catalog";
 import {
   SessionManager,
   type ManagerOptions,
@@ -48,6 +49,7 @@ export function createApp(options: AppOptions) {
     ),
   );
   const manager = new SessionManager(options);
+  const catalog = loadCatalog(path.resolve(options.publicDir, "../OLD-UTF8"));
   const server = http.createServer(async (request, response) => {
     const json = (status: number, value: unknown) => {
       response.writeHead(status, {
@@ -81,6 +83,8 @@ export function createApp(options: AppOptions) {
           throw new HttpError(405, "지원하지 않는 요청 방식입니다.");
         if (method !== "GET" && request.headers["x-iyagi-request"] !== "1")
           throw new HttpError(403, "웹앱에서 요청하세요.");
+        if (method === "GET" && url.pathname === "/api/scripts")
+          return json(200, { scripts: catalog.entries });
         if (url.pathname === "/api/characters") {
           if (method === "GET")
             return json(200, { characters: manager.list() });
@@ -116,7 +120,7 @@ export function createApp(options: AppOptions) {
             manager.confirmLogin(id);
             break;
           case "run":
-            manager.run(id);
+            manager.run(id, body.catalogId === undefined ? undefined : catalog.get(body.catalogId));
             break;
           case "stop":
             manager.stop(id);

@@ -1,0 +1,174 @@
+﻿import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  guard,
+  plan,
+  cycle,
+  delta,
+  checkpoint,
+  table,
+  choose,
+  id,
+  script,
+} from "./growth.mjs";
+
+const c = {
+  id,
+  name: "전산학과",
+  connected: true,
+  connectionGeneration: 1,
+  scriptState: "running",
+  loginState: "ready",
+  fileName: script.split("/").at(-1),
+};
+test("only the assigned character, session and script", () => {
+  guard(c, 1, "running");
+  for (const patch of [
+    { id: "other" },
+    { name: "다른캐릭터" },
+    { connectionGeneration: 2 },
+    { secret: true },
+    { loginState: "offline" },
+    { pendingInput: {} },
+    { scriptState: "stopped" },
+    { fileName: "other" },
+  ])
+    assert.throws(() => guard({ ...c, ...patch }, 1, "running"));
+});
+test("only fresh lap events survive log rotation", () => {
+  const event = "당신 : 평타사냥 v1.0 1회차 완료 2회차 시작 10초간 대기";
+  const old = event + "x".repeat(2500) + "end";
+  assert(!checkpoint(delta(old, old)));
+  assert(checkpoint(delta(old, old.slice(100) + event)));
+  assert.throws(() => delta(old, "reset"));
+});
+const latest = {
+  name: c.name,
+  observedAt: new Date().toISOString(),
+  experience: 50000,
+  level: 35,
+  hp: { current: 1100, max: 1168 },
+  movement: { current: 234 },
+  stats: {
+    agility: 70,
+    intelligence: 69,
+    endurance: 60,
+    accuracy: 60,
+    legStrength: 48,
+  },
+};
+test("threshold, snapshot freshness, health and targets", () => {
+  const goal = (patch) =>
+    plan(
+      { gameStatus: { state: "ok", latest: { ...latest, ...patch } } },
+      50000,
+    );
+  assert.equal(goal({}).지능, 80);
+  for (const patch of [
+    { experience: 49999 },
+    { observedAt: "2000-01-01" },
+    { hp: { current: 10, max: 100 } },
+  ])
+    assert(!goal(patch));
+  assert.equal(
+    goal({ stats: { ...latest.stats, agility: 80, intelligence: 80 } }).민첩성,
+    120,
+  );
+});
+test("honor actual prices and reserve", () => {
+  const data = table(
+    "당신이 가진 경험치: 5000\n 지  능 : 69 4810 481\n 민첩성 : 70 5175 517",
+  );
+  const goal = { 지능: 80, 민첩성: 80 };
+  assert.equal(choose(goal, data, 1481), "지능");
+  assert.equal(choose(goal, data, 1480), undefined);
+  assert.equal(choose(goal, { ...data, xp: 4809 }, 5000), undefined);
+});
+const route = [
+  "<< 갈림길 >>\n-O- 출구는 동 서 남 쪽",
+  "출구는 동 서 북 쪽",
+  "초가집 입구",
+  "폐가촌 입구",
+  "오솔길",
+  "갈수 있는 곳은 아래",
+  "갈수 있는 곳은 위",
+  "오솔길",
+  "오솔길",
+  "갈래길",
+  "커다란 나무 아래",
+  "경계선",
+  "부서진 주택가",
+  "갈수 있는 곳은 광장",
+  "갈수 있는 곳은 나가는길",
+];
+const square = "갈수 있는 곳은 놀이터 승강기 시작점 게시판";
+const reception = "갈수 있는 곳은 직업변환실 접수계";
+const lift = "갈수 있는 곳은 2층 지하1층 1층 4층";
+const hall = "갈수 있는 곳은 승강기 체질개선소";
+const lobby = "갈수 있는 곳은 승강기 주술학원";
+const out = "갈수 있는 곳은 밖";
+const stat = (v, x) =>
+  "당신이 가진 경험치: " +
+  x +
+  "\n민첩성 : 80 100 10\n지  능 : " +
+  v +
+  " 4810 481\n인  내 : 60 100 10\n정확도 : 60 100 10\n다리힘 : 48 100 10\n";
+const skill = (v, x) =>
+  "당신이 가진 경험치: " +
+  x +
+  "\n오  행  술 : " +
+  v +
+  " 4778 477\n부  적  술 : 0 1000 100\n";
+async function replay(bad = false) {
+  const responses = [
+    ...route,
+    square,
+    reception,
+    out,
+    "영  기 : 1200 물품의 무게",
+    "동전으로 보상",
+    "5000개의 동전 물품의 무게",
+    reception,
+    square,
+    lift,
+    hall,
+    "구루가 서",
+    stat(79, 10000),
+    "지능을 수련하였습니다.",
+    stat(bad ? 79 : 80, 5190),
+    hall,
+    lift,
+    lobby,
+    out,
+    "수련장이 보인다",
+    "준후가 서",
+    skill(39, 5190),
+    "오행술을 수련 했습니다.",
+    skill(40, 412),
+    "수련장이 보인다",
+    out,
+    lobby,
+    lift,
+    square,
+  ];
+  const sent = [];
+  await cycle(
+    async (cmd, re) => {
+      const reply = responses.shift();
+      assert.match(reply, re);
+      sent.push(cmd);
+      return reply;
+    },
+    { 민첩성: 80, 지능: 80 },
+    () => {},
+  );
+  assert.equal(responses.length, 0);
+  assert.deepEqual(
+    sent.filter((x) => x.endsWith(" 수련")),
+    ["지능 수련", "오행술 수련"],
+  );
+  assert.equal(sent.at(-1), "1층");
+}
+test("full return, exchange, training and square", () => replay());
+test("stop immediately on mismatched gain", () =>
+  assert.rejects(replay(true), /결과 불일치/));

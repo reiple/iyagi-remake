@@ -1,0 +1,413 @@
+﻿* {
+  box-sizing: border-box;
+}
+.guide {
+  font-size: 14px;
+  font-weight: bold;
+  color: #087668;
+  text-underline-offset: 4px;
+}
+@media (max-width: 500px) {
+  header .wrap {
+    flex-wrap: wrap;
+  }
+  header .brand {
+    font-size: 16px;
+    gap: 5px;
+  }
+  header .brand svg {
+    width: 25px;
+  }
+  header #sync,
+  header .guide {
+    font-size: 12px;
+  }
+}
+body {
+  margin: 0;
+  background: #f3f6f6;
+  color: #172f38;
+  font:
+    15px/1.5 "Malgun Gothic",
+    sans-serif;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.wrap {
+  width: min(1080px, 92%);
+  margin: auto;
+}
+header {
+  background: white;
+  border-bottom: 1px solid #dee6e6;
+  margin-bottom: 24px;
+  padding: 16px 0;
+}
+.line,
+.brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.brand {
+  font-size: 20px;
+  font-weight: bold;
+}
+.brand span {
+  font-size: 15px;
+  font-weight: 500;
+  border-left: 1px solid #cedada;
+  padding-left: 14px;
+  color: #46606b;
+}
+button,
+select {
+  background: white;
+  border: 1px solid #dce5e6;
+  border-radius: 9px;
+  color: #324e57;
+  padding: 7px;
+  cursor: pointer;
+}
+button {
+  font: 23px/1 sans-serif;
+  width: 38px;
+}
+button:hover,
+select:hover {
+  background: #eff9f6;
+}
+section {
+  background: white;
+  border: 1px solid #dee7e7;
+  border-radius: 18px;
+  padding: 22px 26px;
+  margin-bottom: 16px;
+  box-shadow: 0 3px 6px #16364304;
+}
+.hero {
+  background: #102c38;
+  color: white;
+  position: relative;
+  overflow: hidden;
+  padding: 30px 34px;
+  border: none;
+}
+.profile {
+  position: relative;
+}
+.profile .line {
+  justify-content: flex-start;
+  font-size: 13px;
+}
+.hero canvas {
+  position: absolute;
+  height: 100%;
+  width: 100%;
+  inset: 0;
+  image-rendering: pixelated;
+}
+.hero h1 {
+  font-size: 36px;
+  line-height: 1.25;
+  margin: 14px 0 8px;
+}
+em {
+  font: 600 17px sans-serif;
+  color: #ffda88;
+}
+#mode,
+#location {
+  color: #c6dedf;
+}
+#phase {
+  border-radius: 24px;
+  background: #164d49;
+  color: #91f5cc;
+  padding: 5px 12px;
+  font-weight: bold;
+}
+#phase:before {
+  content: "●";
+  margin-right: 7px;
+}
+#phase.warn,
+#warning {
+  background: #fff0d6;
+  color: #884500;
+}
+#warning {
+  padding: 12px;
+  border-radius: 10px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.grid > div {
+  min-width: 0;
+}
+.measure {
+  margin-top: 12px;
+  border-top: 1px solid #edf1f3;
+  padding-top: 10px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.measure span {
+  margin-right: auto;
+}
+.decision {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #eff7f5;
+  color: #284d50;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.decision b {
+  margin-right: 5px;
+}
+.decision:empty {
+  display: none;
+}
+.history > small {
+  margin-top: 8px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  gap: 16px;
+}
+h2 {
+  font-size: 18px;
+  margin: 0;
+}
+small,
+.note,
+footer {
+  color: #5a727c;
+  font-size: 13px;
+}
+#xp {
+  font-size: 34px;
+  font-weight: bold;
+  margin: 12px 0 7px;
+  letter-spacing: -0.04em;
+}
+progress {
+  display: block;
+  width: 100%;
+  height: 9px;
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  appearance: none;
+  background: #edf1f3;
+  accent-color: #07947d;
+}
+progress::-webkit-progress-bar {
+  background: #edf1f3;
+}
+progress::-webkit-progress-value {
+  background: var(--color, #07947d);
+  border-radius: 10px;
+}
+.note {
+  margin-top: 10px;
+}
+strong {
+  color: #087866;
+}
+.rows {
+  display: grid;
+  gap: 13px;
+  margin-top: 18px;
+}
+.row {
+  display: grid;
+  grid-template-columns: 56px 1fr 100px;
+  gap: 10px;
+  align-items: center;
+  font-size: 14px;
+}
+.row b {
+  text-align: right;
+  font-size: 13px;
+}
+.history {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+ol {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  height: 0;
+  flex: 1;
+  overflow: auto;
+}
+li {
+  display: flex;
+  gap: 14px;
+  border-top: 1px solid #eef2f2;
+  padding: 14px 0;
+  align-items: baseline;
+  font-size: 14px;
+}
+time {
+  color: #627784;
+  font: 13px monospace;
+}
+li b {
+  color: #087866;
+  font-size: 13px;
+}
+li div {
+  overflow-wrap: anywhere;
+}
+footer {
+  text-align: center;
+  margin: 6px 0 28px;
+}
+@media (max-width: 760px) {
+  .grid {
+    display: block;
+  }
+  ol {
+    height: 0;
+    flex: 1;
+  }
+  .brand span {
+    display: none;
+  }
+  section,
+  .hero {
+    padding: 20px;
+  }
+  .hero h1 {
+    font-size: 29px;
+  }
+  .hero canvas {
+    width: 145%;
+    left: -45%;
+    opacity: 0.6;
+  }
+  header {
+    margin-bottom: 16px;
+  }
+  .row {
+    grid-template-columns: 48px 1fr 90px;
+  }
+  small,
+  .note {
+    font-size: 12px;
+  }
+  #location {
+    font-size: 13px;
+  }
+  .line {
+    gap: 6px;
+  }
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.side .history {
+  flex: 1;
+  min-height: 240px;
+}
+#chat button {
+  font: inherit;
+  font-size: 13px;
+  width: auto;
+}
+#chat button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+#clear {
+  border: none;
+  color: #527076;
+}
+#thread {
+  height: 190px;
+  overflow-y: auto;
+  margin: 10px 0;
+  scrollbar-width: thin;
+}
+#thread p {
+  margin: 3px 0 10px;
+  padding: 9px 13px;
+  border-radius: 4px 14px 14px;
+  background: #edf4f4;
+  white-space: pre-wrap;
+  width: fit-content;
+  max-width: 94%;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.user {
+  text-align: right;
+}
+#thread .user p {
+  background: #087668;
+  color: white;
+  margin-left: auto;
+  border-radius: 14px 4px 14px 14px;
+}
+#suggest,
+#ask {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0;
+}
+#suggest {
+  flex-wrap: wrap;
+}
+#suggest button {
+  border-radius: 20px;
+  padding: 5px 9px;
+  color: #087668;
+}
+#ask input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #b8ceca;
+  border-radius: 9px;
+  font-size: 16px;
+}
+#ask button {
+  background: #087668;
+  padding: 8px 16px;
+  color: white;
+}
+@media (max-width: 760px) {
+  .grid {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+  .side {
+    display: contents;
+  }
+  #chat {
+    order: -1;
+  }
+  .side .history {
+    height: 400px;
+    flex: none;
+  }
+  #suggest button {
+    padding: 5px 7px;
+  }
+  #chat small {
+    font-size: 12px;
+  }
+}

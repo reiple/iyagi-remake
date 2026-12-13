@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>전산학과 · 성장 모니터</title
+  ><link rel="stylesheet" href="/style.css" />
+  <header>
+    <div class="wrap line">
+      <div class="brand">
+        <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+          <rect width="34" height="34" rx="10" fill="#087668" />
+          <path
+            d="M8 12l5 5-5 5m9 0h9"
+            fill="none"
+            stroke="white"
+            stroke-width="2.6"
+          /></svg
+        >이야기 <span>성장 모니터</span>
+      </div>
+      <div class="line">
+        <a class="guide" href="/guide">사용 안내</a>
+        <small id="sync">연결 중</small
+        ><button id="refresh" title="지금 새로고침" aria-label="지금 새로고침">
+          ↻
+        </button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="hero">
+      <canvas width="500" height="130" aria-hidden="true"></canvas>
+      <div class="profile">
+        <div class="line">
+          <span id="phase" role="status">연결 중</span><b id="mode"></b>
+        </div>
+        <h1>전산학과 <em id="lv"></em></h1>
+        <div id="location">에이전트 상태를 기다리고 있습니다</div>
+      </div>
+    </section>
+    <p id="warning" role="status" hidden></p>
+    <div class="grid">
+      <div>
+        <section>
+          <div class="line">
+            <h2>보유 경험치</h2>
+            <small id="target"></small>
+          </div>
+          <div id="xp">—</div>
+          <progress id="exp" aria-label="복귀 경험치 기준 도달률"></progress>
+          <div class="line note">
+            <span id="remaining"></span><strong id="percent"></strong>
+          </div>
+          <div class="line measure">
+            <span id="rateLabel">시간당 획득</span><strong id="rate">집계 대기</strong>
+            <small id="window"></small>
+          </div>
+          <small id="comparison"></small>
+          <div class="decision"><b>복귀 판단</b> <span id="reason"></span></div>
+        </section>
+        <section>
+          <div class="line">
+            <h2 id="zoneTitle">다음 사냥터</h2>
+            <b id="zoneVerdict"></b>
+          </div>
+          <div id="zoneGoals" class="rows"></div>
+          <div class="decision" id="zoneReason"></div>
+        </section>
+        <section>
+          <div class="line">
+            <h2>캐릭터 실측</h2>
+            <small id="observed"></small>
+          </div>
+          <div id="vitals" class="rows"></div>
+        </section>
+        <section>
+          <div class="line">
+            <h2>능력치</h2>
+            <small>현재 / 목표</small>
+          </div>
+          <div id="stats" class="rows"></div>
+        </section>
+        <section>
+          <div class="line">
+            <h2>산촌 시험 준비</h2>
+            <strong id="ready">판단 대기</strong>
+          </div>
+          <div class="line measure">
+            <span>오행술 확인값</span><b id="skill">—</b>
+          </div>
+          <div class="line measure">
+            <span>멸겁화 실측 피해</span><b id="damage">—</b>
+            <small id="samples"></small>
+          </div>
+          <div class="decision" id="mountainReason"></div>
+        </section>
+      </div>
+      <div class="side">
+        <section id="chat">
+          <div class="line">
+            <h2>에이전트 채팅</h2>
+            <button id="clear" type="button">대화 지우기</button>
+          </div>
+          <div
+            id="thread"
+            role="log"
+            aria-label="전산학과 에이전트와의 대화"
+          ></div>
+          <div id="suggest">
+            <button>지금 뭐해?</button><button>경험치 얼마나 남았어?</button
+            ><button>수련 목표</button>
+            <button>다음 사냥터는?</button>
+          </div>
+          <form id="ask">
+            <input
+              id="question"
+              maxlength="500"
+              autocomplete="off"
+              placeholder="전산학과에 대해 물어보세요"
+              aria-label="질문"
+              required
+            /><button type="submit">전송</button>
+          </form>
+          <small>조회 전용 · 자유 질문은 이 PC의 로컬 AI가 답합니다.</small>
+        </section>
+        <section class="history">
+          <div class="line">
+            <h2>활동 기록</h2>
+            <select aria-label="기록 필터" id="filter">
+              <option>전체</option>
+              <option>수련</option>
+              <option>복귀</option>
+              <option>확인 필요</option>
+            </select>
+          </div>
+          <small>수련·복귀 기록의 수치는 해당 행동 당시의 값입니다.</small>
+          <ol id="events"></ol>
+        </section>
+      </div>
+    </div>
+    <footer>iyagi-growth · 3초마다 자동 갱신 · 한국 시간</footer>
+  </main>
+  <script src="/app.js"></script>
+</html>

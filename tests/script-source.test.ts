@@ -22,6 +22,19 @@ test("Galmuri character words and malformed document", () => {
     decodeSource(Buffer.from("(c) KSR Galmuri File 1,0garbage")),
   );
 });
+test("이야기 조합형 낱자 명령과 UTF-8 사본의 본문이 같다", () => {
+  const legacy = Buffer.concat([
+    Buffer.from([0xa5, 0xa1, 0x90, 0x81, 0x8b, 0xa1]), // 보내기
+    Buffer.from('("'),
+    Buffer.from([0x88, 0x61, 0x7c, 0xda, 0xa1, 0x7c, 0xda, 0xbb, 0xda, 0xd0]),
+    Buffer.from('");'),
+  ]);
+  const expected = '보내기("가|ㄱ|ㅋㅠ");';
+  assert.deepEqual(decodeSource(legacy), { text: expected, format: "조합형" });
+  for (const bom of ["", "\ufeff"]) {
+    assert.deepEqual(decodeSource(Buffer.from(bom + expected)), { text: expected, format: "UTF-8" });
+  }
+});
 test("preprocessor preserves macro string contents and expands safe includes", () => {
   const p = preprocess(
     '#포함 <I.H>\n#정의 N 3\n여기부터(){정수 a=N;보내기("N|");}',

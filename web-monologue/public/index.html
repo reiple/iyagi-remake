@@ -153,6 +153,21 @@
       </form>
     </dialog>
 
+    <dialog id="catalog-dialog" class="small-dialog" aria-labelledby="catalog-title">
+      <div class="dialog-heading">
+        <div>
+          <span class="eyebrow" id="catalog-character"></span>
+          <h2 id="catalog-title">혼잣말 선택</h2>
+        </div>
+        <button type="button" class="icon-button" data-close="catalog-dialog" aria-label="혼잣말 선택 닫기">×</button>
+      </div>
+      <label for="catalog-search">파일명 또는 폴더 검색</label>
+      <input id="catalog-search" type="search" autocomplete="off" />
+      <p class="field-hint" id="catalog-hint"></p>
+      <p class="form-error" id="catalog-error" role="alert"></p>
+      <div id="catalog-list"></div>
+    </dialog>
+
     <dialog
       id="script-dialog"
       class="small-dialog"

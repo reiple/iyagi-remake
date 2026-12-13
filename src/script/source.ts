@@ -24,7 +24,11 @@ export function decodeSource(
       if (b[i] < 128) s += String.fromCharCode(b[i]);
       else {
         if (i + 1 >= b.length) throw Error("불완전한 조합형 문자입니다.");
-        const c = johab[String(b[i] * 256 + b[++i])];
+        const code = b[i] * 256 + b[++i];
+        // 이야기 소스는 KS X 1001의 낱자 행도 조합형 기호 영역에 기록한다.
+        const c = code >= 0xdaa1 && code <= 0xdad3
+          ? String.fromCharCode(0x3131 + code - 0xdaa1)
+          : johab[String(code)];
         if (!c) {
           if (b[i - 1] === 155) {
             s += "\x9b";

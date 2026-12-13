@@ -1,0 +1,55 @@
+name: iyagi-growth
+services:
+  growth:
+    container_name: iyagi-growth
+    build: .
+    network_mode: "container:iyagi-monologue"
+    environment:
+      STATUS_DIR: /state
+      MIN_XP: "${MIN_XP:-50000}"
+      MOUNTAIN_TRIAL: "${MOUNTAIN_TRIAL:-1}"
+      ACTIVE: "${ACTIVE:-1}"
+    restart: unless-stopped
+    volumes:
+      - status:/state
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=require('/tmp/status.json');console.log(s.message);process.exit(Date.now()-s.at<180000 && !s.message.startsWith('대기')?0:1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+  dashboard:
+    image: iyagi-growth-dashboard:local
+    container_name: iyagi-growth-dashboard
+    build: ./dashboard
+    depends_on: [growth]
+    ports:
+      - "127.0.0.1:3010:8080"
+    volumes:
+      - type: volume
+        source: status
+        target: /state
+        read_only: true
+        volume:
+          nocopy: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/').then(r=>process.exit(r.ok?0:1))"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+volumes:
+  status:

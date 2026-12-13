@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { mkdir, cp } from "node:fs/promises";
+import { mkdir, cp, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,6 +26,12 @@ if (!workerOnly) {
   });
   await cp(path.join(root, "public"), path.join(root, "dist/public"), {
     recursive: true,
+  });
+  const library = path.join(root, "dist/OLD-UTF8");
+  await rm(library, { recursive: true, force: true });
+  await cp(path.join(root, "OLD-UTF8"), library, {
+    recursive: true,
+    filter: file => !/\.(bak|txt)$/i.test(file),
   });
 }
 await build({
