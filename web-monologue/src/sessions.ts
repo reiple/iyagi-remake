@@ -55,7 +55,7 @@ function fileName(value: unknown, header = false): string {
   if (
     typeof value !== "string" ||
     value.length > 120 ||
-    !(header ? /^[\p{L}\p{N}_. -]+$/u : /^[\p{L}\p{N}_. ()-]+$/u).test(value) ||
+    !(header ? /^[\p{L}\p{N}_. -]+$/u : /^[\p{L}\p{N}_. ()+\[\]~■★-]+$/u).test(value) ||
     value.includes("..") ||
     !(header ? /\.h$/i : /\.(scs|txt)$/i).test(value)
   )
@@ -391,11 +391,13 @@ export class SessionManager {
       fs.rmSync(staged, { recursive: true, force: true });
     }
   }
-  run(id: string) {
+  run(id: string, selected?: ScriptUpload) {
     const s = this.get(id);
     if (!s.connection.connected || s.login.state !== "ready")
       throw Error("먼저 서버에 연결하고 로그인을 완료하세요.");
     if (s.script.worker) throw Error("이미 혼잣말을 실행 중입니다.");
+    if (s.secret) throw Error("비밀 입력을 종료한 뒤 실행하세요.");
+    if (selected) this.configureScript(id, selected);
     if (!s.script.compiled) throw Error("혼잣말 파일을 먼저 지정하세요.");
     s.error = "";
     s.script.run(s.source);

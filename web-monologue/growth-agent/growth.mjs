@@ -1,0 +1,735 @@
+﻿import { setTimeout as wait } from "node:timers/promises";
+import { writeFileSync, renameSync, readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { startChat } from "./chat.mjs";
+import { observedSkill, score, experience } from "./rest.mjs";
+import { estimate } from "./costs.mjs";
+import { measure } from "./metrics.mjs";
+import { mountain } from "./mountain.mjs";
+import { adviseRegion, resourceGaps } from "./region-advisor.mjs";
+import {
+  village,
+  summit,
+  zone,
+  roomProgress,
+  lapComplete,
+  survey,
+  backtrack,
+} from "./routes.mjs";
+
+export const id = "2a0974e5-28c8-4d74-8ea1-e1e4f9ab8729";
+export const script = village;
+let selected = village;
+const base = "http://127.0.0.1:3000/api/";
+const target = "characters/" + id + "/";
+const log = (...args) =>
+  console.log(new Date().toISOString(), "전산학과", ...args);
+const stages = [
+  { 민첩성: 80, 지능: 80, 인내: 60, 정확도: 60, 오행술: 40 },
+  { 민첩성: 120, 지능: 120, 정확도: 100, 인내: 80, 다리힘: 70 },
+  { 민첩성: 150, 지능: 150, 정확도: 120, 인내: 100, 다리힘: 90 },
+];
+const keys = {
+  민첩성: "agility",
+  지능: "intelligence",
+  인내: "endurance",
+  정확도: "accuracy",
+  다리힘: "legStrength",
+};
+function check(ok, message) {
+  if (!ok) throw Error(message);
+}
+
+export function guard(c, generation, state, expected = selected) {
+  check(c?.id === id && c.name === "전산학과", "대상 불일치");
+  check(
+    c.connected &&
+      c.loginState === "ready" &&
+      !c.secret &&
+      !c.pendingInput &&
+      Number.isInteger(generation) &&
+      c.connectionGeneration === generation,
+    "세션 변경 또는 입력 대기",
+  );
+  check(
+    c.scriptState === state && c.fileName === expected.split("/").at(-1),
+    c.fileName !== expected.split("/").at(-1)
+      ? "다른 스크립트"
+      : "사냥 상태 변경 · " + c.scriptState,
+  );
+}
+
+export const checkpoint = lapComplete;
+
+export function table(text) {
+  const xp = /당신이 가진 경험치\s*:\s*(\d+)/.exec(text);
+  check(xp, "수련도 경험치 누락");
+  const rows = {};
+  for (const line of text.split("\n")) {
+    const m = /^\s*([가-힣 ]+?)\s*:\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line);
+    if (m)
+      rows[m[1].replaceAll(" ", "")] = {
+        value: +m[2],
+        cost: +m[3],
+        coins: +m[4],
+      };
+  }
+  return { xp: +xp[1], rows };
+}
+
+export function choose(goal, { xp, rows }, coins) {
+  return Object.keys(goal)
+    .filter(
+      (k) =>
+        rows[k] &&
+        rows[k].value < goal[k] &&
+        rows[k].cost > 0 &&
+        rows[k].cost <= xp &&
+        rows[k].coins <= coins - 1000,
+    )
+    .sort((a, b) => rows[a].value / goal[a] - rows[b].value / goal[b])[0];
+}
+
+async function api(path, data) {
+  const r = await fetch(base + path, {
+    signal: AbortSignal.timeout(4000),
+    redirect: "error",
+    ...(data && {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-iyagi-request": "1" },
+      body: JSON.stringify(data),
+    }),
+  });
+  check(r.ok, "API " + r.status);
+  return r.json();
+}
+
+async function output() {
+  const { character, text } = await api(target + "output");
+  return { character, text: text.replace(/\x1b\[[0-9;]*m|\r/g, "") };
+}
+
+// Only accept output appended after the previous snapshot, even when the log rolls.
+export function delta(before, after) {
+  const anchor = before.slice(-2048);
+  const pos = after.indexOf(
+    anchor,
+    Math.max(0, after.length - anchor.length - 24000),
+  );
+  check(
+    anchor.length && pos >= 0 && after.indexOf(anchor, pos + 1) < 0,
+    "출력 연속성 불명",
+  );
+  return after.slice(pos + anchor.length);
+}
+
+export function roomKey(text) {
+  const block = text.split("<<").at(-1);
+  const title = /^\s*([^>\n]+)>>/.exec(block)?.[1];
+  const exits = /출구는 ([가-힣 ]+) 쪽/.exec(block)?.[1];
+  const extra = /갈수 있는 곳은 ([가-힣0-9 ]+) 이다/.exec(block)?.[1];
+  return title && exits ? [title.trim(), exits, extra].join("/") : null;
+}
+
+// A timed-out move might have succeeded. Only an explicit combat refusal
+// followed by a battle end and an unchanged room permits one more attempt.
+export async function moveWithCheck(
+  send,
+  cmd,
+  pattern,
+  origin,
+  onWait = () => {},
+) {
+  for (let attempt = 0; attempt <= 2; attempt++) {
+    const result = await send(cmd, pattern, !!origin);
+    if (typeof result === "string") return result;
+    check(origin && result?.blocked && attempt < 2, cmd + " 전투 중 이동 거부");
+    onWait(cmd, attempt + 1);
+    const room = await send(
+      "봐",
+      /출구는 [가-힣 ]+ 쪽[\s\S]*\[\d+,\d+,\d+\]/,
+      false,
+    );
+    check(roomKey(room) === origin, cmd + " 재시도 전 위치 불일치");
+  }
+}
+
+export async function command(gen, cmd, pattern, canRetry = false) {
+  const prev = await output();
+  guard(prev.character, gen, "stopped");
+  await api(target + "send", {
+    text: cmd,
+    connectionGeneration: gen,
+    trainingShortcut: cmd.endsWith(" 수련") && cmd !== "오행술 수련",
+  });
+  let deadline = Date.now() + 6500,
+    blocked = false;
+  while (Date.now() < deadline) {
+    await wait(350);
+    const now = await output();
+    guard(now.character, gen, "stopped");
+    const added = delta(prev.text, now.text);
+    const echo = "\n> " + cmd + "\n";
+    if (!added.includes(echo)) continue;
+    const body = added.slice(added.indexOf(echo) + echo.length);
+    check(
+      !/\n> (?!점수\n|경험치\n)|그 방향은 없습니다|모르는 명령|싸우고 이짜|수련할수 없/.test(
+        body,
+      ),
+      cmd + " 중단",
+    );
+    if (body.includes("전투중엔")) {
+      check(
+        canRetry &&
+          /전투중엔 움직일\s*수 없습니다/.test(body) &&
+          !body.includes("<<"),
+        cmd + " 이동 결과 불명",
+      );
+      if (!blocked) {
+        blocked = true;
+        deadline = Date.now() + 45000;
+      }
+      if (
+        body.slice(body.lastIndexOf("전투중엔")).includes("싸움이 끝났습니다.")
+      )
+        return { blocked: true };
+    } else if (pattern.test(body)) return body;
+  }
+  throw Error(cmd + " 응답 확인 실패");
+}
+
+export async function resumeHunt(gen, next = selected) {
+  guard((await output()).character, gen, "stopped");
+  await api(target + "run", { catalogId: next });
+  await wait(1500);
+  guard((await output()).character, gen, "running", next);
+  selected = next;
+}
+
+const elevator = /갈수 있는 곳은 .*지하1층.*4층/;
+const square = /갈수 있는 곳은 .*승강기.*게시판/;
+const lobby = /갈수 있는 곳은 .*주술학원/;
+const hall = /갈수 있는 곳은 .*체질개선소/;
+const cross = /<<\s*갈림길\s*>>[\s\S]{0,600}출구는 동 서 남 쪽/;
+const home = [
+  ["봐", cross],
+  ["서", /출구는 동 서 북 쪽/],
+  ["서", /초가집 입구/],
+  ["서", /폐가촌 입구/],
+  ["남", /오솔길/],
+  ["남", /갈수 있는 곳은 아래/],
+  ["아래", /갈수 있는 곳은 위/],
+  ["북", /오솔길/],
+  ["서", /오솔길/],
+  ["북", /갈래길/],
+  ["서", /커다란 나무 아래/],
+  ["서", /경계선/],
+  ["북", /부서진 주택가/],
+  ["북", /갈수 있는 곳은 광장/],
+  ["광장", /갈수 있는 곳은 나가는길/],
+  ["남", square],
+];
+
+export async function cycle(
+  send,
+  goal,
+  report = log,
+  observe = () => {},
+  trail = null,
+) {
+  async function walk(path) {
+    for (const [cmd, pattern] of path) await send(cmd, pattern);
+  }
+  let origin = null;
+  if (trail) await backtrack(routeMover(send, observe), trail);
+  else
+    for (const [cmd, re] of home) {
+      const result = await moveWithCheck(send, cmd, re, origin, (dir, n) =>
+        observe({ retry: dir, n }),
+      );
+      origin = roomKey(result);
+      observe({ position: origin ?? cmd });
+    }
+  await walk([
+    ["남", /갈수 있는 곳은 .*접수계/],
+    ["접수계", /갈수 있는 곳은 밖/],
+  ]);
+  const bag = await send("소지품", /물품의 무게/);
+  if (/영\s*기\s*:\s*[1-9]/.test(bag)) await send("접수", /동전으로 보상/);
+  const balance = /(\d+)개의 동전/.exec(await send("소지품", /물품의 무게/));
+  let coins = Number(balance?.[1] ?? 0);
+  await walk([
+    ["밖", /갈수 있는 곳은 .*접수계/],
+    ["북", square],
+    ["승강기", elevator],
+    ["지하1층", hall],
+    ["체질개선소", /구루가 서/],
+  ]);
+  async function train(skill) {
+    const read = async () => {
+      const t = table(
+        await send(
+          "수련도",
+          skill
+            ? /부\s*적\s*술\s*:\s*\d+\s+\d+\s+\d+\s*\n/
+            : /다리힘\s*:\s*\d+\s+\d+\s+\d+\s*\n/,
+        ),
+      );
+      check(
+        (skill ? ["오행술"] : Object.keys(keys)).every((k) => t.rows[k]),
+        "불완전한 수련도",
+      );
+      return t;
+    };
+    let t = await read();
+    observe({ rows: t.rows, xp: t.xp, coins });
+    for (let i = 0; i < 40; i++) {
+      const k = choose(skill ? { 오행술: 40 } : goal, t, coins);
+      if (!k) break;
+      const row = t.rows[k];
+      await send(
+        k + " 수련",
+        new RegExp(k + "[을를] 수련\\s*(?:하였습니다|했습니다)"),
+      );
+      const next = await read();
+      check(
+        next.rows[k].value === row.value + 1 && next.xp === t.xp - row.cost,
+        "수련 결과 불일치",
+      );
+      coins -= row.coins;
+      t = next;
+      observe({ rows: t.rows, xp: t.xp, coins });
+      report(k, t.rows[k].value, "잔여 경험치", t.xp);
+    }
+    report(
+      skill ? "주술학원" : "체질개선소",
+      Object.fromEntries(Object.entries(t.rows).map(([k, r]) => [k, r.value])),
+    );
+  }
+  await train(false);
+  await walk([
+    ["밖", hall],
+    ["승강기", elevator],
+    ["4층", lobby],
+    ["주술학원", /갈수 있는 곳은 밖/],
+    ["북", /수련장이 보인다/],
+    ["북", /준후가 서/],
+  ]);
+  await train(true);
+  await walk([
+    ["남", /수련장이 보인다/],
+    ["남", /갈수 있는 곳은 밖/],
+    ["밖", lobby],
+    ["승강기", elevator],
+    ["1층", square],
+  ]);
+}
+
+function routeMover(send, observe) {
+  return async (cmd, re, from) => {
+    const reply = await moveWithCheck(send, cmd, re, from, (retry, n) =>
+      observe({ retry, n }),
+    );
+    const position = roomKey(reply);
+    if (position) observe({ position });
+    return position;
+  };
+}
+
+export function plan(c, threshold) {
+  const s = c.gameStatus?.latest;
+  const age = Date.now() - Date.parse(s?.observedAt);
+  if (
+    c.gameStatus?.state !== "ok" ||
+    s?.name !== "전산학과" ||
+    !(age >= -5000 && age < 120000) ||
+    !(
+      s.experience >= threshold &&
+      s.level >= 10 &&
+      s.hp.current >= 0.8 * s.hp.max &&
+      s.movement.current >= 35
+    )
+  )
+    return;
+  return stage(s);
+}
+
+function stage(s) {
+  return stages.find((goal) =>
+    Object.keys(keys).some((k) => goal[k] > s.stats[keys[k]]),
+  );
+}
+
+export function overview(c, threshold, room, goal) {
+  const s = c.gameStatus?.latest;
+  const valid = s?.name === "전산학과";
+  return {
+    threshold,
+    room,
+    ready: !!goal,
+    active: process.env.ACTIVE === "1",
+    state: c.gameStatus?.state,
+    script: c.fileName,
+    ...(valid && {
+      level: s.level,
+      rank: s.rank,
+      hp: s.hp,
+      mp: s.mp,
+      movement: s.movement,
+      fullness: s.fullness,
+      xp: s.experience,
+      observedAt: s.observedAt,
+      stats: Object.fromEntries(
+        Object.entries(keys).map(([k, v]) => [k, s.stats[v]]),
+      ),
+      targets: stage(s) ?? stages.at(-1),
+    }),
+  };
+}
+
+export function recoverPrices(text) {
+  const prices = {};
+  for (const part of text.split("\n> 수련도\n").slice(1)) {
+    const body = part.split("\n> ")[0];
+    if (!body.includes("필요경험치") || !body.includes("당신이 가진 경험치"))
+      continue;
+    const { rows } = table(body);
+    if (Object.keys(keys).every((k) => rows[k]) || (rows.오행술 && rows.부적술))
+      Object.assign(prices, rows);
+  }
+  return prices;
+}
+export function assessment(c, threshold, prices) {
+  const base = overview(c, threshold);
+  const skill = prices.오행술?.value;
+  const target = { ...base.targets, 오행술: 40 };
+  const cost = estimate(
+    target,
+    { ...base.stats, 오행술: skill },
+    prices,
+    threshold,
+  );
+  const goal = plan(c, cost.threshold);
+  let reason = cost.reason;
+  if (c.gameStatus?.state !== "ok") reason = "게임 상태 측정 대기";
+  else if (!base.targets) reason = "목표 확인 대기";
+  else if (!stage(c.gameStatus.latest)) reason = "능력치 목표 달성";
+  else if (!goal && base.xp >= cost.threshold)
+    reason = "복귀 보류 · 측정 시각, 레벨, 체력, 이동력 확인";
+  else if (goal) reason = "회차 완료 대기 · " + reason;
+  return {
+    goal,
+    view: { ...base, ready: !!goal, threshold: cost.threshold, reason, skill },
+  };
+}
+async function refreshAtRest(gen, deadline) {
+  async function ask(cmd, parse) {
+    const before = await output();
+    guard(before.character, gen, "running");
+    check(Date.now() < deadline, "휴식 시간 부족");
+    await api(target + "send", { text: cmd, connectionGeneration: gen });
+    const echo = "\n> " + cmd + "\n";
+    while (Date.now() < deadline) {
+      await wait(220);
+      const now = await output();
+      guard(now.character, gen, "running");
+      const diff = delta(before.text, now.text);
+      const pos = diff.indexOf(echo);
+      if (pos === -1) continue;
+      const answer = diff.slice(pos + echo.length);
+      check(
+        !/\n> (?!점수\n|경험치\n)|전투중엔|당신을 공격한다/.test(answer),
+        "휴식 중 상태 변경",
+      );
+      const value = parse(answer);
+      if (value !== undefined) return value;
+    }
+    throw Error("회차 끝 " + cmd + " 재조회 시간 초과");
+  }
+  const stats = await ask("점수", score);
+  const xp = await ask("경험치", experience);
+  return {
+    state: "ok",
+    latest: {
+      ...stats,
+      experience: xp,
+      observedAt: new Date().toISOString(),
+      scriptState: "running",
+    },
+  };
+}
+async function main() {
+  const threshold = Number(process.env.MIN_XP ?? 50000);
+  check(Number.isSafeInteger(threshold) && threshold > 0, "MIN_XP 설정 오류");
+  const active = process.env.ACTIVE === "1";
+  const dir = process.env.STATUS_DIR;
+  const file = dir && dir + "/agent.json";
+  const state = dir && dir + "/growth.json";
+  let events = [],
+    data = {},
+    phase = "연결 대기",
+    snapshot = {},
+    memory = {},
+    last,
+    logged = 0,
+    busy = false,
+    spell;
+  if (file) {
+    startChat(dir + "/chat.sock", () => snapshot);
+    for (const name of [file, state]) {
+      try {
+        const stored = JSON.parse(readFileSync(name, "utf8"));
+        if (name === file) events = stored.events.slice(0, 49);
+        else if (stored.id === id) memory = stored;
+      } catch (e) {
+        if (e.code !== "ENOENT") log("기록 읽기 실패", e.code);
+      }
+    }
+  }
+  memory.id = id;
+  memory.prices ??= {};
+  memory.rates ??= {};
+  if (memory.trail && memory.script === summit) selected = summit;
+  function save(path, value) {
+    if (!path) return;
+    writeFileSync(path + ".tmp", JSON.stringify(value));
+    renameSync(path + ".tmp", path);
+  }
+  function status(msg) {
+    const at = Date.now();
+    if (msg !== snapshot.msg || phase !== snapshot.phase) {
+      events = [{ at, phase, msg }, ...events.slice(0, 49)];
+      log(phase, msg);
+      logged = at;
+    } else if (at - logged > 60000) {
+      log(phase, msg);
+      logged = at;
+    }
+    snapshot = { ...data, at, phase, msg, events };
+    snapshot.advisor = adviseRegion(snapshot, at);
+    try {
+      save(file, snapshot);
+      save(state, memory);
+    } catch (e) {
+      log("기록 실패", e.code);
+    }
+    writeFileSync("/tmp/status.json", JSON.stringify({ at, message: msg }));
+  }
+  const observe = ({ position, rows, retry, n, xp, coins }) => {
+    if (position) memory.position = position;
+    if (retry) status("전투 종료 · 현재 방 확인 후 " + retry + " 재시도 " + n);
+    if (rows) {
+      Object.assign(memory.prices, rows);
+      memory.coins = coins;
+      data.skill = memory.prices.오행술?.value;
+      data.trainingXp = xp;
+    }
+  };
+  log(active ? "자동 수련 활성" : "관찰 전용", "기준", threshold);
+  for (;;) {
+    try {
+      const { character: c, text } = await output();
+      check(c.id === id && c.name === "전산학과", "대상 불일치");
+      const gen = c.connectionGeneration;
+      let s = c.gameStatus?.latest;
+      const same = last?.gen === gen;
+      let added = "",
+        continuous = false;
+      if (same) {
+        try {
+          added = delta(last.text, text);
+          continuous = true;
+        } catch {
+          spell = memory.hit;
+        }
+      }
+      const fresh =
+        continuous &&
+        Date.now() - last.time < 4500 &&
+        lapComplete(added, selected);
+      if (
+        !same &&
+        c.loginState === "ready" &&
+        !c.secret &&
+        !memory.hit?.samples
+      ) {
+        if (!memory.initialized) memory.prices = recoverPrices(text);
+        memory.initialized = true;
+        // Initial transcript is evidence only. Never replay a historical checkpoint.
+        added = text;
+      }
+      const skill = observedSkill(text);
+      if (skill !== undefined && !memory.prices.오행술)
+        memory.prices.오행술 = { value: skill };
+      const stopBy = (last?.time ?? 0) + 7800;
+      if (
+        active &&
+        fresh &&
+        (c.gameStatus?.state !== "ok" ||
+          !(Date.now() - Date.parse(s?.observedAt) < 120000))
+      ) {
+        c.gameStatus = await refreshAtRest(gen, stopBy - 900);
+        s = c.gameStatus.latest;
+      }
+      const { goal, view } = assessment(c, threshold, memory.prices);
+      const region = zone(selected);
+      const room = roomProgress(text, selected);
+      const running =
+        c.connected &&
+        c.scriptState === "running" &&
+        c.fileName === selected.split("/").at(-1);
+      const valid =
+        running &&
+        c.gameStatus?.state === "ok" &&
+        s?.name === c.name &&
+        s.scriptState === "running";
+      memory.rates[region] = measure(memory.rates[region], s, valid);
+      if (!same) spell = memory.hit;
+      spell = mountain(
+        spell,
+        c.secret ? "" : added,
+        view.stats,
+        view.skill,
+        running && selected === summit,
+      );
+      const { damage, samples, ready, reason } = spell;
+      if (added.includes("> 소지품\n")) {
+        const bag = added.split("> 소지품\n").at(-1).split("\n> ")[0];
+        if (bag.includes("물품의 무게"))
+          memory.missing = ["관솔불", "호롱불"].filter((x) => !bag.includes(x));
+      }
+      memory.hit = { damage, samples };
+      data = {
+        ...view,
+        region,
+        room,
+        metrics: memory.rates[region],
+        rates: memory.rates,
+        mountain: {
+          damage,
+          samples,
+          ready,
+          reason:
+            region === "산촌"
+              ? "검증한 경로로 산촌 사냥 중"
+              : !ready
+                ? reason
+                : memory.missing?.length
+                  ? "능력치·피해 충족 · " +
+                    memory.missing.join(", ") +
+                    " 미확인 · 광장에서 실제 이동 경로 확인"
+                  : reason,
+        },
+        lastTraining: memory.lastTraining,
+      };
+      if (added.includes("무거워서 더이상 들 수가 없습니다"))
+        memory.overload = Date.now();
+      if (Date.now() - memory.overload < 600000)
+        data.metrics.warnings.push("최근 소지 한도 초과 · 전리품 확인");
+      guard(c, gen, "running");
+      memory.failure = null;
+      last = { gen, time: Date.now(), text };
+      phase = goal && active ? "복귀 대기" : "사냥 중";
+      status(
+        region +
+          " " +
+          (room ?? "진행 중") +
+          " 경험치 " +
+          (s?.experience ?? "미측정") +
+          "/" +
+          view.threshold,
+      );
+      if (active && fresh && goal) {
+        const catalog = (await api("scripts")).scripts;
+        const available = (name) =>
+          catalog.some((x) => x.id === name && !x.error);
+        check(available(selected), "스크립트 없음");
+        const confirm = await output();
+        guard(confirm.character, gen, "running");
+        const end = selected === summit ? "50/50" : "122/122";
+        check(
+          room?.endsWith(" " + end) &&
+            confirm.text.slice(-1800).includes(end) &&
+            Date.now() < stopBy,
+          "회차 확인 실패",
+        );
+        busy = true;
+        await api(target + "stop", {});
+        phase = "복귀 중";
+        memory.position = "";
+        memory.rates[region] = measure(memory.rates[region], s, false);
+        status("회차 종료, 복귀 시작");
+        const send = async (cmd, re, retry) => {
+          const result = await command(gen, cmd, re, retry);
+          if (["접수계", "체질개선소", "주술학원", "1층"].includes(cmd)) {
+            phase = cmd === "1층" ? "광장 복귀" : cmd;
+            status(phase + " 도착");
+          }
+          return result;
+        };
+        await cycle(
+          send,
+          goal,
+          (label, value, _, xp) => {
+            if (typeof value === "number") {
+              memory.lastTraining = { at: Date.now(), label, value, xp };
+              status(label + " " + value + " 달성 · 잔여 경험치 " + xp);
+            } else status(label + " 수련도 확인 완료");
+          },
+          observe,
+          selected === summit ? memory.trail : null,
+        );
+        let next = selected;
+        if (
+          selected === village &&
+          mountain(memory.hit, "", view.stats, memory.prices.오행술?.value)
+            .ready &&
+          available(summit) &&
+          process.env.MOUNTAIN_TRIAL === "1"
+        ) {
+          const supplies = await send("소지품", /물품의 무게/);
+          const missing = ["관솔불", "호롱불"].filter(
+            (x) => !supplies.includes(x),
+          );
+          memory.missing = missing;
+          // Lighting is optional on a visible route. The manual places
+          // the lantern shop much later than the mountain-village stage.
+          const current = score(
+            await send("점수", /레\s*벨\s*\|[^\n]+등\s*급[^\n]+\n/),
+          );
+          if (!current || resourceGaps(current).length) {
+            status("산촌 시험 보류 · 체력·정신력·포만감·이동력 확인 필요");
+          } else {
+            phase = "산촌 경로 확인";
+            status("광장 왕복 경로 검증 시작");
+            memory.trail = await survey(routeMover(send, observe));
+            save(state, memory);
+            next = summit;
+          }
+        }
+        await resumeHunt(gen, next);
+        memory.script = next;
+        phase = "사냥 중";
+        status(zone(next) + " 사냥 재개");
+        busy = false;
+        last = null;
+      }
+    } catch (e) {
+      last = null;
+      if (busy) {
+        memory.failure =
+          e.message +
+          (memory.position ? " · 마지막 확인 " + memory.position : "");
+        busy = false;
+      }
+      phase = "확인 필요";
+      data.ready = false;
+      data.reason = memory.failure || e.message;
+      status("대기: " + data.reason);
+      await wait(5000);
+    }
+    await wait(2000);
+  }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  await main();

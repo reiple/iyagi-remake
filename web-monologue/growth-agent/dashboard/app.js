@@ -1,0 +1,312 @@
+﻿const $ = (id) => document.getElementById(id);
+const put = (id, value) => ($(id).textContent = value);
+const num = (x) => x?.toLocaleString("ko-KR") ?? "—";
+const time = (x) =>
+  x ? new Date(x).toLocaleTimeString("en-GB", { timeZone: "Asia/Seoul" }) : "—";
+function el(tag, text) {
+  const n = document.createElement(tag);
+  n.textContent = text;
+  return n;
+}
+function row(label, val, max, color) {
+  const r = el("div", "");
+  r.className = "row";
+  const p = el("progress", "");
+  p.max = max || 1;
+  p.value = val ?? 0;
+  p.setAttribute("aria-label", label);
+  p.style.setProperty("--color", color);
+  r.append(el("span", label), p, el("b", num(val) + " / " + num(max)));
+  return r;
+}
+let events = [];
+function historyList() {
+  const choice = $("filter").value;
+  const list = events.filter(({ phase }) => {
+    if (choice === "수련")
+      return ["체질개선소", "주술학원", "수련"].includes(phase);
+    if (choice === "복귀") return phase === "접수계" || phase?.includes("복귀");
+    return choice === "전체" || phase === choice;
+  });
+  const nodes = list.map((e) => {
+    const li = el("li", ""),
+      body = el("div", "");
+    body.append(el("b", e.phase), el("div", e.msg));
+    const t = el("time", time(e.at));
+    t.title = new Date(e.at).toLocaleString("ko-KR", {
+      timeZone: "Asia/Seoul",
+    });
+    li.append(t, body);
+    return li;
+  });
+  $("events").replaceChildren(
+    ...(nodes.length ? nodes : [el("li", "해당 활동 기록이 없습니다.")]),
+  );
+}
+$("filter").onchange = historyList;
+let lastMeasurement, lastFailure;
+function render(s) {
+  const stopped = s.phase === "확인 필요";
+  const { metrics, mountain } = s;
+  if (s.observedAt) lastMeasurement = s;
+  const measured =
+    stopped && !s.observedAt && s.xp == null && lastMeasurement
+      ? lastMeasurement
+      : s;
+  put("phase", stopped ? s.phase : s.stale ? "응답 지연" : s.phase);
+  $("phase").classList.toggle("warn", stopped || !!s.stale);
+  put("sync", "최근 응답 " + time(s.at));
+  put(
+    "mode",
+    s.active == null ? "" : s.active ? "자동 수련 켜짐" : "관찰 전용",
+  );
+  put(
+    "lv",
+    measured.level
+      ? ["Lv. " + measured.level, measured.rank].filter(Boolean).join(" · ")
+      : "",
+  );
+  const hunting = ["사냥 중", "복귀 대기"].includes(s.phase);
+  put(
+    "location",
+    stopped || s.stale
+      ? "마지막 사냥 기록 · " + (s.room ?? "위치 미확인")
+      : hunting
+        ? (s.region === "산촌" ? "산촌 · 멸겁화" : "폐가촌 · 마녀 제외") +
+          " / " +
+          (s.room ?? "진행 중")
+        : s.msg,
+  );
+  const warnings = [];
+  lastFailure = stopped ? "확인 필요 · " + (s.msg || "원인 미확인") : "";
+  if (lastFailure) warnings.push(lastFailure);
+  if (s.stale)
+    warnings.push("30초 이상 응답이 없어 마지막 수신 상태를 표시합니다.");
+  const age = Date.now() - Date.parse(s.observedAt);
+  if (s.state !== "ok" || !(age >= -5000 && age < 120000)) {
+    warnings.push(
+      s.state === "ok"
+        ? "최신 실측값을 기다리고 있습니다."
+        : "실측 갱신 대기 · " + (s.state ?? "측정 전"),
+    );
+  }
+  warnings.push(...(metrics?.warnings ?? []));
+  $("warning").hidden = !warnings.length;
+  put("warning", warnings.join("\n"));
+  put("observed", "마지막 측정 " + time(measured.observedAt));
+  put(
+    "rate",
+    metrics?.xpPerHour == null ? "집계 대기" : num(metrics.xpPerHour) + " XP",
+  );
+  put("rateLabel", (s.region ?? "현재") + " 시간당");
+  put("window", metrics ? metrics.minutes.toFixed(1) + "분 집계" : "");
+  const other = s.region === "산촌" ? "폐가촌" : "산촌";
+  const rate = s.rates?.[other];
+  put(
+    "comparison",
+    other +
+      " 비교 · " +
+      (rate?.xpPerHour == null
+        ? "집계 대기"
+        : num(rate.xpPerHour) + " XP/시간 (" + rate.minutes.toFixed(1) + "분)"),
+  );
+  put("reason", s.reason || "판단 대기");
+  const advice = s.stale ? null : s.advisor;
+  put(
+    "zoneTitle",
+    advice?.next ? advice.current + " → " + advice.next : "다음 사냥터",
+  );
+  put("zoneVerdict", advice?.label ?? "판단 보류");
+  $("zoneGoals").replaceChildren(
+    ...(advice?.requirements ?? []).map(({ name, value, target }) =>
+      row(name, value, target, value >= target ? "#368b87" : "#be7821"),
+    ),
+  );
+  put("zoneReason", advice?.reason ?? "최신 사냥 기록을 기다립니다.");
+  put("skill", s.skill == null ? "미확인" : num(s.skill));
+  put("damage", mountain?.damage == null ? "미측정" : num(mountain.damage));
+  put("samples", mountain ? num(mountain.samples) + "회 측정" : "");
+  put(
+    "ready",
+    !mountain ? "판단 대기" : mountain.ready ? "수치 충족" : "준비 중",
+  );
+  put("mountainReason", mountain?.reason || "");
+  renderMeasurement(measured, s.threshold);
+  if (!events.length || events[0]?.at !== s.events?.[0]?.at) {
+    events = s.events ?? [];
+    historyList();
+  }
+}
+function renderMeasurement(s, threshold) {
+  const pending = s.xp == null || !(threshold > 0);
+  put("target", "복귀 기준 " + num(threshold) + " XP");
+  put("xp", num(s.xp) + " XP");
+  $("exp").max = threshold || 1;
+  $("exp").value = pending ? 0 : s.xp;
+  put("percent", pending ? "" : Math.floor((100 * s.xp) / threshold) + "%");
+  put(
+    "remaining",
+    pending
+      ? "측정 대기"
+      : s.xp < threshold
+        ? num(threshold - s.xp) + " XP 남음"
+        : "경험치 기준 도달",
+  );
+  $("vitals").replaceChildren(
+    ...[
+      ["체력", s.hp, "#ee776a"],
+      ["정신력", s.mp, "#548ae5"],
+      ["이동력", s.movement, "#00a48c"],
+      ["포만감", { current: s.fullness, max: 100 }, "#dd9a39"],
+    ].map(([l, p, c]) => row(l, p?.current, p?.max, c)),
+  );
+  $("stats").replaceChildren(
+    ...Object.entries(s.stats ?? {})
+      .filter(([k]) => s.targets?.[k])
+      .map(([k, v]) => row(k, v, s.targets?.[k], "#368b87")),
+  );
+}
+async function refresh() {
+  if ($("refresh").disabled) return;
+  $("refresh").disabled = true;
+  try {
+    const r = await fetch("/api/status", { signal: AbortSignal.timeout(4500) });
+    if (!r.ok) throw Error();
+    render(await r.json());
+  } catch {
+    put("phase", lastFailure ? "확인 필요" : "연결 대기");
+    $("phase").classList.add("warn");
+    $("warning").hidden = false;
+    put(
+      "warning",
+      [lastFailure, "상태를 불러오지 못했습니다. 자동으로 다시 시도합니다."]
+        .filter(Boolean)
+        .join("\n"),
+    );
+  } finally {
+    $("refresh").disabled = false;
+  }
+}
+$("refresh").onclick = refresh;
+refresh();
+setInterval(refresh, 3000);
+const c = document.querySelector("canvas").getContext("2d");
+function box(x, y, w, h, color) {
+  c.fillStyle = color;
+  c.fillRect(Math.floor(x), Math.floor(y), w, h);
+}
+const sky = c.createLinearGradient(120, 0, 480, 100);
+sky.addColorStop(0, "#102c38");
+sky.addColorStop(0.7, "#25616a");
+sky.addColorStop(1, "#83bda7");
+box(0, 0, 500, 130, sky);
+for (let i = 0; i < 70; i++)
+  box(165 + ((i * 71) % 335), (i * i * 3) % 79, 1, 1, "#faecc998");
+c.fillStyle = "#ffe5a4";
+c.beginPath();
+c.arc(396, 43, 23, 0, Math.PI * 2);
+c.fill();
+for (let i = 0; i < 3; i++) {
+  for (let x = 115; x < 500; x++) {
+    const y =
+      78 +
+      i * 19 +
+      Math.sin(x / 23 + i * 3) * 17 +
+      Math.cos(x / 9 + i) * 6 +
+      Math.sin(x / 3) * 2;
+    box(x, y, 1, 130, ["#39777b", "#215561", "#0d303e"][i]);
+    if (i === 2 && x % 6 === 0)
+      for (let j = 0; j < 8; j++)
+        box(x - j / 2, y - 14 + j * 2, j + 1, 4, "#0d303e");
+  }
+}
+for (let i = 0; i < 3; i++) {
+  const y = 61 + i * 16,
+    w = 12 + i * 5;
+  box(427 - w, y, 2 * w, 18, "#102d38");
+  for (let x = -w + 2; x < w; x += 5) box(427 + x, y + 5, 2, 6, "#ffca71");
+  for (let x = -w - 9; x <= w + 9; x++)
+    box(
+      427 + x,
+      y - 9 + Math.min(9, Math.abs(x) * 0.6) - Math.max(0, Math.abs(x) - w - 4),
+      1,
+      5,
+      "#092431",
+    );
+}
+box(426, 39, 2, 17, "#092431");
+const fade = c.createLinearGradient(125, 0, 330, 0);
+fade.addColorStop(0, "#102c38");
+fade.addColorStop(1, "#102c3800");
+box(0, 0, 500, 130, fade);
+
+const thread = $("thread"),
+  question = $("question"),
+  ask = $("ask");
+let turns = [];
+function bubble(kind, label, text) {
+  const item = el("div", "");
+  item.className = kind;
+  const content = el("p", text);
+  item.append(el("small", label), content);
+  thread.append(item);
+  thread.scrollTop = thread.scrollHeight;
+  return item;
+}
+function clearChat() {
+  turns = [];
+  thread.replaceChildren();
+  bubble(
+    "assistant",
+    "전산학과",
+    "현재 사냥 상황과 다음 수련 계획을 알려드릴게요. 무엇이 궁금하세요?",
+  );
+}
+clearChat();
+$("clear").onclick = clearChat;
+$("suggest").onclick = (e) => {
+  if (e.target.tagName === "BUTTON") {
+    question.value = e.target.textContent;
+    ask.requestSubmit();
+  }
+};
+ask.onsubmit = async (e) => {
+  e.preventDefault();
+  const q = question.value.trim();
+  if (!q || ask.dataset.busy) return;
+  ask.dataset.busy = "1";
+  const buttons = document.querySelectorAll("#chat button");
+  buttons.forEach((b) => (b.disabled = true));
+  question.value = "";
+  bubble("user", "나", q);
+  const pending = bubble("assistant", "전산학과", "확인 중…");
+  try {
+    const r = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: q, history: turns }),
+      signal: AbortSignal.timeout(55000),
+    });
+    if (!r.ok) throw Error();
+    const reply = await r.json();
+    pending.remove();
+    bubble("assistant", reply.source, reply.answer);
+    turns = [
+      ...turns,
+      { role: "user", content: q },
+      { role: "assistant", content: reply.answer.slice(0, 600) },
+    ].slice(-6);
+  } catch {
+    pending.remove();
+    bubble(
+      "assistant",
+      "연결 오류",
+      "에이전트에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    );
+    if (!question.value) question.value = q;
+  } finally {
+    delete ask.dataset.busy;
+    buttons.forEach((b) => (b.disabled = false));
+    if (matchMedia("(min-width:761px)").matches) question.focus();
+  }
+};

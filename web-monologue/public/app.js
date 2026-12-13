@@ -6,6 +6,7 @@ const state = {
   characters: [],
   busy: new Set(),
   scriptId: null,
+  catalogId: null,
   textPanel: null,
   commandHistories: new Map(),
   deleteId: null,
@@ -222,11 +223,7 @@ function render() {
     const run = row.querySelector("[data-action=run]");
     run.textContent = running ? "■ 혼잣말 중지" : "▶ 혼잣말 실행";
     run.className = "button " + (running ? "stop" : "run");
-    run.disabled =
-      busy ||
-      (!running &&
-        c.hasScript &&
-        (!c.connected || c.loginState !== "ready" || c.secret));
+    run.disabled = busy;
     row.querySelector("[data-action=source]").disabled = busy || running;
     const text = row.querySelector("[data-action=text]");
     text.classList.toggle("text-attention", !!c.pendingInput);
@@ -237,6 +234,7 @@ function render() {
     row.querySelector("[data-action=delete]").disabled =
       busy || c.connected || c.connecting || running;
   }
+  updateCatalogControls();
 }
 async function refresh() {
   if (state.polling) return;
@@ -261,7 +259,11 @@ async function refresh() {
 async function action(id, name) {
   const c = getCharacter(id);
   if (!c) return;
-  if (name === "source" || (name === "run" && !c.hasScript)) {
+  if (name === "run" && !["running", "paused"].includes(c.scriptState)) {
+    await openCatalog(c);
+    return;
+  }
+  if (name === "source") {
     state.scriptId = id;
     $("script-form").reset();
     $("script-error").textContent = "";
@@ -290,12 +292,9 @@ async function action(id, name) {
         ? c.connected || c.connecting
           ? "disconnect"
           : "connect"
-        : ["running", "paused"].includes(c.scriptState)
-          ? "stop"
-          : "run";
+        : "stop";
     await api(route(id, command), {});
     await refresh();
-    if (command === "run") toast(c.name + " · 혼잣말을 시작했습니다.");
   } catch (error) {
     toast(error.message, true);
   } finally {
@@ -303,6 +302,86 @@ async function action(id, name) {
     render();
   }
 }
+let catalogEntries;
+function updateCatalogControls() {
+  if (!state.catalogId) return;
+  const c = getCharacter(state.catalogId);
+  const ready = c?.connected && c.loginState === "ready" && !c.secret;
+  const running = ["running", "paused"].includes(c?.scriptState);
+  $("catalog-hint").textContent = running ? "이 캐릭터의 혼잣말이 이미 실행 중입니다."
+    : ready ? "혼잣말을 선택하면 바로 실행합니다." : "캐릭터 접속과 로그인을 마치면 실행할 수 있습니다.";
+  for (const button of $("catalog-list").querySelectorAll("button"))
+    button.disabled = !ready || running || state.busy.has(c.id) || button.hasAttribute("data-error");
+}
+function renderCatalog() {
+  const c = getCharacter(state.catalogId);
+  if (!c || !catalogEntries) return;
+  const query = $("catalog-search").value.trim().toLocaleLowerCase();
+  const list = $("catalog-list");
+  list.replaceChildren();
+  const entries = c.hasScript
+    ? [{ name: c.fileName, group: "현재 지정한 파일" }, ...catalogEntries]
+    : catalogEntries;
+  let group;
+  for (const entry of entries) {
+    if (!(entry.group + "/" + entry.name).toLocaleLowerCase().includes(query)) continue;
+    if (entry.group !== group) {
+      group = entry.group;
+      const heading = document.createElement("h3");
+      heading.textContent = group;
+      list.append(heading);
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = entry.name;
+    if (entry.error) {
+      button.dataset.error = "";
+      button.textContent += " · 번역 오류";
+      button.title = entry.error;
+    }
+    button.onclick = () => startSelection(c.id, entry.id);
+    list.append(button);
+  }
+  if (!list.childElementCount) list.textContent = "검색 결과가 없습니다.";
+  updateCatalogControls();
+}
+async function openCatalog(c) {
+  state.catalogId = c.id;
+  $("catalog-character").textContent = c.name;
+  $("catalog-error").textContent = "";
+  $("catalog-search").value = "";
+  $("catalog-list").textContent = "목록을 불러오는 중입니다…";
+  $("catalog-dialog").showModal();
+  $("catalog-search").focus();
+  updateCatalogControls();
+  try {
+    catalogEntries ??= (await api("/api/scripts", undefined, "GET")).scripts;
+    renderCatalog();
+  } catch (error) {
+    $("catalog-list").textContent = "";
+    $("catalog-error").textContent = error.message;
+  }
+}
+async function startSelection(id, catalogId) {
+  if (state.busy.has(id)) return;
+  state.busy.add(id);
+  render();
+  $("catalog-error").textContent = "";
+  try {
+    await api(route(id, "run"), { catalogId });
+    if (state.catalogId === id) $("catalog-dialog").close();
+    toast("혼잣말을 시작했습니다.");
+    await refresh();
+  } catch (error) {
+    if (state.catalogId === id) $("catalog-error").textContent = error.message;
+    else toast(error.message, true);
+  } finally {
+    state.busy.delete(id);
+    render();
+  }
+}
+$("catalog-search").oninput = renderCatalog;
+$("catalog-dialog").addEventListener("close", () => { state.catalogId = null; });
 async function fileData(file) {
   if (file.size > 2 * 1024 * 1024)
     throw Error("파일 하나의 크기는 최대 2MB입니다.");

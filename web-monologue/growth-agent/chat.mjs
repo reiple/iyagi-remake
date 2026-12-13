@@ -1,0 +1,240 @@
+﻿import { createServer } from "node:http";
+import { rmSync } from "node:fs";
+
+const fmt = (n) => n.toLocaleString("ko-KR");
+const clock = (at) =>
+  new Date(at).toLocaleTimeString("en-GB", { timeZone: "Asia/Seoul" });
+const rules =
+  "폐가촌 평타 또는 산촌 멸겁화 사냥을 합니다. 경험치 기준과 레벨 10 이상, 체력 80% 이상, 이동력 35 이상, 최근 2분 이내 정상 측정과 미달 목표가 필요합니다. 조건을 충족하면 폐가촌 122번, 산촌 50번에서 복귀합니다. 접수계에서 영기를 동전으로 교환하고 체질개선소와 4층 주술학원에서 수련도를 확인합니다. 동전 1,000개를 남기고 목표 대비 낮은 능력치부터 올립니다. 오행술 목표는 40입니다. 산촌은 능력치와 오행술, 피해, 자원, 조명, 왕복 경로가 확인되어야 시험합니다.";
+export function direct(s, question) {
+  const q = question.replace(/[\s?!？.]/g, "");
+  if (!s.at || Date.now() - s.at > 30000)
+    return "에이전트의 최신 응답이 없습니다. 잠시 후 다시 확인해 주세요.";
+  if (s.phase === "확인 필요" || s.xp == null)
+    return "현재 상태는 " + s.phase + "입니다. " + s.msg;
+  const hunt = ["사냥 중", "복귀 대기"].includes(s.phase);
+  if (
+    s.advisor &&
+    (/다음(지역|사냥터|맵)|지역(이동|전환)|사냥터.*(이동|옮|바꿀)|넘어가|졸업|옮길/.test(
+      q,
+    ) ||
+      (s.advisor.next &&
+        q.includes(s.advisor.next.replaceAll(" ", "")) &&
+        !/멸겁화|오행술/.test(q)))
+  ) {
+    if (/(이동해|옮겨|바꿔|보내|넘어가|가)(줘|주세요|라)$/.test(q))
+      return "채팅은 조회 전용입니다. 게임 명령을 보내지 않습니다.";
+    return s.advisor.summary;
+  }
+  if (s.mountain && /산촌|멸겁화|오행술/.test(q) && !/해줘|시켜|바꿔/.test(q))
+    return (
+      "오행술 " +
+      (s.skill ?? "미확인") +
+      ", 멸겁화 피해 " +
+      (s.mountain.damage ?? "미측정") +
+      " · " +
+      s.mountain.reason
+    );
+  if (s.rates && /시간당|효율/.test(q))
+    return ["폐가촌", "산촌"]
+      .map(
+        (zone) =>
+          zone +
+          " " +
+          (s.rates[zone]?.xpPerHour == null
+            ? "집계 대기"
+            : fmt(s.rates[zone].xpPerHour) + " XP/시간"),
+      )
+      .join(" · ");
+  const summary =
+    (hunt ? (s.region ?? "폐가촌") + " " + (s.room ?? "") + " · " : "") +
+    s.phase +
+    "입니다. 레벨 " +
+    s.level +
+    ", 경험치 " +
+    fmt(s.xp) +
+    "점입니다.";
+  if (/어디(에서|서)?수련|수련(은|을)?어디/.test(q))
+    return "체질개선소에서 능력치를 올리고 4층 주술학원에서 오행술 수련도를 확인합니다.";
+  const xp =
+    s.xp < s.threshold
+      ? "수련 기준 " +
+        fmt(s.threshold) +
+        "점까지 " +
+        fmt(s.threshold - s.xp) +
+        "점 남았습니다."
+      : "수련 기준 " + fmt(s.threshold) + "점에 도달했습니다.";
+  const next = !s.active
+    ? "관찰 전용이라 자동 복귀하지 않습니다."
+    : !hunt
+      ? s.msg
+      : s.ready
+        ? "이번 회차의 " +
+          (s.region === "산촌" ? 50 : 122) +
+          "번 방을 마치면 복귀합니다."
+        : "회차 종료 시 경험치와 체력, 이동력 등 복귀 조건을 다시 확인합니다.";
+  if (/(수련|복귀|사냥)/.test(q) && /(왜|언제|아직|안가|대기이유)/.test(q)) {
+    if (!hunt || !s.active) return summary + " " + next;
+    if (!s.ready && s.state !== "ok")
+      return (
+        summary + " 게임 상태가 정상 조회될 때까지 자동 복귀를 보류합니다."
+      );
+    return summary + " " + xp + " " + next;
+  }
+  if (
+    /^(지금|현재)?(뭐해|뭐하고있어|상태|상황|진행상황|어디야|어디있어)(요|알려줘|어때|는)?$/.test(
+      q,
+    )
+  )
+    return summary + " " + next;
+  if (
+    /^(경험치|수련까지|복귀까지|다음수련까지)(는|가|이)?(얼마나|얼마|몇점)?(남았어|남아|야|모았어|알려줘)?(요)?$/.test(
+      q,
+    ) ||
+    /^(언제복귀해|언제수련해|다음수련은언제)$/.test(q)
+  )
+    return "현재 " + fmt(s.xp) + "점입니다. " + xp + " " + next;
+  if (
+    /^(지금|현재)?(능력치|스탯|수련목표|목표능력치)(는|알려줘|어때)?$/.test(q)
+  )
+    return (
+      "현재 수치와 목표입니다.\n" +
+      Object.entries(s.stats)
+        .map(
+          ([k, v]) => k + " " + v + (s.targets[k] ? " / " + s.targets[k] : ""),
+        )
+        .join(" · ")
+    );
+  if (/^(최근|오늘)?(활동|기록|활동기록|최근기록)(보여줘|알려줘)?$/.test(q))
+    return s.events
+      .slice(0, 5)
+      .map((e) => clock(e.at) + " " + e.msg)
+      .join("\n");
+  if (
+    /^(지금|현재)?(체력|정신력|이동력|포만감)(은|는|어때|알려줘|얼마야)?$/.test(
+      q,
+    )
+  )
+    return (
+      "체력 " +
+      s.hp.current +
+      "/" +
+      s.hp.max +
+      " · 정신력 " +
+      s.mp.current +
+      "/" +
+      s.mp.max +
+      " · 이동력 " +
+      s.movement.current +
+      "/" +
+      s.movement.max +
+      " · 포만감 " +
+      (s.fullness ?? "미확인")
+    );
+  if (
+    !/(어디|무엇|어떻게|왜|언제|뭐|어떤|얼마|어느|몇|어째서)/.test(q) &&
+    /(중지|중단|실행|시작|바꿔|변경|멈춰|올려|보내|이동해|수련해)(해|시켜)?(줘|주세요|라)?$/.test(
+      q,
+    )
+  )
+    return "채팅은 조회 전용입니다. 게임 명령을 보내거나 자동 수련 설정을 바꿀 수 없습니다.";
+}
+let pending = false;
+export async function answer(s, question, history, model = fetch) {
+  const now = direct(s, question);
+  const warning =
+    s.observedAt &&
+    (s.state !== "ok" || Date.now() - Date.parse(s.observedAt) > 120000)
+      ? "게임 측정이 지연되어 마지막 확인값을 사용합니다.\n"
+      : "";
+  if (now) return { answer: warning + now, source: "에이전트" };
+  if (pending)
+    return {
+      answer: "다른 질문에 답하고 있습니다. 잠시 후 다시 시도해 주세요.",
+      source: "에이전트",
+    };
+  pending = true;
+  try {
+    const context = {
+      ...s,
+      events: s.events.slice(0, 8).map((e) => clock(e.at) + " " + e.msg),
+      at: clock(s.at),
+    };
+    const messages = [
+      {
+        role: "system",
+        content:
+          "너는 전산학과 성장 에이전트다. 한국어 존댓말로 3문장 이내로 답해라. 아래 최신 상태와 운영 규칙만 근거로 답하고 모르는 사실과 예상 시간은 확인할 수 없다고 해라. 이전 대화보다 최신 상태를 우선한다. 조회 전용이고 어떤 명령도 실행하지 못한다. 실행했다고 주장하지 마라. targets는 목표이며 현재값이 아니다. " +
+          rules +
+          "\n최신 상태 " +
+          JSON.stringify(context),
+      },
+      ...history,
+      { role: "user", content: question },
+    ];
+    const r = await model("http://host.docker.internal:11434/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(45000),
+      body: JSON.stringify({
+        model: "qwen3:8b",
+        messages,
+        stream: false,
+        think: false,
+        options: { temperature: 0, num_predict: 300, num_ctx: 4096 },
+      }),
+    });
+    if (!r.ok) throw Error();
+    const text = (await r.json()).message.content.trim();
+    if (!text) throw Error();
+    return { answer: warning + text, source: "로컬 AI" };
+  } catch {
+    return {
+      answer:
+        "로컬 모델에 연결하지 못했습니다. 상태, 경험치, 능력치, 최근 활동은 바로 확인할 수 있습니다.",
+      source: "에이전트",
+    };
+  } finally {
+    pending = false;
+  }
+}
+export function startChat(path, snapshot) {
+  rmSync(path, { force: true });
+  createServer(async (req, res) => {
+    try {
+      let body = "";
+      req.setEncoding("utf8");
+      for await (const part of req) {
+        body += part;
+        if (body.length > 6000) return res.writeHead(413).end();
+      }
+      const { question, history = [] } = JSON.parse(body);
+      if (
+        typeof question !== "string" ||
+        !question.trim() ||
+        question.length > 500 ||
+        !Array.isArray(history) ||
+        history.length > 6 ||
+        history.some(
+          (m) =>
+            !["user", "assistant"].includes(m.role) ||
+            typeof m.content !== "string" ||
+            m.content.length > 600,
+        )
+      )
+        return res.writeHead(400).end();
+      const result = await answer(
+        snapshot(),
+        question.trim(),
+        history.map(({ role, content }) => ({ role, content })),
+      );
+      res
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify(result));
+    } catch {
+      res.writeHead(400).end();
+    }
+  })
+    .on("error", (e) => console.error("채팅 연결 실패", e.code))
+    .listen(path);
+}

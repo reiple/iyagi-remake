@@ -33,12 +33,7 @@ export class ScriptService {
     this.compiledText = "";
     const sourceFile = fs.realpathSync(file);
     const bytes = readSource(sourceFile);
-    const decoded = decodeSource(bytes);
-    if (encoding !== "auto")
-      Object.assign(
-        decoded,
-        decodeSource(bytes, encoding),
-      );
+    const decoded = decodeSource(bytes, encoding);
     this.sourceFile = sourceFile;
     return { ...decoded, file: sourceFile };
   }
@@ -67,16 +62,20 @@ export class ScriptService {
         return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
       };
       const dirs = [path.dirname(from), ...roots];
-      const candidates:{text:string;file:string;bytes:Buffer}[]=[];
+      const candidates: { text: string; file: string }[] = [];
       for (const dir of [...new Set(dirs)]) {
         const candidate = path.join(dir, name);
         if (!fs.existsSync(candidate)) continue;
         const real = fs.realpathSync(candidate);
         if (!roots.some((r) => inside(real, r)))
           throw Error("선택한 소스/헤더 폴더 밖의 파일은 포함할 수 없습니다.");
-        const bytes=readSource(real);candidates.push({text:decodeSource(bytes).text,file:real,bytes});
+        candidates.push({ text: decodeSource(readSource(real)).text, file: real });
       }
-      if(candidates.length){if(candidates.some(c=>!c.bytes.equals(candidates[0].bytes)))throw Error("헤더 여러 버전 충돌: "+candidates.map(c=>c.file).join(" / "));return candidates[0];}
+      if (candidates.length) {
+        if (candidates.some(c => c.text !== candidates[0].text))
+          throw Error("헤더 여러 버전 충돌: " + candidates.map(c => c.file).join(" / "));
+        return candidates[0];
+      }
       throw Error(
         "헤더를 찾지 못했습니다: " +
           name +

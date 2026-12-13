@@ -9,6 +9,25 @@
   --surface: #191e27;
   --orange: #f3bc80;
 }
+#catalog-dialog { width: min(590px, 94vw); }
+#catalog-search { width: 100%; }
+#catalog-list { max-height: 52dvh; overflow-y: auto; }
+#catalog-list h3 { margin: 18px 0 6px; color: var(--muted); font-size: 12px; }
+#catalog-list button {
+  display: block;
+  width: 100%;
+  padding: 10px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#catalog-list button:enabled:hover, #catalog-list button:focus-visible {
+  background: var(--border);
+  color: var(--mint);
+}
 * {
   box-sizing: border-box;
 }

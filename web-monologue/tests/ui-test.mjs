@@ -150,6 +150,7 @@ test("Monologue browser commands, legacy ANSI colors and script controls", async
           .locator("#script-dialog")
           .waitFor({ state: "hidden", timeout: 5000 });
         await row("첫째").locator("[data-action=run]").click();
+        await page.locator("#catalog-list").getByRole("button", { name: "수련 (테스트).scs", exact: true }).click();
         await row("첫째")
           .locator(".script-state")
           .filter({ hasText: "실행 중" })
@@ -163,6 +164,20 @@ test("Monologue browser commands, legacy ANSI colors and script controls", async
           .locator(".script-state")
           .filter({ hasText: "중지" })
           .waitFor({ timeout: 5000 });
+      },
+    );
+
+    await t.test(
+      "selects a bundled script with its versioned header and starts it without an upload",
+      async () => {
+        await row("둘째").locator("[data-action=run]").click();
+        await page.locator("#catalog-search").fill("스킬사냥V1.1/(120)별장");
+        await page.locator("#catalog-list").getByRole("button", { name: "(120)별장_멸겁화.scs", exact: true }).click();
+        await page.locator("#catalog-dialog").waitFor({ state: "hidden" });
+        await row("둘째").locator(".script-state").filter({ hasText: "실행 중" }).waitFor();
+        assert.equal(await row("둘째").locator(".script-file").textContent(), "(120)별장_멸겁화.scs");
+        await row("둘째").locator("[data-action=run]").click();
+        await row("둘째").locator(".script-state").filter({ hasText: "중지" }).waitFor();
       },
     );
 
