@@ -93,12 +93,63 @@ function createRow(character) {
   row.dataset.id = character.id;
   row.innerHTML =
     '<div class="character-name"><span class="avatar" aria-hidden="true"></span><div><strong></strong><small>CHARACTER</small></div></div><div class="connection-cell"><span class="state-badge"><i class="dot"></i><span></span></span><small class="connection-detail"></small></div><div class="script-cell"><span class="script-file"></span><div class="script-bottom"><span class="script-state"></span><button class="text-link" data-action="source">파일 지정</button></div><div class="row-error" hidden></div></div><div class="row-actions"><button class="button secondary" data-action="connect"></button><button class="button run" data-action="run"></button><button class="button ghost" data-action="text">텍스트 화면 <span aria-hidden="true">↗</span></button><button class="icon-button" data-action="delete" title="캐릭터 삭제" aria-label="캐릭터 삭제">×</button></div>';
+  const score = document.createElement("section");
+  score.className = "character-score";
+  score.setAttribute("aria-label", character.name + " 캐릭터 상태");
+  score.innerHTML = '<div class="score-heading"><strong class="score-level"></strong><span class="score-time"></span></div><dl class="score-values"></dl><details><summary>특성치 보기</summary><dl class="score-stats"></dl></details>';
+  row.append(score);
   row.addEventListener("click", (event) => {
     const button = event.target.closest("[data-action]");
     if (button && !button.disabled)
       void action(character.id, button.dataset.action);
   });
   return row;
+}
+
+const scoreDate = new Intl.DateTimeFormat("ko-KR", {
+  year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+});
+function fillScoreList(list, values) {
+  list.replaceChildren(...values.map(([label, value]) => {
+    const group = document.createElement("div");
+    const term = document.createElement("dt");
+    term.textContent = label;
+    const number = document.createElement("dd");
+    number.textContent = value;
+    group.append(term, number);
+    return group;
+  }));
+}
+
+function renderScore(panel, character) {
+  const status = character.gameStatus;
+  const score = status?.latest;
+  const key = [score?.observedAt, status?.state, character.connected, character.loginState].join("|");
+  if (panel.dataset.key === key) return;
+  panel.dataset.key = key;
+  const time = panel.querySelector(".score-time");
+  const heading = panel.querySelector(".score-level");
+  const values = panel.querySelector(".score-values");
+  const details = panel.querySelector("details");
+  details.hidden = values.hidden = !score;
+  const failed = status && !["ok", "starting", "waiting", "offline"].includes(status.state);
+  if (!score) {
+    heading.textContent = "캐릭터 상태";
+    time.textContent = failed ? "상태 조회 지연" : character.connected ? "첫 상태 확인 중" : "저장된 상태 없음";
+    return;
+  }
+  heading.textContent = `레벨 ${score.level} · ${score.rank}`;
+  const prefix = !character.connected ? "오프라인 · 마지막 기록" : failed ? "조회 지연 · 마지막 기록" : "마지막 확인";
+  time.textContent = prefix + " " + scoreDate.format(new Date(score.observedAt));
+  const points = v => v.current.toLocaleString("ko-KR") + " / " + v.max.toLocaleString("ko-KR");
+  fillScoreList(values, [
+    ["체력", points(score.hp)], ["정신력", points(score.mp)], ["이동력", points(score.movement)],
+    ["경험치", score.experience.toLocaleString("ko-KR")], ["포만감", score.fullness ?? "—"],
+  ]);
+  fillScoreList(panel.querySelector(".score-stats"), [
+    ["힘", score.stats.strength], ["민첩성", score.stats.agility], ["인내", score.stats.endurance],
+    ["지능", score.stats.intelligence], ["정확도", score.stats.accuracy], ["다리힘", score.stats.legStrength],
+  ]);
 }
 function render() {
   const characters = state.characters;
@@ -127,6 +178,7 @@ function render() {
     const busy = state.busy.has(c.id);
     row.querySelector(".avatar").textContent = Array.from(c.name)[0];
     row.querySelector(".character-name strong").textContent = c.name;
+    renderScore(row.querySelector(".character-score"), c);
     const badge = row.querySelector(".state-badge");
     badge.className =
       "state-badge" +

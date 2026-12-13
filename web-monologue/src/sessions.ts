@@ -12,6 +12,7 @@ import { decodeSource } from "../../src/script/source";
 import { CharacterStore, type CharacterRecord } from "./store";
 import { Login } from "./login";
 import { RoomTracker } from "./room";
+import { createStatusCollector } from "./status-monitor";
 
 type Upload = { name: string; data: string };
 export type ScriptUpload = Upload & { headers: Upload[] };
@@ -27,6 +28,7 @@ type Session = {
   script: ScriptService;
   login: Login;
   room: RoomTracker;
+  scores: ReturnType<typeof createStatusCollector>;
   text: string;
   status: string;
   error: string;
@@ -116,6 +118,7 @@ export class SessionManager {
       connection,
       login,
       room: new RoomTracker(),
+      scores: undefined!,
       script: undefined!,
       text: "",
       status: "연결 안 됨",
@@ -125,12 +128,31 @@ export class SessionManager {
       secrets: [record.password],
       revision: 0,
     };
+    let partialCommand = false;
+    s.scores = createStatusCollector(
+      path.join(this.directory(record.id), "status.json"), 60_000,
+      () => ({
+        text: s.text,
+        character: { name: record.name, connected: connection.connected, loginState: login.state,
+          scriptState: s.script.state, connectionGeneration: connection.generation,
+          secret: s.secret, pendingInput: s.script.pendingInput, partialCommand },
+      }),
+      (command, generation) => login.state === "ready" && !s.secret && !s.script.pendingInput &&
+        !partialCommand && this.send(record.id, command, false, generation),
+      path.join(this.options.dataDir, "status", record.id + ".json"),
+    );
     s.script = new ScriptService({
       workerPath: this.options.workerPath,
       canRun: () =>
         connection.connected && login.state === "ready" && !s.secret,
-      send: (text) => connection.sendScript(text),
-      sendByte: (byte) => connection.sendScriptByte(byte),
+      send: (text) => {
+        connection.sendScript(text);
+        if (text) partialCommand = !/[\r\n]$/.test(text);
+      },
+      sendByte: (byte) => {
+        connection.sendScriptByte(byte);
+        partialCommand = byte !== 10 && byte !== 13;
+      },
       logEnd: () => this.append(s, "\n[갈무리 종료 요청]\n"),
       event: (event) => {
         s.revision++;
@@ -153,6 +175,7 @@ export class SessionManager {
         }, 20000);
         s.timer.unref();
       } else if (status !== "접속 중") {
+        partialCommand = false;
         s.room = new RoomTracker();
         clearTimeout(s.timer);
         login.offline();
@@ -177,6 +200,7 @@ export class SessionManager {
       }
       if (login.state === "ready") clearTimeout(s.timer);
       if (login.state === "ready" && !s.secret) {
+        s.scores.start(2000);
         s.room.feed(text);
         s.script.feed(text);
       }
@@ -207,6 +231,7 @@ export class SessionManager {
       connected: s.connection.connected,
       connecting: !!s.connection.socket && !s.connection.connected,
       connectionGeneration: s.connection.generation,
+      gameStatus: s.scores.view(),
       inTrainingRoom: s.room.inTrainingRoom,
       connectionStatus: s.status,
       loginState: s.login.state,
@@ -449,9 +474,11 @@ export class SessionManager {
       throw e;
     }
     fs.rmSync(this.directory(id), { recursive: true, force: true });
+    s.scores.close();
   }
   close() {
     for (const s of this.sessions.values()) {
+      s.scores.close();
       clearTimeout(s.timer);
       s.script.stop();
       s.connection.disconnect();

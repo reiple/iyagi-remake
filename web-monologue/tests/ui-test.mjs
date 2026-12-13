@@ -40,6 +40,7 @@ test("Monologue browser commands, legacy ANSI colors and script controls", async
     const write = (text) => socket.write(iconv.encode(text, "cp949"));
     let buffered = Buffer.alloc(0);
     let step = 0;
+    let name = "";
     const lines = [];
     write("[엔터를 누르세요. <안되면 X 치고 엔터>]");
     socket.on("data", (chunk) => {
@@ -50,12 +51,22 @@ test("Monologue browser commands, legacy ANSI colors and script controls", async
         buffered = buffered.subarray(end + 2);
         if (step < prompts.length) {
           if (step === 2) {
-            const name = iconv.decode(line, "cp949");
+            name = iconv.decode(line, "cp949");
             clients.set(name, { socket, lines });
             counts.set(name, (counts.get(name) ?? 0) + 1);
           }
           write(prompts[step++]);
-        } else lines.push(line);
+        } else {
+          lines.push(line);
+          const command = iconv.decode(line, "cp949");
+          if (command === "점수") write([
+            `[ ${name} ]`, "( 포만감 : 80 )", "| 체력 | 100 / 140 |", "| 정신력 | 80 / 100 |",
+            "| 이동력 | 50 / 60 |", "| 힘 | 20 | 민첩성 | 29 | 인내 | 20 |",
+            "| 지능 | 28 | 정확도 | 28 | 다리힘 | 20 |",
+            `| 레벨 | ${name === "첫째" ? 5 : 9} | 등급 | 조양자 |`, "",
+          ].join("\r\n"));
+          if (command === "경험치") write("당신의 남은 경험치 : 1,234\r\n");
+        }
       }
     });
   });
@@ -115,6 +126,15 @@ test("Monologue browser commands, legacy ANSI colors and script controls", async
       await command.press("Enter");
       assert.equal((await response).ok(), true);
     };
+
+    await t.test("캐릭터별 점수와 경험치, 상세 특성치를 표시한다", async () => {
+      await row("첫째").locator(".score-level").filter({ hasText: "레벨 5" }).waitFor();
+      await row("둘째").locator(".score-level").filter({ hasText: "레벨 9" }).waitFor();
+      assert.match(await row("첫째").locator(".score-values").innerText(), /1,234/);
+      await row("첫째").getByText("특성치 보기").click();
+      assert.match(await row("첫째").locator(".score-stats").innerText(), /민첩성\s*29/);
+      assert.equal(await row("둘째").locator(".score-stats").isVisible(), false);
+    });
 
     await t.test(
       "saving a script closes its dialog, and running it keeps the filename visible",

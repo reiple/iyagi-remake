@@ -16,6 +16,11 @@ const workerOnly = process.argv.includes("--worker-only");
 if (!workerOnly) {
   await build({
     ...common,
+    entryPoints: [path.join(root, "src/status-main.ts")],
+    outfile: path.join(root, "dist/status-monitor.cjs"),
+  });
+  await build({
+    ...common,
     entryPoints: [path.join(root, "src/main.ts")],
     outfile: path.join(root, "dist/main.cjs"),
   });

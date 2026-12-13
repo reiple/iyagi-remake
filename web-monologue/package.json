@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node build.mjs",
     "start": "node dist/main.cjs",
+    "monitor": "node dist/status-monitor.cjs",
     "check": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts"
   },
