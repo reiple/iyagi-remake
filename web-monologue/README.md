@@ -107,6 +107,32 @@ docker run -d --name iyagi-monologue --restart unless-stopped --init -p 127.0.0.
 
 ## 백그라운드 실행과 보관 범위
 
+### 캐릭터 상태 REST API
+
+캐릭터 목록에 로그인한 각 캐릭터의 레벨·등급, 체력·정신력·이동력, 보유 경험치, 포만감이 나타납니다. **특성치 보기**를 펼치면 여섯 특성치를 확인할 수 있습니다. 웹 서버가 첫 로그인 후와 이후 약 1분마다 수집하므로 브라우저를 닫아도 갱신됩니다. 미접속 캐릭터는 마지막 기록과 확인 시각을 표시합니다. 별도 모니터 없이도 기본 웹 서버의 `GET /api/characters`에서 캐릭터별 `gameStatus.latest`를 읽을 수 있습니다. 서버는 최근 288개의 성공 기록을 `data/characters/{id}/status.json`에 보관합니다.
+
+게임 접속을 유지한 채, 서버 PC의 `web-monologue` 폴더에서 별도 모니터를 실행할 수 있습니다. 아래 PowerShell 예시의 캐릭터 이름을 등록한 이름으로 바꿔 실행하세요.
+
+```powershell
+$characters = (Invoke-RestMethod http://127.0.0.1:3000/api/characters).characters
+$characterId = ($characters | Where-Object name -eq '예시캐릭터').id
+npm run build
+npm run monitor -- $characterId
+```
+
+모니터는 웹 모노로그의 기존 접속을 통해 시작 즉시, 이후 각 조회가 끝난 뒤 60초마다 `점수`와 `경험치`를 확인합니다. 로그인 완료 전, 서버의 비밀 입력 또는 혼잣말 응답 대기 중에는 다음 주기에 다시 확인합니다. 모니터 프로세스를 종료하면 수집이 멈춥니다. 브라우저를 닫아도 수집은 계속됩니다.
+
+| GET 경로 (기본 주소 `http://127.0.0.1:3001`) | 응답 |
+| --- | --- |
+| `/api/characters/{id}/status` | 최근 시도 시각 `lastCheckedAt`, 수집 상태 `state`, 마지막 성공 기록 `latest` |
+| `/api/characters/{id}/status/history` | 오래된 순서의 최근 성공 기록 최대 288개 |
+
+각 기록에는 UTC 측정 시각, 레벨·등급, 체력·정신력·이동력의 현재값과 최댓값, 여섯 특성치, 포만감, 남은 경험치, 혼잣말 상태가 들어갑니다. 처음 성공하기 전에는 `latest`가 `null`입니다. 오프라인이나 응답 지연 시 마지막 성공 기록의 시각은 유지됩니다. 이력은 모니터 PC의 `data/status/{id}.json`에 저장되어 재시작 후에도 조회할 수 있습니다.
+
+서버 주소는 `MONOLOGUE_URL`, 저장 기준 폴더는 `DATA_DIR`, 모니터 포트는 `STATUS_PORT`로 지정합니다. 상태 API는 루프백에서 제공합니다.
+
+### 게임 세션과 혼잣말
+
 - `docker compose up -d`가 서버를 브라우저와 별도로 실행합니다. 브라우저의 자바스크립트 타이머로 게임을 실행하지 않습니다.
 - 브라우저/다이얼로그 종료와 새로고침은 실행에 영향을 주지 않습니다. PC 절전·종료, 컨테이너 종료, 게임 서버의 연결 종료 시에는 접속과 실행이 중단됩니다.
 - `restart: unless-stopped`는 Docker 데몬이 다시 시작되면 컨테이너를 재시작합니다. **게임 로그인과 혼잣말은 자동 재개하지 않습니다.** 다시 접속하고 실행하세요.

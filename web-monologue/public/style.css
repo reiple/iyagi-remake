@@ -346,6 +346,27 @@ h1 {
 .character-row:last-child {
   border: 0;
 }
+.character-score {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.score-heading, .score-values, .score-stats {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+}
+.score-heading { justify-content: space-between; }
+.score-time, .character-score dt { color: #a4afbf; }
+.character-score dl { margin: 8px 0; }
+.character-score dl > div { display: flex; gap: 6px; }
+.character-score dd { margin: 0; }
+.character-score summary { cursor: pointer; color: #afcabb; width: fit-content; }
+.character-score [hidden] { display: none; }
 .character-name {
   display: flex;
   align-items: center;
