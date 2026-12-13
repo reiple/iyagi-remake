@@ -154,7 +154,31 @@ export async function moveWithCheck(
   }
 }
 
-export async function command(gen, cmd, pattern, canRetry = false) {
+export class MissingReply extends Error {
+  constructor(cmd) {
+    super(cmd + " 응답 없음 · 실행 여부 불명");
+    this.command = cmd;
+  }
+}
+const queries = new Set(["봐", "소지품", "수련도", "점수", "경험치"]);
+
+export async function command(
+  gen,
+  cmd,
+  pattern,
+  canRetry = false,
+  notify = log,
+) {
+  try {
+    return await sendOnce(gen, cmd, pattern, canRetry);
+  } catch (error) {
+    if (!(error instanceof MissingReply) || !queries.has(cmd)) throw error;
+    notify(cmd + " 응답 없음 · 한 번 재조회");
+    return sendOnce(gen, cmd, pattern, canRetry);
+  }
+}
+
+async function sendOnce(gen, cmd, pattern, canRetry) {
   const prev = await output();
   guard(prev.character, gen, "stopped");
   await api(target + "send", {
@@ -163,17 +187,26 @@ export async function command(gen, cmd, pattern, canRetry = false) {
     trainingShortcut: cmd.endsWith(" 수련") && cmd !== "오행술 수련",
   });
   let deadline = Date.now() + 6500,
-    blocked = false;
+    blocked = false,
+    silent = false;
   while (Date.now() < deadline) {
     await wait(350);
     const now = await output();
     guard(now.character, gen, "stopped");
     const added = delta(prev.text, now.text);
     const echo = "\n> " + cmd + "\n";
-    if (!added.includes(echo)) continue;
-    const body = added.slice(added.indexOf(echo) + echo.length);
     check(
-      !/\n> (?!점수\n|경험치\n)|그 방향은 없습니다|모르는 명령|싸우고 이짜|수련할수 없/.test(
+      !/\n> (?!점수\n|경험치\n)/.test(added.split(echo)[0]),
+      cmd + " 입력 변경",
+    );
+    if (!added.includes(echo)) continue;
+    // Local monitor echoes can split a server sentence between TCP chunks.
+    const body = added
+      .slice(added.indexOf(echo) + echo.length)
+      .replace(/\n> (?:점수|경험치)\n/g, "");
+    silent = /^\s*(?:\[\d+,\d+,\d+\])?\s*$/.test(body);
+    check(
+      !/(?:^|\n)> (?!점수\n|경험치\n)|그 방향은 없습니다|모르는 명령|싸우고 이짜|수련할수 없/.test(
         body,
       ),
       cmd + " 중단",
@@ -195,6 +228,7 @@ export async function command(gen, cmd, pattern, canRetry = false) {
         return { blocked: true };
     } else if (pattern.test(body)) return body;
   }
+  if (silent && !blocked) throw new MissingReply(cmd);
   throw Error(cmd + " 응답 확인 실패");
 }
 
@@ -237,19 +271,42 @@ export async function cycle(
   observe = () => {},
   trail = null,
 ) {
-  async function walk(path) {
-    for (const [cmd, pattern] of path) await send(cmd, pattern);
-  }
   let origin = null;
-  if (trail) await backtrack(routeMover(send, observe), trail);
-  else
-    for (const [cmd, re] of home) {
-      const result = await moveWithCheck(send, cmd, re, origin, (dir, n) =>
-        observe({ retry: dir, n }),
-      );
+  async function walk(path) {
+    for (const [cmd, re] of path) {
+      let result;
+      try {
+        result = await moveWithCheck(send, cmd, re, origin, (dir, n) =>
+          observe({ retry: dir, n }),
+        );
+      } catch (error) {
+        if (
+          !(error instanceof MissingReply) ||
+          error.command !== cmd ||
+          !origin ||
+          cmd === "봐"
+        )
+          throw error;
+        observe({ verify: cmd });
+        result = await send(
+          "봐",
+          /<<[^>]+>>[\s\S]*출구는 [가-힣 ]+ 쪽[\s\S]*\[\d+,\d+,\d+\]/,
+        );
+        const current = roomKey(result);
+        check(
+          current &&
+            current !== origin &&
+            result.split("<<").length === 2 &&
+            re.test(result.slice(result.indexOf("<<"))),
+          cmd + " 응답 없음 · 목적지 미확인",
+        );
+      }
       origin = roomKey(result);
-      observe({ position: origin ?? cmd });
+      observe({ position: origin ?? cmd, arrived: cmd });
     }
+  }
+  if (trail) await backtrack(routeMover(send, observe), trail);
+  else await walk(home);
   await walk([
     ["남", /갈수 있는 곳은 .*접수계/],
     ["접수계", /갈수 있는 곳은 밖/],
@@ -287,10 +344,15 @@ export async function cycle(
       const k = choose(skill ? { 오행술: 40 } : goal, t, coins);
       if (!k) break;
       const row = t.rows[k];
-      await send(
-        k + " 수련",
-        new RegExp(k + "[을를] 수련\\s*(?:하였습니다|했습니다)"),
-      );
+      try {
+        await send(
+          k + " 수련",
+          new RegExp(k + "[을를] 수련\\s*(?:하였습니다|했습니다)"),
+        );
+      } catch (error) {
+        if (!(error instanceof MissingReply)) throw error;
+        observe({ verify: k + " 수련" });
+      }
       const next = await read();
       check(
         next.rows[k].value === row.value + 1 && next.xp === t.xp - row.cost,
@@ -515,8 +577,13 @@ async function main() {
     }
     writeFileSync("/tmp/status.json", JSON.stringify({ at, message: msg }));
   }
-  const observe = ({ position, rows, retry, n, xp, coins }) => {
+  const observe = ({ position, rows, retry, n, xp, coins, verify, arrived }) => {
+    if (verify) status(verify + " 응답 없음 · 결과 재확인");
     if (position) memory.position = position;
+    if (["접수계", "체질개선소", "주술학원", "1층"].includes(arrived)) {
+      phase = arrived === "1층" ? "광장 복귀" : arrived;
+      status(phase + " 도착");
+    }
     if (retry) status("전투 종료 · 현재 방 확인 후 " + retry + " 재시도 " + n);
     if (rows) {
       Object.assign(memory.prices, rows);
@@ -659,14 +726,7 @@ async function main() {
         memory.position = "";
         memory.rates[region] = measure(memory.rates[region], s, false);
         status("회차 종료, 복귀 시작");
-        const send = async (cmd, re, retry) => {
-          const result = await command(gen, cmd, re, retry);
-          if (["접수계", "체질개선소", "주술학원", "1층"].includes(cmd)) {
-            phase = cmd === "1층" ? "광장 복귀" : cmd;
-            status(phase + " 도착");
-          }
-          return result;
-        };
+        const send = (cmd, re, retry) => command(gen, cmd, re, retry, status);
         await cycle(
           send,
           goal,
