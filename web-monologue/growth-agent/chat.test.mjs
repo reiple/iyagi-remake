@@ -30,6 +30,11 @@ test("quick answers use the current snapshot", () => {
   );
   assert.match(direct(s, "사냥 중지해줘"), /조회 전용/);
   assert.match(direct(s, "그럼 어디에서 수련해?"), /주술학원/);
+  assert.match(
+    direct({ ...s, fullness: 25 }, "배고프면?"),
+    /25.*한식집.*불갈비 구입/,
+  );
+  assert.match(direct(s, "구휼부는?"), /부적상점.*주술학원.*21.*수동/);
 });
 test("local model receives context and prior turns", async () => {
   let request;

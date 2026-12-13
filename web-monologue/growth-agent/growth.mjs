@@ -264,12 +264,57 @@ const home = [
   ["남", square],
 ];
 
+const lowFullness = (n) => Number.isInteger(n) && n >= 0 && n <= 30;
+
+async function eatAtSquare(send, walk, observe) {
+  const fullness = async () => {
+    const re = /포만감\s*:\s*(\d+)\s*\)/;
+    const value = Number(re.exec(await send("점수", re))?.[1]);
+    check(value >= 0 && value <= 100, "포만감 확인 실패");
+    return value;
+  };
+  const before = await fullness();
+  if (!lowFullness(before)) return;
+  const supplies = () => send("소지품", /물품의 무게/);
+  const shopping = !(await supplies()).includes("불갈비");
+  // A lost acknowledgement is recoverable only through a fresh state query.
+  async function once(cmd) {
+    try {
+      await send(cmd, /\[\d+,\d+,\d+\]/);
+    } catch (error) {
+      if (!(error instanceof MissingReply)) throw error;
+      observe({ verify: cmd });
+    }
+  }
+  if (shopping) {
+    await walk([
+      ["동", /갈수 있는 곳은 .*식당가/],
+      ["식당가", /갈수 있는 곳은 .*한식집/],
+      ["한식집", /<<[^>]*한\s*식\s*집[^>]*>>[\s\S]*갈수 있는 곳은 .*밖/],
+    ]);
+    await once("불갈비 구입");
+    check((await supplies()).includes("불갈비"), "불갈비 구입 미확인");
+  }
+  await once("불갈비 먹어");
+  const after = await fullness();
+  check(after > before, "불갈비 식사 후 포만감 증가 미확인");
+  observe({ meal: after });
+  if (shopping)
+    await walk([
+      ["밖", /갈수 있는 곳은 .*한식집/],
+      ["북", /갈수 있는 곳은 .*식당가/],
+      ["서", square],
+    ]);
+  check(!lowFullness(after), "식사 후에도 포만감 낮음");
+}
+
 export async function cycle(
   send,
   goal,
   report = log,
   observe = () => {},
   trail = null,
+  meal = false,
 ) {
   let origin = null;
   async function walk(path) {
@@ -307,6 +352,8 @@ export async function cycle(
   }
   if (trail) await backtrack(routeMover(send, observe), trail);
   else await walk(home);
+  if (meal) await eatAtSquare(send, walk, observe);
+  if (!goal) return;
   await walk([
     ["남", /갈수 있는 곳은 .*접수계/],
     ["접수계", /갈수 있는 곳은 밖/],
@@ -398,7 +445,7 @@ function routeMover(send, observe) {
   };
 }
 
-export function plan(c, threshold) {
+function canReturn(c) {
   const s = c.gameStatus?.latest;
   const age = Date.now() - Date.parse(s?.observedAt);
   if (
@@ -406,14 +453,18 @@ export function plan(c, threshold) {
     s?.name !== "전산학과" ||
     !(age >= -5000 && age < 120000) ||
     !(
-      s.experience >= threshold &&
       s.level >= 10 &&
-      s.hp.current >= 0.8 * s.hp.max &&
-      s.movement.current >= 35
+      s.hp?.current >= 0.8 * s.hp?.max &&
+      s.movement?.current >= 35
     )
   )
     return;
-  return stage(s);
+  return true;
+}
+
+export function plan(c, threshold) {
+  const s = c.gameStatus?.latest;
+  if (canReturn(c) && s.experience >= threshold) return stage(s);
 }
 
 function stage(s) {
@@ -472,6 +523,7 @@ export function assessment(c, threshold, prices) {
     threshold,
   );
   const goal = plan(c, cost.threshold);
+  const meal = lowFullness(base.fullness) && !!canReturn(c);
   let reason = cost.reason;
   if (c.gameStatus?.state !== "ok") reason = "게임 상태 측정 대기";
   else if (!base.targets) reason = "목표 확인 대기";
@@ -479,9 +531,17 @@ export function assessment(c, threshold, prices) {
   else if (!goal && base.xp >= cost.threshold)
     reason = "복귀 보류 · 측정 시각, 레벨, 체력, 이동력 확인";
   else if (goal) reason = "회차 완료 대기 · " + reason;
+  if (meal) reason = "회차 완료 후 식사" + (goal ? " 및 수련" : "");
   return {
     goal,
-    view: { ...base, ready: !!goal, threshold: cost.threshold, reason, skill },
+    view: {
+      ...base,
+      meal,
+      ready: !!goal || meal,
+      threshold: cost.threshold,
+      reason,
+      skill,
+    },
   };
 }
 async function refreshAtRest(gen, deadline) {
@@ -577,7 +637,21 @@ async function main() {
     }
     writeFileSync("/tmp/status.json", JSON.stringify({ at, message: msg }));
   }
-  const observe = ({ position, rows, retry, n, xp, coins, verify, arrived }) => {
+  const observe = ({
+    position,
+    rows,
+    retry,
+    n,
+    xp,
+    coins,
+    verify,
+    arrived,
+    meal,
+  }) => {
+    if (meal !== undefined) {
+      data.fullness = meal;
+      status("불갈비 식사 · 포만감 " + meal);
+    }
     if (verify) status(verify + " 응답 없음 · 결과 재확인");
     if (position) memory.position = position;
     if (["접수계", "체질개선소", "주술학원", "1층"].includes(arrived)) {
@@ -696,7 +770,7 @@ async function main() {
       guard(c, gen, "running");
       memory.failure = null;
       last = { gen, time: Date.now(), text };
-      phase = goal && active ? "복귀 대기" : "사냥 중";
+      phase = view.ready && active ? "복귀 대기" : "사냥 중";
       status(
         region +
           " " +
@@ -706,7 +780,7 @@ async function main() {
           "/" +
           view.threshold,
       );
-      if (active && fresh && goal) {
+      if (active && fresh && view.ready) {
         const catalog = (await api("scripts")).scripts;
         const available = (name) =>
           catalog.some((x) => x.id === name && !x.error);
@@ -725,7 +799,9 @@ async function main() {
         phase = "복귀 중";
         memory.position = "";
         memory.rates[region] = measure(memory.rates[region], s, false);
-        status("회차 종료, 복귀 시작");
+        status(
+          view.meal ? "포만감 낮음 · 식사하러 복귀" : "회차 종료, 복귀 시작",
+        );
         const send = (cmd, re, retry) => command(gen, cmd, re, retry, status);
         await cycle(
           send,
@@ -738,9 +814,11 @@ async function main() {
           },
           observe,
           selected === summit ? memory.trail : null,
+          view.meal,
         );
         let next = selected;
         if (
+          goal &&
           selected === village &&
           mountain(memory.hit, "", view.stats, memory.prices.오행술?.value)
             .ready &&
