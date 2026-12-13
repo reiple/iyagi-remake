@@ -11,6 +11,7 @@ import { ScriptService } from "../../src/script/service";
 import { decodeSource } from "../../src/script/source";
 import { CharacterStore, type CharacterRecord } from "./store";
 import { Login } from "./login";
+import { RoomTracker } from "./room";
 
 type Upload = { name: string; data: string };
 export type ScriptUpload = Upload & { headers: Upload[] };
@@ -25,6 +26,7 @@ type Session = {
   connection: Connection;
   script: ScriptService;
   login: Login;
+  room: RoomTracker;
   text: string;
   status: string;
   error: string;
@@ -113,6 +115,7 @@ export class SessionManager {
       record,
       connection,
       login,
+      room: new RoomTracker(),
       script: undefined!,
       text: "",
       status: "연결 안 됨",
@@ -150,6 +153,7 @@ export class SessionManager {
         }, 20000);
         s.timer.unref();
       } else if (status !== "접속 중") {
+        s.room = new RoomTracker();
         clearTimeout(s.timer);
         login.offline();
         s.script.stop();
@@ -172,7 +176,10 @@ export class SessionManager {
         login.manual();
       }
       if (login.state === "ready") clearTimeout(s.timer);
-      if (login.state === "ready" && !s.secret) s.script.feed(text);
+      if (login.state === "ready" && !s.secret) {
+        s.room.feed(text);
+        s.script.feed(text);
+      }
     });
     if (record.fileName) {
       try {
@@ -200,6 +207,7 @@ export class SessionManager {
       connected: s.connection.connected,
       connecting: !!s.connection.socket && !s.connection.connected,
       connectionGeneration: s.connection.generation,
+      inTrainingRoom: s.room.inTrainingRoom,
       connectionStatus: s.status,
       loginState: s.login.state,
       scriptState: s.script.state,
@@ -375,6 +383,7 @@ export class SessionManager {
     text: unknown,
     secret: unknown = false,
     generation?: unknown,
+    trainingShortcut?: unknown,
   ) {
     const s = this.get(id);
     if (
@@ -391,6 +400,8 @@ export class SessionManager {
       throw Error("서버에 다시 연결한 뒤 명령을 보내세요.");
     if (generation !== undefined && s.secret && !secret)
       throw Error("서버가 비밀 입력을 요청했습니다. 입력 상태를 확인하세요.");
+    if (trainingShortcut && (!s.room.inTrainingRoom || s.login.state !== "ready" || s.secret || secret))
+      throw Error("체질개선소에서 일반 명령을 입력할 수 있을 때 수련하세요.");
     const hidden = secret || s.secret;
     const ready = s.login.state === "ready";
     const knownSecret = this.redact(s, text, false) !== text;

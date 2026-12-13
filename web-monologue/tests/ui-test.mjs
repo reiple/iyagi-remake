@@ -147,6 +147,40 @@ test("Monologue browser commands, legacy ANSI colors and script controls", async
     );
 
     await t.test(
+      "체질개선소에서 수련도와 능력치 수련 버튼을 누르면 현재 캐릭터에게 한 번씩 전송한다",
+      async () => {
+        await openText("첫째");
+        const menu = page.locator("#training-menu");
+        const socket = clients.get("첫째").socket;
+        const roomOutput = (line) => socket.write(iconv.encode(line, "cp949"));
+        roomOutput("\r\n...   갈수 있는 곳은 승강기 능력교체소 체질개선소 이다.\r\n");
+        await terminal.filter({ hasText: "능력교체소" }).waitFor();
+        assert.equal(await menu.isVisible(), false);
+        roomOutput("[18217,7900,773] \t\t\x1b[32m체질");
+        await delay(35);
+        roomOutput("개선소\x1b[0m\r\n...   갈수 있는 곳은 밖 이다.\r\n");
+        await menu.waitFor();
+        await command.fill("작성 중인 명령");
+        const commands = ["수련도", "힘 수련", "지능 수련", "인내 수련", "민첩성 수련", "정확도 수련", "다리힘 수련", "힘 수련"];
+        const start = received("첫째").length;
+        for (const name of commands) await menu.getByRole("button", { name, exact: true }).click();
+        await until(() => received("첫째").length >= start + commands.length);
+        assert.deepEqual(received("첫째").slice(start), commands);
+        assert.equal(await command.inputValue(), "작성 중인 명령");
+        await page.locator("#command-secret").check();
+        assert.equal(await menu.isVisible(), false);
+        await page.locator("#command-secret").uncheck();
+        await openText("둘째");
+        assert.equal(await menu.isVisible(), false);
+        await openText("첫째");
+        await menu.waitFor();
+        roomOutput("\r\n\t\t주건물지하1층\r\n...   갈수 있는 곳은 승강기 능력교체소 체질개선소 이다.\r\n");
+        await menu.waitFor({ state: "hidden" });
+        await page.locator('[data-close="text-dialog"]').click();
+      },
+    );
+
+    await t.test(
       "keeps 20 commands per character, leaves secrets out, and repeats immediately",
       async () => {
         await text("첫째").click();
@@ -444,6 +478,33 @@ test("Monologue browser commands, legacy ANSI colors and script controls", async
         assert.equal(await textualColor.isVisible(), true);
       },
     );
+    await t.test("모바일 텍스트 화면에서 입력창을 눌러도 가로 폭을 유지한다", async () => {
+      const mobile = await browser.newPage({
+        viewport: { width: 375, height: 667 },
+        isMobile: true,
+        hasTouch: true,
+      });
+      try {
+        await mobile.goto(page.url());
+        await mobile.locator(".character-row").filter({ hasText: "첫째" }).locator("[data-action=text]").tap();
+        const input = mobile.locator("#command-input");
+        const dimensions = () => mobile.evaluate(() => ({
+          viewport: window.visualViewport.width,
+          scale: window.visualViewport.scale,
+          dialog: document.querySelector("#text-dialog").getBoundingClientRect().width,
+        }));
+        for (const viewport of [{ width: 375, height: 667 }, { width: 667, height: 375 }]) {
+          await mobile.setViewportSize(viewport);
+          await input.blur();
+          assert.ok(await input.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16));
+          const before = await dimensions();
+          await input.tap();
+          assert.deepEqual(await dimensions(), before);
+        }
+      } finally {
+        await mobile.close();
+      }
+    });
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

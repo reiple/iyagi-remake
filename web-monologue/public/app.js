@@ -410,6 +410,8 @@ function renderCommandControls(panel) {
   const inputType = secret.checked ? "password" : "text";
   if (input.type !== inputType) input.type = inputType;
   $("command-send").disabled = !c.connected;
+  $("training-menu").hidden = !c.inTrainingRoom || !c.connected ||
+    c.loginState !== "ready" || secret.checked;
   let hint = "이 창을 닫아도 접속과 혼잣말 실행은 유지됩니다.";
   if (c.connected && c.loginState === "ready" && !secret.checked) {
     hint = `↑·↓ 최근 명령 · ${hint}`;
@@ -512,22 +514,33 @@ $("command-input").oninput = () => {
 };
 $("command-form").onsubmit = (event) => {
   event.preventDefault();
+  sendTextCommand();
+};
+$("training-menu").onclick = (event) => {
+  const button = event.target.closest("button");
+  if (button && !$("training-menu").hidden) sendTextCommand(button.textContent.trim());
+};
+function sendTextCommand(trainingCommand) {
   const panel = state.textPanel;
   if (!panel?.character.connected || panel.composing || panel.compositionEnter)
     return;
   const input = $("command-input");
-  const text = input.value;
+  const trainingShortcut = trainingCommand !== undefined;
+  const text = trainingCommand ?? input.value;
   const secret = $("command-secret").checked;
   const history = commandHistory(panel.character);
-  const source = panel.recalled;
+  const source = trainingShortcut ? undefined : panel.recalled;
   const entry =
     !secret && text && panel.character.loginState === "ready"
       ? { text, accepted: false }
       : undefined;
   if (entry) history.pending = entry;
-  panel.recalled = undefined;
-  const revision = ++panel.inputRevision;
-  input.value = "";
+  if (!trainingShortcut) {
+    panel.recalled = undefined;
+    panel.inputRevision++;
+    input.value = "";
+  }
+  const revision = panel.inputRevision;
   $("text-error").textContent = "";
   history.queue = history.queue.then(async () => {
     try {
@@ -536,6 +549,7 @@ $("command-form").onsubmit = (event) => {
         text,
         secret,
         connectionGeneration: history.generation,
+        trainingShortcut,
       });
       if (entry && recordable) {
         entry.accepted = true;
@@ -553,7 +567,7 @@ $("command-form").onsubmit = (event) => {
       if (state.textPanel === panel) {
         $("text-error").textContent = error.message;
         if (
-          !source &&
+          !trainingShortcut && !source &&
           panel.inputRevision === revision &&
           (!secret || $("command-secret").checked)
         )
@@ -567,7 +581,7 @@ $("command-form").onsubmit = (event) => {
       }
     }
   });
-};
+}
 async function reconnect(panel) {
   const c = panel.character;
   if (!c.connectionGeneration || c.connecting || panel.reconnectPending) return;
