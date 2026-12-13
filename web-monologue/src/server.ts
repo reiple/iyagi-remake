@@ -133,6 +133,7 @@ export function createApp(options: AppOptions) {
                 body.text,
                 body.secret,
                 body.connectionGeneration,
+                body.trainingShortcut,
               ),
             });
           case "answer":
