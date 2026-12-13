@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   guard,
   plan,
+  assessment,
   cycle,
   MissingReply,
   delta,
@@ -103,6 +104,92 @@ const route = [
   "갈수 있는 곳은 나가는길",
 ];
 const square = "갈수 있는 곳은 놀이터 승강기 시작점 게시판";
+test("식사 복귀는 수련 경험치와 독립적이며 안전 조건을 지킨다", () => {
+  const decide = (patch) =>
+    assessment(
+      {
+        gameStatus: {
+          state: "ok",
+          latest: { ...latest, experience: 1, fullness: 30, ...patch },
+        },
+      },
+      50000,
+      {},
+    );
+  assert.equal(decide({}).goal, undefined);
+  assert.equal(decide({}).view.ready, true);
+  assert.equal(decide({ experience: 50000 }).view.meal, true);
+  for (const patch of [
+    { fullness: null },
+    { fullness: 31 },
+    { hp: { current: 1, max: 100 } },
+    { observedAt: "2000-01-01" },
+  ])
+    assert.equal(decide(patch).view.ready, false);
+});
+
+async function mealReplay(replies, sent) {
+  const answers = [...route, square, ...replies];
+  await cycle(
+    async (cmd, re) => {
+      const reply = answers.shift();
+      sent.push(cmd);
+      if (reply === null) throw new MissingReply(cmd);
+      assert.match(reply, re);
+      return reply;
+    },
+    undefined,
+    () => {},
+    () => {},
+    null,
+    true,
+  );
+  assert.equal(answers.length, 0);
+}
+const hungry = "포만감 : 29 )";
+const full = "포만감 : 58 )";
+const food = "불갈비 물품의 무게";
+const store = "갈수 있는 곳은 식당가";
+const dining = "갈수 있는 곳은 한식집";
+const buy = [
+  hungry,
+  "물품의 무게",
+  store,
+  dining,
+  "<< 한 식 집 >> 갈수 있는 곳은 밖",
+  null,
+];
+test("식사만 복귀해 구입·섭취 무응답을 확인하고 광장으로 돌아온다", async () => {
+  const sent = [];
+  await mealReplay([...buy, food, null, full, dining, store, square], sent);
+  assert.deepEqual(sent.slice(route.length + 1), [
+    "점수",
+    "소지품",
+    "동",
+    "식당가",
+    "한식집",
+    "불갈비 구입",
+    "소지품",
+    "불갈비 먹어",
+    "점수",
+    "밖",
+    "북",
+    "서",
+  ]);
+});
+test("포만감 회복 시 생략하고 가진 음식은 구입 없이 한 번만 먹는다", async () => {
+  await mealReplay([full], []);
+  await mealReplay([hungry, food, "[1,2,3]", full], []);
+  await assert.rejects(mealReplay([...buy, "물품의 무게"], []), /구입 미확인/);
+  await assert.rejects(
+    mealReplay([hungry, food, null, hungry], []),
+    /증가 미확인/,
+  );
+  await assert.rejects(
+    mealReplay([hungry, food, null, "포만감 : 30 )"], []),
+    /여전히|식사 후에도/,
+  );
+});
 const reception = "갈수 있는 곳은 직업변환실 접수계";
 const lift = "갈수 있는 곳은 2층 지하1층 1층 4층";
 const hall = "갈수 있는 곳은 승강기 체질개선소";
