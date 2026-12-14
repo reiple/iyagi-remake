@@ -16,6 +16,7 @@ Windows x64 빌드 환경에 Node.js 22.12 이상과 npm을 준비하고 저장�
 
 ```powershell
 npm ci
+npm run build
 npm test
 npm run check
 npm run dist:win
