@@ -8,6 +8,11 @@ import { measure } from "./metrics.mjs";
 import { mountain } from "./mountain.mjs";
 import { adviseRegion, resourceGaps } from "./region-advisor.mjs";
 import {
+  inspectMonument,
+  missionForScript,
+  recordMissions,
+} from "./mission.mjs";
+import {
   village,
   summit,
   zone,
@@ -193,7 +198,8 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped") {
     await wait(350);
     const now = await output();
     guard(now.character, gen, state);
-    const added = delta(prev.text, now.text);
+    let added = delta(prev.text, now.text);
+    if (cmd === "q") added = added.replace("\n> ••••\n", "\n> q\n");
     const echo = "\n> " + cmd + "\n";
     check(
       !/\n> (?!점수\n|경험치\n)/.test(added.split(echo)[0]),
@@ -793,6 +799,8 @@ async function main() {
     }
   }
   memory.id = id;
+  memory.missions ??= {};
+  memory.recheckMissions ??= {};
   memory.prices ??= {};
   memory.rates ??= {};
   if (memory.trail && memory.script === summit) selected = summit;
@@ -836,7 +844,17 @@ async function main() {
       log(phase, msg);
       logged = at;
     }
-    snapshot = { ...data, at, phase, msg, events };
+    snapshot = {
+      ...data,
+      at,
+      phase,
+      msg,
+      events,
+      missions: memory.missions,
+      completedMissions: Object.keys(memory.missions).filter(
+        (key) => memory.missions[key] === "완료",
+      ),
+    };
     snapshot.advisor = adviseRegion(snapshot, at);
     try {
       save(file, snapshot);
@@ -881,6 +899,23 @@ async function main() {
       const { character: c, text } = await output();
       check(c.id === id && c.name === "전산학과", "대상 불일치");
       const gen = c.connectionGeneration;
+      const mission = missionForScript(c.fileName);
+      if (mission && c.connected && c.loginState === "ready") {
+        memory.recheckMissions[mission] = true;
+        delete memory.agentStop;
+        last = null;
+        phase = "임무 " + mission;
+        data = { ...overview(c, threshold), ready: false, region: "임무 수행" };
+        status(
+          c.scriptState === "running"
+            ? c.fileName + " 진행 중"
+            : "스크립트 상태 " +
+                c.scriptState +
+                " · 사냥 재개 후 다음 광장 복귀 때 기념비 재확인",
+        );
+        await wait(2000);
+        continue;
+      }
       if (
         watchedGen !== gen ||
         !c.connected ||
@@ -899,6 +934,14 @@ async function main() {
       }
       let s = c.gameStatus?.latest;
       const same = last?.gen === gen;
+      if (
+        c.connected &&
+        c.loginState === "ready" &&
+        !c.secret &&
+        (!same || last.text !== text) &&
+        text.includes("/로그/임무기념비")
+      )
+        recordMissions(text, c.name, memory.missions);
       let added = "",
         continuous = false;
       if (same) {
@@ -1180,6 +1223,20 @@ async function main() {
           view.meal,
         );
         let next = selected;
+        if (
+          Object.keys(memory.missions).length < 5 ||
+          Object.keys(memory.recheckMissions).length
+        ) {
+          phase = "임무기념비 조사";
+          status("중앙광장 기록실에서 임무 완료 명단 조회");
+          await inspectMonument(
+            send,
+            c.name,
+            memory.missions,
+            () => save(state, memory),
+            memory.recheckMissions,
+          );
+        }
         if (
           goal &&
           selected === village &&

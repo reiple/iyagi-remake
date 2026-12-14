@@ -1,5 +1,6 @@
 ﻿import { createServer } from "node:http";
 import { rmSync } from "node:fs";
+import { missionGuide } from "./mission.mjs";
 
 const fmt = (n) => n.toLocaleString("ko-KR");
 const clock = (at) =>
@@ -10,6 +11,17 @@ export function direct(s, question) {
   const q = question.replace(/[\s?!？.]/g, "");
   if (!s.at || Date.now() - s.at > 30000)
     return "에이전트의 최신 응답이 없습니다. 잠시 후 다시 확인해 주세요.";
+  const mission = /(?:임무)?(1-[1-5])(?!\d)/.exec(q)?.[1];
+  if (mission && !/실행|시작해|보내/.test(q))
+    return "임무 " + mission + " " + missionGuide[mission];
+  if (/기념비|임무.*(확인|기록|진행|어디|조회)/.test(q)) {
+    return (
+      "중앙광장 → 기록실 → 임무기념비.\n" +
+      Object.keys(missionGuide)
+        .map((id) => id + " " + (s.missions?.[id] ?? "조회 대기"))
+        .join("\n")
+    );
+  }
   if (s.phase === "확인 필요" || s.xp == null)
     return "현재 상태는 " + s.phase + "입니다. " + s.msg;
   const hunt = ["사냥 중", "복귀 대기"].includes(s.phase);
