@@ -2,6 +2,9 @@
 import assert from "node:assert/strict";
 import {
   guard,
+  stoppedRecovery,
+  huntingActivity,
+  recoveryPosition,
   plan,
   assessment,
   cycle,
@@ -23,6 +26,36 @@ const c = {
   loginState: "ready",
   fileName: script.split("/").at(-1),
 };
+test("정지 출처·세션·90초·조회 간격을 확인한 뒤에만 복구", () => {
+  const stopped = { ...c, scriptState: "stopped" };
+  const action = (owner, now, retryAt = 0) =>
+    stoppedRecovery(stopped, 1, owner, 1000, retryAt, now);
+  assert.equal(action(undefined, 999999), "manual");
+  assert.equal(action(3, 999999), "manual");
+  assert.equal(action(1, 90999), "waiting");
+  assert.equal(action(1, 91000), "inspect");
+  assert.equal(action(1, 91000, 180000), "waiting");
+  assert.throws(() => stoppedRecovery(stopped, 2, 2, 0, 0, 999999));
+});
+test("모니터 조회와 타인 이동은 사냥 진행 근거에서 제외", () => {
+  assert.equal(
+    huntingActivity("> 점수\n[1,2,3] 남씨가 북쪽으로 갑니다."),
+    false,
+  );
+  assert.equal(huntingActivity("당신 : 2회차 13/50 사냥중"), true);
+  assert.equal(
+    recoveryPosition(
+      "<< 광장 >>\n갈수 있는 곳은 놀이터 승강기 시작점 게시판",
+      null,
+      script,
+    ),
+    "광장",
+  );
+  assert.equal(
+    recoveryPosition("<< 광장 >>\n갈수 있는 곳은 나가는길 이다", null, script),
+    null,
+  );
+});
 test("only the assigned character, session and script", () => {
   guard(c, 1, "running");
   for (const patch of [

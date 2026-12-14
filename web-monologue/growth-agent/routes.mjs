@@ -49,6 +49,12 @@ export async function survey(move) {
 export async function backtrack(move, trail) {
   if (trail?.length !== outward.length + 1) throw Error("산촌 경로 미확인");
   let current = await move("봐", prompt, null);
+  // The last lap can stop one room south of the recorded trail endpoint.
+  if (
+    current === "좁은 산길/서 남 북/아래" &&
+    trail.at(-1) === "좁은 산길/동 남/"
+  )
+    current = await move("북", prompt, current);
   if (!current || current !== trail.at(-1))
     throw Error("산촌 출발 위치 불일치");
   for (let i = outward.length - 1; i >= 0; i--) {

@@ -178,9 +178,9 @@ export async function command(
   }
 }
 
-async function sendOnce(gen, cmd, pattern, canRetry) {
+async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped") {
   const prev = await output();
-  guard(prev.character, gen, "stopped");
+  guard(prev.character, gen, state);
   await api(target + "send", {
     text: cmd,
     connectionGeneration: gen,
@@ -192,7 +192,7 @@ async function sendOnce(gen, cmd, pattern, canRetry) {
   while (Date.now() < deadline) {
     await wait(350);
     const now = await output();
-    guard(now.character, gen, "stopped");
+    guard(now.character, gen, state);
     const added = delta(prev.text, now.text);
     const echo = "\n> " + cmd + "\n";
     check(
@@ -232,12 +232,57 @@ async function sendOnce(gen, cmd, pattern, canRetry) {
   throw Error(cmd + " 응답 확인 실패");
 }
 
+export function huntingActivity(text) {
+  return /당신 : \d+회차 \d+\/\d+ |당신은 [^\n]{1,100}(?:흡수합니다|후려갈겼다)|당신을 공격한다|싸움이 끝났습니다/.test(
+    text,
+  );
+}
+
+export function recoveryPosition(room, trail, script) {
+  if (square.test(room)) return "광장";
+  const key = roomKey(room);
+  if (
+    script === summit &&
+    trail?.at(-1) &&
+    (key === trail.at(-1) ||
+      (key === "좁은 산길/서 남 북/아래" &&
+        trail.at(-1) === "좁은 산길/동 남/"))
+  )
+    return "산촌";
+  return null;
+}
+
+export function stoppedRecovery(c, gen, owner, since, retryAt, now) {
+  guard(c, gen, "stopped");
+  if (owner !== gen) return "manual";
+  return now >= Math.max(since + 90000, retryAt) ? "inspect" : "waiting";
+}
+
 export async function resumeHunt(gen, next = selected) {
-  guard((await output()).character, gen, "stopped");
-  await api(target + "run", { catalogId: next });
-  await wait(1500);
-  guard((await output()).character, gen, "running", next);
+  const before = await output();
+  guard(before.character, gen, "stopped");
+  try {
+    await api(target + "run", { catalogId: next });
+  } catch (error) {
+    const now = await output();
+    if (now.character.scriptState !== "running") throw error;
+  }
   selected = next;
+  let previous = before.text;
+  for (let i = 0; i < 60; i++) {
+    await wait(1000);
+    const now = await output();
+    guard(now.character, gen, "running", next);
+    const added = delta(previous, now.text);
+    if (
+      huntingActivity(added) ||
+      (roomKey(added) && !square.test(added.split("<<").at(-1)))
+    )
+      return;
+    // Keep partial lines until the next poll.
+    if (added.length > 8000) previous = now.text.slice(0, -512);
+  }
+  throw Error("사냥 시작 후 이동·전투 미확인");
 }
 
 const elevator = /갈수 있는 곳은 .*지하1층.*4층/;
@@ -290,7 +335,10 @@ async function eatAtSquare(send, walk, observe) {
     await walk([
       ["동", /갈수 있는 곳은 .*식당가/],
       ["식당가", /갈수 있는 곳은 .*한식집/],
-      ["한식집", /<<[^>]*한\s*식\s*집[^>]*>>[\s\S]*갈수 있는 곳은 .*밖/],
+      [
+        "한식집",
+        /(?:<<\s*한\s*식\s*집\s*>>|^\s*한식집\s*$)[\s\S]*갈수 있는 곳은 .*밖/m,
+      ],
     ]);
     await once("불갈비 구입");
     check((await supplies()).includes("불갈비"), "불갈비 구입 미확인");
@@ -306,6 +354,142 @@ async function eatAtSquare(send, walk, observe) {
       ["서", square],
     ]);
   check(!lowFullness(after), "식사 후에도 포만감 낮음");
+}
+
+const clinic = /^\s*치료소\s*$[\s\S]*?갈수 있는 곳은 밖 이다/m;
+export function atClinic(text) {
+  const end = text.lastIndexOf("갈수 있는 곳은 ");
+  if (end < 0 || text.slice(end).includes("출구는 ")) return false;
+  const start = Math.max(
+    0,
+    text.lastIndexOf("갈수 있는 곳은 ", end - 1),
+    text.lastIndexOf("<<", end),
+  );
+  return clinic.test(text.slice(start, end + 35));
+}
+
+export async function prepareAtClinic(send, observe) {
+  const bag = () => send("소지품", /물품의 무게/);
+  const count = (inventory, name) =>
+    Number(new RegExp("(\\d+)개의 " + name).exec(inventory)?.[1] ?? 0);
+  async function walk(path) {
+    for (const [dir, pattern] of path) await send(dir, pattern);
+  }
+  async function current() {
+    const value = score(
+      await send("점수", /레\s*벨\s*\|[^\n]+등\s*급[^\n]+\n/),
+    );
+    check(value && Number.isInteger(value.fullness), "점수 확인 실패");
+    return value;
+  }
+  await send("봐", clinic);
+  let stats = await current();
+  check(lowFullness(stats.fullness), "치료소 포만감 재확인 · 회복 종료");
+  const prompt = /\[\d+,\d+,\d+\]/;
+  if (stats.hp.current <= 1 || stats.movement.current <= 1)
+    await send("응급조치", prompt);
+  await walk([
+    ["밖", /갈수 있는 곳은 치료소/],
+    ["동", square],
+  ]);
+  let inventory = await bag();
+  const needed =
+    (count(inventory, "불갈비") ? 0 : 300) +
+    (count(inventory, "박카스") ? 0 : 10000);
+  const reception = /갈수 있는 곳은 .*접수계/;
+  if (
+    count(inventory, "동전") < needed &&
+    /영\s*기\s*:\s*[1-9]/.test(inventory)
+  ) {
+    await walk([
+      ["남", reception],
+      ["접수계", /갈수 있는 곳은 밖/],
+    ]);
+    await send("접수", /동전으로 보상/);
+    inventory = await bag();
+    await walk([
+      ["밖", reception],
+      ["북", square],
+    ]);
+  }
+  if (count(inventory, "동전") < needed) {
+    const third = /갈수 있는 곳은 승강기 카톨릭학원/;
+    const bank = /갈수 있는 곳은 승강기 은행/;
+    await walk([
+      ["승강기", elevator],
+      ["3층", third],
+      ["서", bank],
+      ["은행", /입출금기[\s\S]*갈수 있는 곳은 밖/],
+    ]);
+    async function balance() {
+      const reply = await send("잔고", /CD\s*\(5억원짜리\)\s*:\s*[\d,]+구좌/);
+      const cash = /현금\s*:\s*([\d,]+)원/.exec(reply);
+      check(cash, "은행 현금 미확인");
+      return {
+        cash: Number(cash[1].replaceAll(",", "")),
+        cd: /:\s*[1-9][\d,]*구좌/.test(reply),
+      };
+    }
+    let funds = await balance();
+    if (funds.cash + count(inventory, "동전") < needed && funds.cd) {
+      await send("매각", prompt);
+      funds = await balance();
+    }
+    check(
+      funds.cash + count(inventory, "동전") >= needed,
+      "회복 물품 구입 잔고 부족",
+    );
+    await send("출금 " + Math.min(500000000, funds.cash), prompt);
+    check(count(await bag(), "동전") >= needed, "출금 결과 미확인");
+    await walk([
+      ["밖", bank],
+      ["동", third],
+      ["승강기", elevator],
+      ["1층", square],
+    ]);
+  }
+  await eatAtSquare(send, walk, observe);
+  inventory = await bag();
+  if (!count(inventory, "박카스")) {
+    const east = /갈수 있는 곳은 식당가/;
+    const shops = /갈수 있는 곳은 승강기 클래식카페/;
+    await walk([
+      ["동", east],
+      ["동", shops],
+      ["클래식카페", /클래식카페\s*\n[\s\S]*갈수 있는 곳은 밖/],
+    ]);
+    await send("박카스 100", /박카스 100개를 주었습니다/);
+    check(count(await bag(), "박카스") >= 100, "박카스 구입 미확인");
+    await walk([
+      ["밖", shops],
+      ["서", east],
+      ["서", square],
+    ]);
+  }
+  stats = await current();
+  if (stats.hp.current < stats.hp.max * 0.8 || stats.movement.current < 100) {
+    await walk([
+      ["북", /갈수 있는 곳은 나가는길/],
+      ["나가는길", /갈수 있는 곳은 광장/],
+    ]);
+    for (let i = 0; i < 100; i++) {
+      await send("박카스 마셔", prompt);
+      const next = await current();
+      if (
+        (next.hp.current >= next.hp.max * 0.8 &&
+          next.movement.current >= 100) ||
+        (next.hp.current <= stats.hp.current &&
+          next.movement.current <= stats.movement.current)
+      )
+        break;
+      stats = next;
+    }
+    await walk([
+      ["광장", /갈수 있는 곳은 나가는길/],
+      ["남", square],
+    ]);
+  }
+  return current();
 }
 
 export async function cycle(
@@ -612,6 +796,31 @@ async function main() {
   memory.prices ??= {};
   memory.rates ??= {};
   if (memory.trail && memory.script === summit) selected = summit;
+  let watchedGen,
+    stoppedSince,
+    lastRoom,
+    lastActivity = Date.now(),
+    nextProbe = 0;
+  const roomReply =
+    /(?:갈수 있는 곳은 [^\n]+ 이다|출구는 [^\n]+ 쪽)[\s\S]*\[\d+,\d+,\d+\]/;
+  async function stopForAgent(gen) {
+    guard((await output()).character, gen, "running");
+    await api(target + "stop", {});
+    memory.agentStop = gen;
+    save(state, memory);
+    stoppedSince = Date.now();
+  }
+  async function restart(gen, next = selected) {
+    // Consume the authorization before issuing run. An ambiguous response
+    // or a subsequent manual stop must never send a second run.
+    delete memory.agentStop;
+    save(state, memory);
+    await resumeHunt(gen, next);
+    lastActivity = Date.now();
+    stoppedSince = undefined;
+    memory.failure = null;
+    memory.script = next;
+  }
   function save(path, value) {
     if (!path) return;
     writeFileSync(path + ".tmp", JSON.stringify(value));
@@ -672,6 +881,22 @@ async function main() {
       const { character: c, text } = await output();
       check(c.id === id && c.name === "전산학과", "대상 불일치");
       const gen = c.connectionGeneration;
+      if (
+        watchedGen !== gen ||
+        !c.connected ||
+        c.loginState !== "ready" ||
+        c.secret ||
+        c.pendingInput ||
+        c.fileName !== selected.split("/").at(-1)
+      ) {
+        if (watchedGen !== undefined || memory.agentStop !== gen)
+          delete memory.agentStop;
+        watchedGen = gen;
+        stoppedSince = undefined;
+        nextProbe = 0;
+        lastActivity = Date.now();
+        last = null;
+      }
       let s = c.gameStatus?.latest;
       const same = last?.gen === gen;
       let added = "",
@@ -767,9 +992,147 @@ async function main() {
         memory.overload = Date.now();
       if (Date.now() - memory.overload < 600000)
         data.metrics.warnings.push("최근 소지 한도 초과 · 전리품 확인");
+      if (running) {
+        delete memory.agentStop;
+        stoppedSince = undefined;
+        const arrived = roomKey(added);
+        if (
+          !continuous ||
+          huntingActivity(added) ||
+          (arrived && arrived !== lastRoom) ||
+          /당신 : [^\n]*(?:휴식|대기|정비)/.test(added)
+        )
+          lastActivity = Date.now();
+        if (arrived) lastRoom = arrived;
+      }
+      const clinicRoom = atClinic(text);
+      if (!clinicRoom) memory.clinicAttempt = null;
+      if (
+        active &&
+        clinicRoom &&
+        lowFullness(s?.fullness) &&
+        c.gameStatus?.state === "ok" &&
+        s.name === c.name &&
+        Date.now() - Date.parse(s.observedAt) < 120000 &&
+        memory.clinicAttempt !== gen &&
+        (running || (c.scriptState === "stopped" && memory.agentStop === gen))
+      ) {
+        guard(c, gen, c.scriptState);
+        memory.clinicAttempt = gen;
+        busy = true;
+        phase = "치료소 회복";
+        status("치료소 식사와 사냥 물품 준비");
+        if (running) await stopForAgent(gen);
+        const final = await prepareAtClinic(
+          (cmd, re) => command(gen, cmd, re),
+          observe,
+        );
+        const gaps = resourceGaps(final);
+        memory.failure = null;
+        phase = "광장 복귀";
+        status(
+          gaps.length
+            ? "광장 회복 대기 · " + gaps.join(", ")
+            : "광장 사냥 준비 완료",
+        );
+        busy = false;
+        continue;
+      }
+      if (active && running && Date.now() - lastActivity >= 300000) {
+        if (Date.now() < nextProbe) {
+          last = { gen, time: Date.now(), text, running };
+          status(snapshot.msg);
+          await wait(2000);
+          continue;
+        }
+        nextProbe = Date.now() + 90000;
+        const reply = await sendOnce(gen, "봐", roomReply, false, "running");
+        if (recoveryPosition(reply, memory.trail, selected)) {
+          await stopForAgent(gen);
+          phase = "복구 대기";
+          status("5분간 진행 없음 · 현재 위치 확인 후 사냥 중지");
+          continue;
+        }
+        phase = "위치 확인";
+        status("5분간 진행 없음 · 자동 복귀 경로 밖");
+        lastRoom = roomKey(reply);
+        last = { gen, time: Date.now(), text, running };
+        await wait(2000);
+        continue;
+      }
+      if (
+        active &&
+        ["completed", "error"].includes(c.scriptState) &&
+        same &&
+        last?.running &&
+        !c.secret &&
+        !c.pendingInput
+      ) {
+        guard(c, gen, c.scriptState);
+        await api(target + "stop", {});
+        memory.agentStop = gen;
+        save(state, memory);
+        stoppedSince = Date.now();
+        continue;
+      }
+      if (active && c.scriptState === "stopped") {
+        stoppedSince ??= Date.now();
+        const action = stoppedRecovery(
+          c,
+          gen,
+          memory.agentStop,
+          stoppedSince,
+          nextProbe,
+          Date.now(),
+        );
+        phase = "복구 대기";
+        last = null;
+        if (action === "manual") {
+          phase = "사냥 정지";
+          status("수동 또는 출처 미확인 정지 · 실행 대기");
+        } else {
+          if (action === "inspect") {
+            nextProbe = Date.now() + 90000;
+            const send = (cmd, re, retry) =>
+              command(gen, cmd, re, retry, status);
+            let reply = await send("봐", roomReply);
+            memory.position =
+              roomKey(reply) ?? (clinic.test(reply) ? "치료소" : "위치 미확인");
+            if (recoveryPosition(reply, memory.trail, selected) === "산촌") {
+              await backtrack(routeMover(send, observe), memory.trail);
+              reply = await send("봐", square);
+            }
+            if (square.test(reply)) {
+              const stats = score(
+                await send("점수", /레\s*벨\s*\|[^\n]+등\s*급[^\n]+\n/),
+              );
+              check(stats, "현재 점수 미확인");
+              if (lowFullness(stats.fullness)) {
+                const walk = async (path) => {
+                  for (const [cmd, re] of path) await send(cmd, re);
+                };
+                await eatAtSquare(send, walk, observe);
+                continue;
+              }
+              const gaps = resourceGaps(stats);
+              if (!gaps.length) {
+                await send("봐", square);
+                phase = "사냥 재개 확인";
+                status("중앙광장·자원 확인 · 이동 또는 전투 응답 대기");
+                await restart(gen);
+                phase = "사냥 중";
+                status("자동 복구 · 실제 사냥 진행 확인");
+              } else status("광장 회복 대기 · " + gaps.join(", "));
+            } else status("복귀 경로 미확인 · " + memory.position);
+          } else if (phase !== snapshot.phase) status("90초 연속 정지 확인 중");
+          else status(snapshot.msg);
+        }
+        await wait(2000);
+        continue;
+      }
       guard(c, gen, "running");
       memory.failure = null;
-      last = { gen, time: Date.now(), text };
+      last = { gen, time: Date.now(), text, running };
       phase = view.ready && active ? "복귀 대기" : "사냥 중";
       status(
         region +
@@ -795,7 +1158,7 @@ async function main() {
           "회차 확인 실패",
         );
         busy = true;
-        await api(target + "stop", {});
+        await stopForAgent(gen);
         phase = "복귀 중";
         memory.position = "";
         memory.rates[region] = measure(memory.rates[region], s, false);
@@ -845,7 +1208,7 @@ async function main() {
             next = summit;
           }
         }
-        await resumeHunt(gen, next);
+        await restart(gen, next);
         memory.script = next;
         phase = "사냥 중";
         status(zone(next) + " 사냥 재개");
