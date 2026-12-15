@@ -392,7 +392,7 @@ test("산촌 입구 이동과 정신력 확인 전송도 ScriptService의 묶음
   assert.equal(sent[5].text, "멸겁화");
   sent.slice(1).forEach(({ at }, i) => {
     const lines = sent[i].text.split("\r\n").length - 1;
-    const gap = lines === 10 ? 1500 : lines ? 150 : 20;
+    const gap = lines * 150 || 20;
     assert.ok(at - sent[i].at >= gap - 1, i + ": " + (at - sent[i].at));
   });
 });

@@ -109,9 +109,11 @@ test("간격 없이 반복해도 완성된 명령 사이를 실제로 150ms 이�
     svc.stop();
   }
 });
-test("묶음은 10개씩 순서대로 나누고 꽉 찬 전송 뒤에는 1500ms 쉰다", async (t) => {
+test("묶음은 10개씩 순서대로 나누고 보낸 명령 수 x 150ms를 쉰다", async (t) => {
   const drive = fakeClock(t);
   for (const [count, sizes] of [
+    [1, [1]],
+    [3, [3]],
     [9, [9]],
     [10, [10]],
     [11, [10, 1]],
@@ -130,7 +132,31 @@ test("묶음은 10개씩 순서대로 나누고 꽉 찬 전송 뒤에는 1500ms 
         sent.map((s) => s.text).join(""),
         (numbered(count) + "끝|").replaceAll("|", "\r\n"),
       );
-      assert.deepEqual(gaps(sent), sizes.map((n) => (n === 10 ? 1500 : 150)));
+      assert.deepEqual(gaps(sent), sizes.map((n) => n * 150));
+    } finally {
+      svc.stop();
+    }
+  }
+});
+test("묶음 크기와 관계없이 반복 전송이 초당 약 6.7개 명령을 넘지 않는다", async (t) => {
+  const drive = fakeClock(t);
+  for (const body of [
+    '보내기("' + numbered(9) + '");',
+    '보내기("a|");',
+    '보내기("' + numbered(19) + '");',
+    '보내기("a|");보내기("b|c|d|");보내기("조각");보내기("|' + numbered(8) + '");',
+  ]) {
+    const sent: Sent[] = [];
+    const svc = service(sent);
+    try {
+      start(svc, "여기부터(){맴돌이(1){" + body + "}}");
+      await drive(svc, () => sent.length >= 21);
+      // 마지막 전송 전까지 끝낸 명령 수를 마지막 전송까지 걸린 시간으로 나눈다.
+      const commands = sent
+        .slice(0, -1)
+        .reduce((n, s) => n + String(s.text).split("\r\n").length - 1, 0);
+      const rate = (commands * 1000) / (sent.at(-1)!.at - sent[0].at);
+      assert.ok(rate > 6 && rate <= 1000 / 150 + 1e-9, body + " " + rate);
     } finally {
       svc.stop();
     }
@@ -257,6 +283,8 @@ test("중지하고 바로 다시 실행해도 직전 전송과의 간격을 지�
   for (const [bundle, gap] of [
     ["a|", 150],
     ["조각", 150],
+    [numbered(3), 450],
+    [numbered(9), 1350],
     [numbered(10), 1500],
   ] as [string, number][]) {
     const sent: Sent[] = [];

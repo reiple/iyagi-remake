@@ -204,9 +204,9 @@ export class ScriptService {
       ? +(part === 10 || part === 13)
       : (part.match(lineEnd)?.length ?? 0);
     this.lastSend = performance.now();
+    // 끝낸 명령 수만큼 쉬어 묶음 크기와 관계없이 초당 명령 수를 똑같이 제한한다.
     // 명령을 하나도 끝내지 않은 조각만 같은 줄의 다음 조각을 바로 이어 보낸다.
-    this.sendGap = !commands ? fragmentInterval
-      : commands < maxCommands ? commandInterval : commandInterval * maxCommands;
+    this.sendGap = commands * commandInterval || fragmentInterval;
   }
   feed(text: string) {
     this.worker?.postMessage({ type: "data", text: text.slice(-65536) });
