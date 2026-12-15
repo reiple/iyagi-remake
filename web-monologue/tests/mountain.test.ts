@@ -74,7 +74,10 @@ test("최근 프롬프트의 정신력이 469면 지연 없이 첫 확인에서 
 });
 
 test("회복 중 한 번 분량에 도달해도 세 번 분량까지 기다린다", async () => {
-  const runtime = { buffer: "[2860,832,640] [2860,350,640]", sleep: async () => {} };
+  const runtime = {
+    buffer: "[2860,832,640] [2860,350,640]",
+    sleep: async () => {},
+  };
   const readings = [643, 936, 1229, 1522];
   await waitForMountainMana(runtime, async () => {
     const mp = readings.shift();
@@ -82,6 +85,40 @@ test("회복 중 한 번 분량에 도달해도 세 번 분량까지 기다린�
     runtime.buffer += "\r\n[2860," + mp + ",640] ";
   });
   assert.equal(readings.length, 0);
+});
+
+test("최신 프롬프트가 분할되면 앞선 고정신력 값으로 시전하지 않는다", async () => {
+  const runtime = {
+    buffer: "[2860,1535,640]\r\n[2860,3",
+    sleep: async (ms: number) => {
+      if (ms > 250) runtime.buffer += "63,640] ";
+    },
+  };
+  let polls = 0;
+  await waitForMountainMana(runtime, async () => {
+    polls++;
+    runtime.buffer += "\r\n[2860,1535,640] ";
+  });
+  assert.equal(polls, 1);
+});
+
+test("확인 요청 전의 높은 정신력만 남아 있으면 재조회한다", async () => {
+  const runtime = {
+    buffer: "[2860,1535,640]",
+    receivedChars: 70000,
+    sleep: async () => {},
+  };
+  let polls = 0;
+  await waitForMountainMana(
+    runtime,
+    async () => {
+      polls++;
+      runtime.buffer = "[2860,600,640]";
+      runtime.receivedChars += runtime.buffer.length;
+    },
+    70000,
+  );
+  assert.equal(polls, 1);
 });
 
 test("프롬프트가 끊겨도 회복 확인은 96초로 제한한다", async () => {

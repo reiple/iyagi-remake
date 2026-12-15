@@ -27,6 +27,7 @@ export class Runtime {
   calls = 0;
   allocated = 0;
   buffer = "";
+  receivedChars = 0;
   patterns: string[] = [];
   patternTail = "";
   found = 0;
@@ -93,6 +94,7 @@ export class Runtime {
         else if (c === "\x1b") this.ansi = 4;
       } else this.ansi = c === "\\" ? 0 : 3;
     }
+    this.receivedChars += s.length;
     this.buffer = (this.buffer + s).slice(-65536);
     const old = this.patternTail.length;
     this.patternTail += s;

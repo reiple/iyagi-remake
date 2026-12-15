@@ -17,10 +17,13 @@ const request = (action: string, payload: any) =>
 const functions = workerData.program.functions;
 const mountain = functions["기술쓰기"] &&
   basename(functions["여기부터"].loc.file) === "(80)산촌_멸겁화.scs";
+let probeStart = 0;
 const runtime: Runtime = new Runtime(workerData.program, {
   send: async (text) => {
-    if (mountain && text === "멸겁화")
-      await waitForMountainMana(runtime, () => request("send", "\r\n"));
+    if (mountain && text === "\r\n") probeStart = runtime.receivedChars;
+    if (mountain && text === "멸겁화") {
+      await waitForMountainMana(runtime, () => request("send", "\r\n"), probeStart);
+    }
     await request("send", text);
   },
   sendByte:byte=>request("byte",byte),
