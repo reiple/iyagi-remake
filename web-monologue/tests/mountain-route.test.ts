@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { compile } from "../../src/script/compiler";
 import { preprocess } from "../../src/script/source";
+import { ScriptService } from "../../src/script/service";
 import { MountainRoute } from "../../src/script/mountain-route";
 
 const name = "(80)산촌_멸겁화.scs";
@@ -342,4 +343,56 @@ test("수정하지 않은 델피에로 원본 전체도 첫 방의 임무 몹에
     "남",
   ]);
   assert.match(result, /임무/);
+});
+
+test("산촌 입구 이동과 정신력 확인 전송도 ScriptService의 묶음과 간격 제한을 따른다", async () => {
+  const sent: { text: string; at: number }[] = [];
+  let probes = 0;
+  const result = await new Promise<string>((resolve) => {
+    const svc = new ScriptService({
+      workerPath: path.resolve(__dirname, "../dist/script-worker.cjs"),
+      canRun: () => true,
+      logEnd: () => {},
+      event: (e) => {
+        if (e.type === "failure") resolve(e.error);
+        if (e.type === "state" && e.state === "completed") resolve("done");
+      },
+      send: (text) => {
+        sent.push({ text, at: performance.now() });
+        const last = text.endsWith("서\r\n") ? entry : "";
+        // 첫 확인은 정신력 부족, 다음 확인은 회복으로 응답한다.
+        if (sent.some((s) => s.text.endsWith("서\r\n")) && text === "\r\n") probes++;
+        const mana = probes < 3 ? 100 : 2930;
+        setImmediate(() =>
+          svc.feed("\r\n" + last + "\r\n[2860," + mana + ",640] "),
+        );
+      },
+    });
+    svc.sourceFile = path.join(dir, name);
+    const text =
+      source.slice(0, source.lastIndexOf("여기부터()")) +
+      '여기부터(){ 공통파일초기화(); 개별파일초기화(); 방번호=0; 보내기(방목록[0]); 보내기("|"); 기술쓰기(); }';
+    svc.setHeaderRoot(dir);
+    svc.translate(text);
+    svc.run(text);
+  });
+  assert.equal(result, "done");
+  assert.deepEqual(
+    sent.map((s) => s.text.split("\r\n").slice(0, -1)),
+    [
+      ["북", "나가는길", "북", "서", "북", "서", "북", "북", "북", "북"],
+      ["북", "북", "북", "북", "서"],
+      [""],
+      [""],
+      [""],
+      [],
+      [""],
+    ],
+  );
+  assert.equal(sent[5].text, "멸겁화");
+  sent.slice(1).forEach(({ at }, i) => {
+    const lines = sent[i].text.split("\r\n").length - 1;
+    const gap = lines === 10 ? 1500 : lines ? 150 : 20;
+    assert.ok(at - sent[i].at >= gap - 1, i + ": " + (at - sent[i].at));
+  });
 });
