@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { createMonitor, createStatusCollector, parseScore } from "../src/status-monitor";
+import { createMonitor, createStatusCollector, parseScore, SpellObservation } from "../src/status-monitor";
 
 const name = "예시캐릭터";
 const score = [
@@ -38,12 +38,13 @@ test("사냥 프롬프트와 색상이 섞인 점수 표를 완전히 받은 경
 test("혼잣말이 한 줄을 나눠 보낼 때 안전한 시점에 조회하고 수신 중인 점수는 유지한다", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "iyagi-fragment-"));
   const character = { name, connected: true, loginState: "ready", scriptState: "running",
-    secret: false, pendingInput: null, partialCommand: true, connectionGeneration: 1 };
+    secret: false, pendingInput: null, partialCommand: true, spellPending: false, connectionGeneration: 1 };
   let text = "";
   const commands: string[] = [];
   const collector = createStatusCollector(path.join(dir, "score.json"), 60000,
     () => ({ character, text }), command => {
       assert.equal(character.partialCommand, false);
+      assert.equal(character.spellPending, false);
       commands.push(command);
       text += "\n> " + command + "\n" + (command === "점수" ? score : "당신의 남은 경험치 : 43\r\n");
       character.partialCommand = true;
@@ -56,7 +57,11 @@ test("혼잣말이 한 줄을 나눠 보낼 때 안전한 시점에 조회하고
     character.partialCommand = false;
     await delay(400);
     assert.deepEqual(commands, ["점수"]);
+    character.spellPending = true;
     character.partialCommand = false;
+    await delay(150);
+    assert.deepEqual(commands, ["점수"]);
+    character.spellPending = false;
     for (let i = 0; !collector.view().latest && i < 40; i++) await delay(50);
     assert.equal(collector.view().latest?.experience, 43);
     assert.deepEqual(commands, ["점수", "경험치"]);
@@ -64,6 +69,23 @@ test("혼잣말이 한 줄을 나눠 보낼 때 안전한 시점에 조회하고
     collector.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("분할된 본인 시전부터 피해까지 자동 조회를 보류하고 결과 누락 시 만료한다", () => {
+  const start = "\x1b[31m- 당신은 주위의 자연에서 강한 주술의 기운을 모아 들입니다.\x1b[0m\r\n";
+  const hit = "  몽달귀신을 까맣게 탈 정도로 태워버립니다. [3710]\r\n";
+  const spell = new SpellObservation();
+  spell.feed("채팅 : " + start, 100);
+  assert.equal(spell.pending(110), false);
+  for (const ch of start) spell.feed(ch, 200);
+  assert.equal(spell.pending(201), true);
+  for (const ch of hit) spell.feed(ch, 300);
+  assert.equal(spell.pending(301), false);
+  spell.feed(start, 400);
+  assert.equal(spell.pending(5400), false);
+  spell.feed(start, 6000);
+  spell.feed("[2860,363,640] 당신은 정신력이 모자라 이 기술을 사용할 수 없습니다.\r\n", 6100);
+  assert.equal(spell.pending(6101), false);
 });
 
 test("주기 수집, 새 응답만 저장, 오프라인 보존과 재시작 후 REST 조회", async () => {

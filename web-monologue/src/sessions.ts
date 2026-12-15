@@ -12,7 +12,7 @@ import { decodeSource } from "../../src/script/source";
 import { CharacterStore, type CharacterRecord } from "./store";
 import { Login } from "./login";
 import { RoomTracker } from "./room";
-import { createStatusCollector } from "./status-monitor";
+import { createStatusCollector, SpellObservation } from "./status-monitor";
 
 type Upload = { name: string; data: string };
 export type ScriptUpload = Upload & { headers: Upload[] };
@@ -129,13 +129,14 @@ export class SessionManager {
       revision: 0,
     };
     let partialCommand = false;
+    let spell = new SpellObservation();
     s.scores = createStatusCollector(
       path.join(this.directory(record.id), "status.json"), 60_000,
       () => ({
         text: s.text,
         character: { name: record.name, connected: connection.connected, loginState: login.state,
           scriptState: s.script.state, connectionGeneration: connection.generation,
-          secret: s.secret, pendingInput: s.script.pendingInput, partialCommand },
+          secret: s.secret, pendingInput: s.script.pendingInput, partialCommand, spellPending: spell.pending() },
       }),
       (command, generation) => login.state === "ready" && !s.secret && !s.script.pendingInput &&
         !partialCommand && this.send(record.id, command, false, generation),
@@ -176,6 +177,7 @@ export class SessionManager {
         s.timer.unref();
       } else if (status !== "접속 중") {
         partialCommand = false;
+        spell = new SpellObservation();
         s.room = new RoomTracker();
         clearTimeout(s.timer);
         login.offline();
@@ -200,6 +202,7 @@ export class SessionManager {
       }
       if (login.state === "ready") clearTimeout(s.timer);
       if (login.state === "ready" && !s.secret) {
+        spell.feed(text);
         s.scores.start(2000);
         s.room.feed(text);
         s.script.feed(text);

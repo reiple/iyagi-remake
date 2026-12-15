@@ -1,5 +1,7 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { Runtime } from "./runtime";
+import { basename } from "node:path";
+import { waitForMountainMana } from "./mountain-mana";
 const port = parentPort!;
 let serial = 0;
 const pending = new Map<
@@ -12,8 +14,15 @@ const request = (action: string, payload: any) =>
     pending.set(id, { resolve, reject });
     port.postMessage({ type: "request", id, action, payload });
   });
-const runtime = new Runtime(workerData.program, {
-  send: (text) => request("send", text),
+const functions = workerData.program.functions;
+const mountain = functions["기술쓰기"] &&
+  basename(functions["여기부터"].loc.file) === "(80)산촌_멸겁화.scs";
+const runtime: Runtime = new Runtime(workerData.program, {
+  send: async (text) => {
+    if (mountain && text === "멸겁화")
+      await waitForMountainMana(runtime, () => request("send", "\r\n"));
+    await request("send", text);
+  },
   sendByte:byte=>request("byte",byte),
   output: (text) => request("output", text),
   input: (prompt, max) => request("input", { prompt, max }),
