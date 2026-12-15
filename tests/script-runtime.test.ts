@@ -104,3 +104,54 @@ test("tight loop stop yields to event loop", async () => {
   assert.equal(r.stopped, true);
 });
 test('loop local arrays reuse bounded memory',async()=>{const r=new Runtime(program('여기부터(){정수 i;for(i=0;i<15;i++){정수 a[10000];a[0]=i;}}'),{send:async()=>{}});await r.run();});
+
+const waiting = (units: number) => {
+  const sent: string[] = [];
+  const r = new Runtime(
+    program('여기부터(){정수보내기(제한글마중("준비",' + units + "));}"),
+    { send: async (s) => { sent.push(s); } },
+  );
+  return { r, sent };
+};
+const elapsed = async (work: () => Promise<unknown>) => {
+  const start = performance.now();
+  await work();
+  return performance.now() - start;
+};
+test("제한글마중은 지정한 실제 시간만큼 기다린다", async () => {
+  const { r, sent } = waiting(100);
+  const ms = await elapsed(() => r.run());
+  assert.deepEqual(sent, ["0"]);
+  assert.ok(ms >= 950 && ms < 1300, String(ms));
+});
+test("제한글마중은 문구가 도착하면 바로 끝난다", async () => {
+  const { r, sent } = waiting(500);
+  setTimeout(() => r.feed("준"), 50);
+  setTimeout(() => r.feed("비"), 100);
+  const ms = await elapsed(() => r.run());
+  assert.deepEqual(sent, ["1"]);
+  assert.ok(ms >= 80 && ms < 1000, String(ms));
+});
+test("제한글마중은 일시정지한 시간을 빼고, 재개 후 도착한 문구도 찾는다", async () => {
+  const { r, sent } = waiting(50);
+  setTimeout(() => r.pause(), 100);
+  setTimeout(() => r.resume(), 1100);
+  const ms = await elapsed(() => r.run());
+  assert.deepEqual(sent, ["0"]);
+  assert.ok(ms >= 1400 && ms < 2000, String(ms));
+
+  const late = waiting(50);
+  setTimeout(() => late.r.pause(), 100);
+  setTimeout(() => late.r.resume(), 1100);
+  setTimeout(() => late.r.feed("준비"), 1250);
+  await late.r.run();
+  assert.deepEqual(late.sent, ["1"]);
+});
+test("제한글마중 시간이 0이어도 이미 받은 문구를 한 번 확인한다", async () => {
+  for (const [text, expected] of [["준비", "1"], ["", "0"]]) {
+    const { r, sent } = waiting(0);
+    r.feed(text);
+    await r.run();
+    assert.deepEqual(sent, [expected]);
+  }
+});

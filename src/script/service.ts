@@ -4,6 +4,15 @@ import { Worker } from "node:worker_threads";
 import { decodeSource, preprocess, type Encoding } from "./source";
 import { compile, type Program } from "./compiler";
 const readSource=(file:string)=>{const stat=fs.statSync(file);if(!stat.isFile()||stat.size>2*1024*1024)throw Error("소스 파일은 최대 2MB입니다.");return fs.readFileSync(file);};
+// 명령을 몰아 보내면 게임 서버가 멈출 수 있어 혼잣말의 전송 속도를 제한한다.
+const maxCommands = 10;
+const commandInterval = 150;
+const fragmentInterval = 20;
+const outputInterval = 100;
+const lineEnd = /\r\n|\r|\n/g;
+// 완성된 명령을 10개씩 나눈다. 줄바꿈 없는 마지막 조각은 마지막 묶음에 그대로 둔다.
+const bundle = new RegExp(`(?:[^\\r\\n]*(?:\\r\\n|\\r|\\n)){1,${maxCommands}}(?:[^\\r\\n]+$)?|[^\\r\\n]+$`, "g");
+const splitCommands = (text: string) => text.match(bundle) ?? [text];
 export class ScriptService {
   sourceFile = "";
   headerRoot = "";
@@ -11,7 +20,9 @@ export class ScriptService {
   compiledText = "";
   worker?: Worker;
   state = "idle";
-  lastSend = 0;
+  lastSend = -Infinity;
+  sendGap = 0;
+  lastOutput = -Infinity;
   inputId = 0;
   sendTimers = new Set<ReturnType<typeof setTimeout>>();
   pendingInput?: { id: number; workerId: number; prompt: string; max: number };
@@ -104,6 +115,8 @@ export class ScriptService {
       resourceLimits: { maxOldGenerationSizeMb: 64, stackSizeMb: 4 },
     });
     this.worker = worker;
+    // 한 줄을 보내다 중지했어도 새 실행의 첫 전송은 명령 간격을 지킨다.
+    this.sendGap = Math.max(this.sendGap, commandInterval);
     this.state = "running";
     this.options.event({ type: "state", state: this.state, fileName: path.basename(this.sourceFile) });
     worker.on("message", (m) => {
@@ -114,34 +127,36 @@ export class ScriptService {
             this.fail("송신 크기 초과");
             return;
           }
+          const display = m.action === "output" || m.action === "logEnd";
+          const parts: (string | number)[] = m.action === "send" ? splitCommands(m.payload) : [m.payload];
           const deliver = () => {
             if (this.worker !== worker) return;
-            if (this.state === "paused") {
+            const ready = display
+              ? Math.max(this.lastSend, this.lastOutput) + outputInterval
+              : this.lastSend + this.sendGap;
+            const wait = this.state === "paused" ? 20 : Math.ceil(ready - performance.now());
+            if (wait > 0) {
               const t = setTimeout(() => {
                 this.sendTimers.delete(t);
                 deliver();
-              }, 20);
+              }, wait);
               this.sendTimers.add(t);
               return;
             }
             try {
               if (!this.options.canRun())
                 throw Error("전송할 수 없는 연결 상태");
-              if(m.action==="output")this.options.event({type:"output",text:m.payload.length>4096?m.payload.slice(0,4096)+"\n[출력 일부 생략]":m.payload});else if(m.action==="byte"){if(!this.options.sendByte)throw Error("바이트 송신 기능 없음");this.options.sendByte(m.payload);}else if(m.action==="logEnd")this.options.logEnd();else this.options.send(m.payload);
-              this.lastSend = Date.now();
-              worker.postMessage({ type: "response", id: m.id, value: 0 });
+              const part = parts.shift()!;
+              if(m.action==="output")this.options.event({type:"output",text:m.payload.length>4096?m.payload.slice(0,4096)+"\n[출력 일부 생략]":m.payload});else if(m.action==="logEnd")this.options.logEnd();else this.transmit(part);
+              if (display) this.lastOutput = performance.now();
+              // 나눠 보낸 마지막 묶음까지 나간 뒤에 워커의 다음 명령을 진행한다.
+              if (parts.length) deliver();
+              else worker.postMessage({ type: "response", id: m.id, value: 0 });
             } catch (e) {
               this.fail(String(e));
             }
           };
-          const t = setTimeout(
-            () => {
-              this.sendTimers.delete(t);
-              deliver();
-            },
-            Math.max(0, (["output","logEnd"].includes(m.action)?100:20) - (Date.now() - this.lastSend)),
-          );
-          this.sendTimers.add(t);
+          deliver();
         } else if (m.action === "input") {
           if (
             !m.payload ||
@@ -179,6 +194,19 @@ export class ScriptService {
         this.fail("실행 엔진이 종료되었습니다: " + code);
       }
     });
+  }
+  private transmit(part: string | number) {
+    if (typeof part === "number") {
+      if (!this.options.sendByte) throw Error("바이트 송신 기능 없음");
+      this.options.sendByte(part);
+    } else this.options.send(part);
+    const commands = typeof part === "number"
+      ? +(part === 10 || part === 13)
+      : (part.match(lineEnd)?.length ?? 0);
+    this.lastSend = performance.now();
+    // 끝낸 명령 수만큼 쉬어 묶음 크기와 관계없이 초당 명령 수를 똑같이 제한한다.
+    // 명령을 하나도 끝내지 않은 조각만 같은 줄의 다음 조각을 바로 이어 보낸다.
+    this.sendGap = commands * commandInterval || fragmentInterval;
   }
   feed(text: string) {
     this.worker?.postMessage({ type: "data", text: text.slice(-65536) });
