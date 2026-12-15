@@ -2,7 +2,7 @@
 
 ## 받는 사람
 
-1. Windows x64 PC에서 배포 ZIP을 내려받고 **모두 압축 풀기**를 선택합니다. 0.4의 파일 이름은 `Iyagi-Mud-0.4.0-win-x64.zip`입니다. [GitHub 릴리스](https://github.com/reiple/iyagi-remake/releases/latest)
+1. Windows x64 PC에서 배포 ZIP을 내려받고 **모두 압축 풀기**를 선택합니다. 0.5.0의 파일 이름은 `Iyagi-Mud-0.5.0-win-x64.zip`입니다. [GitHub 릴리스](https://github.com/reiple/iyagi-remake/releases/latest)
 2. 압축을 푼 폴더에서 `Iyagi Mud.exe`를 실행합니다. 같은 폴더의 DLL과 `resources`, `locales`가 필요하므로 실행 파일을 옮길 때는 폴더 전체를 옮기세요. Node.js와 npm은 필요하지 않습니다.
 3. 앱에서 **서버 연결**을 누릅니다. 자세한 사용법은 [프로젝트 README](../README.md)를 참고하세요.
 
@@ -16,6 +16,7 @@ Windows x64 빌드 환경에 Node.js 22.12 이상과 npm을 준비하고 저장�
 
 ```powershell
 npm ci
+npm run build
 npm test
 npm run check
 npm run dist:win
@@ -26,7 +27,7 @@ npm run dist:win
 배포할 ZIP의 SHA-256을 아래 명령으로 구해 다운로드 링크와 함께 전달하면 받은 사람이 같은 명령으로 파일을 대조할 수 있습니다.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\release\Iyagi-Mud-0.4.0-win-x64.zip
+Get-FileHash -Algorithm SHA256 .\release\Iyagi-Mud-0.5.0-win-x64.zip
 ```
 
 ## 릴리스마다 갱신할 문서

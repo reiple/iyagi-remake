@@ -1,9 +1,47 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { moveWithCheck, roomKey, command, id, script } from "./growth.mjs";
+import {
+  moveWithCheck,
+  roomKey,
+  command,
+  id,
+  script,
+  resumeHunt,
+} from "./growth.mjs";
 const before =
   "<<  초가집 입구 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n... 갈수 있는 곳은 위 아래 이다.\n[1168,910,225]";
 const key = roomKey(before);
+test("실행 응답이 유실돼도 한 번만 요청하고 새 이동 응답까지 기다린다", async (t) => {
+  let runs = 0,
+    polls = 0;
+  const character = {
+    id,
+    name: "전산학과",
+    connected: true,
+    loginState: "ready",
+    connectionGeneration: 3,
+    fileName: script.split("/").at(-1),
+  };
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/run")) {
+      assert.equal(JSON.parse(options.body).scriptToken, "stop-a");
+      runs++;
+      throw Error("응답 유실");
+    }
+    if (runs) polls++;
+    return Response.json({
+      character: { ...character, scriptState: runs ? "running" : "stopped" },
+      text:
+        "이전 사냥\n" +
+        before +
+        (polls >= 2 ? "\n> 점수\n[100,100,100]" : "") +
+        (polls >= 3 ? "\n<< 오솔길 >>\n출구는 남 북 쪽" : ""),
+    });
+  });
+  await resumeHunt(3, script, "stop-a");
+  assert.equal(runs, 1);
+  assert.equal(polls, 3);
+});
 function simulate(t, responses) {
   const seen = [];
   let text = "시작\n" + before;

@@ -109,6 +109,9 @@ export function createApp(options: AppOptions) {
         if (method !== "POST")
           throw new HttpError(404, "요청 경로를 찾을 수 없습니다.");
         const body = await readJson(request);
+        // Validate and dispatch synchronously so a manual stop invalidates queued agent requests.
+        if (body.scriptToken !== undefined && !manager.matchesScript(id, body.scriptToken))
+          throw new HttpError(409, "혼잣말 상태 변경");
         switch (action) {
           case "connect":
             manager.connect(id);
@@ -123,8 +126,7 @@ export function createApp(options: AppOptions) {
             manager.run(id, body.catalogId === undefined ? undefined : catalog.get(body.catalogId));
             break;
           case "stop":
-            manager.stop(id);
-            break;
+            return json(200, { ok: true, scriptToken: manager.stop(id) });
           case "script":
             return json(200, {
               diagnostics: manager.configureScript(id, body as ScriptUpload),

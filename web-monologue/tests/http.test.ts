@@ -320,7 +320,16 @@ test(
       await until(() => sent >= before + 3);
       const output = await (await fetch(base + route + "/output")).json();
       assert.equal(output.character.scriptState, "running");
-      await request(route + "/stop", {});
+      const { scriptToken } = await request(route + "/stop", {
+        scriptToken: output.character.scriptToken,
+      });
+      assert.equal(typeof scriptToken, "string");
+      const manual = await request(route + "/stop", {});
+      assert.notEqual(manual.scriptToken, scriptToken);
+      for (const action of ["run", "stop", "send"]) {
+        await assert.rejects(request(route + "/" + action, { scriptToken, text: "봐" }), /혼잣말 상태 변경/);
+      }
+      assert.equal(app.manager.list()[0].scriptState, "stopped");
       assert.ok(output.text.length > 0);
       const inputSource = "여기부터(){글월 a;글월받기(0,0,a,20);글월쓰기(a);}";
       await request(route + "/script", {

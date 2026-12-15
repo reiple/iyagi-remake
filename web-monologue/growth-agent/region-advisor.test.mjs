@@ -76,7 +76,11 @@ test("출발 자원 및 임무 확인", () => {
   ])
     assert.equal(advise(patch).label, "회복 대기");
   assert.equal(
-    advise({ region: "벌레둥지", stats: { 민첩성: 240, 정확도: 180 } }).label,
+    advise({
+      region: "벌레둥지",
+      level: 130,
+      stats: { 민첩성: 240, 정확도: 180 },
+    }).label,
     "임무 확인",
   );
 });

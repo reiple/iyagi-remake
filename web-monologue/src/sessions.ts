@@ -12,7 +12,7 @@ import { decodeSource } from "../../src/script/source";
 import { CharacterStore, type CharacterRecord } from "./store";
 import { Login } from "./login";
 import { RoomTracker } from "./room";
-import { createStatusCollector } from "./status-monitor";
+import { createStatusCollector, SpellObservation } from "./status-monitor";
 
 type Upload = { name: string; data: string };
 export type ScriptUpload = Upload & { headers: Upload[] };
@@ -36,6 +36,7 @@ type Session = {
   secret: boolean;
   secrets: string[];
   revision: number;
+  scriptToken: string;
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -127,15 +128,17 @@ export class SessionManager {
       secret: false,
       secrets: [record.password],
       revision: 0,
+      scriptToken: randomUUID(),
     };
     let partialCommand = false;
+    let spell = new SpellObservation();
     s.scores = createStatusCollector(
       path.join(this.directory(record.id), "status.json"), 60_000,
       () => ({
         text: s.text,
         character: { name: record.name, connected: connection.connected, loginState: login.state,
           scriptState: s.script.state, connectionGeneration: connection.generation,
-          secret: s.secret, pendingInput: s.script.pendingInput, partialCommand },
+          secret: s.secret, pendingInput: s.script.pendingInput, partialCommand, spellPending: spell.pending() },
       }),
       (command, generation) => login.state === "ready" && !s.secret && !s.script.pendingInput &&
         !partialCommand && this.send(record.id, command, false, generation),
@@ -176,6 +179,8 @@ export class SessionManager {
         s.timer.unref();
       } else if (status !== "접속 중") {
         partialCommand = false;
+        s.scriptToken = randomUUID();
+        spell = new SpellObservation();
         s.room = new RoomTracker();
         clearTimeout(s.timer);
         login.offline();
@@ -186,7 +191,7 @@ export class SessionManager {
     });
     connection.on("echo", (secret: boolean) => {
       s.secret = secret;
-      if (secret) s.script.stop();
+      if (secret) this.stop(record.id);
       login.echo(secret);
       s.revision++;
     });
@@ -200,6 +205,7 @@ export class SessionManager {
       }
       if (login.state === "ready") clearTimeout(s.timer);
       if (login.state === "ready" && !s.secret) {
+        spell.feed(text);
         s.scores.start(2000);
         s.room.feed(text);
         s.script.feed(text);
@@ -236,6 +242,7 @@ export class SessionManager {
       connectionStatus: s.status,
       loginState: s.login.state,
       scriptState: s.script.state,
+      scriptToken: s.scriptToken,
       hasScript: !!s.script.compiled,
       secret: s.secret,
       error: this.redact(s, s.error),
@@ -375,6 +382,7 @@ export class SessionManager {
           throw e;
         }
         s.source = source;
+        s.scriptToken = randomUUID();
         s.error = "";
         s.revision++;
       } catch (e) {
@@ -401,9 +409,16 @@ export class SessionManager {
     if (!s.script.compiled) throw Error("혼잣말 파일을 먼저 지정하세요.");
     s.error = "";
     s.script.run(s.source);
+    s.scriptToken = randomUUID();
   }
   stop(id: string) {
-    this.get(id).script.stop();
+    const s = this.get(id);
+    s.script.stop();
+    s.scriptToken = randomUUID();
+    return s.scriptToken;
+  }
+  matchesScript(id: string, token: unknown) {
+    return this.get(id).scriptToken === token;
   }
   send(
     id: string,
@@ -433,7 +448,7 @@ export class SessionManager {
     const ready = s.login.state === "ready";
     const knownSecret = this.redact(s, text, false) !== text;
     if (hidden) {
-      s.script.stop();
+      this.stop(id);
       if (text && !s.secrets.includes(text)) s.secrets.push(text);
     }
     if (!ready) {

@@ -2,11 +2,15 @@
 
 퇴마요새용 Windows x64 독립 클라이언트입니다. 이야기멀티 원본을 수정하거나 포함하지 않습니다.
 
-현재 버전은 **0.4**입니다. [0.4 사용 및 배포 안내](docs/releases/v0.4.0.md) · [버전별 변경점](CHANGELOG.md) · [전체 작업 현황과 구조](docs/project-status.md) · [혼잣말 사용 안내](docs/monologue-guide.md)
+현재 버전은 **0.5.0**입니다. [0.5.0 사용 및 배포 안내](docs/releases/v0.5.0.md) · [버전별 변경점](CHANGELOG.md) · [전체 작업 현황과 구조](docs/project-status.md) · [혼잣말 사용 안내](docs/monologue-guide.md)
 
 여러 캐릭터의 혼잣말을 브라우저에서 관리하려면 [이야기 모노로그](web-monologue/README.md)를 사용하세요. Docker 또는 Docker Compose로 실행하며 브라우저를 닫아도 컨테이너에서 접속과 실행을 유지합니다.
 
+성장 모니터 채팅에 **임무 기록**을 입력하면 전산학과의 임무 1-1~1-5 기념비 조회 결과를 볼 수 있습니다. [기록실 이용과 임무 스크립트 실행](web-monologue/growth-agent/README.md#임무-확인과-실행)
+
 웹앱 구현, 로그인 순서와 파일명 오류 수정, 최신 검증 결과는 [웹앱 작업 기록](docs/web-monologue-progress.md)에 정리했습니다.
+
+폐가촌·산촌 사냥을 운용하는 전산학과 성장 에이전트의 정지 감시, 치료소 회복과 사냥 재개 조건은 [성장 에이전트 운영 안내](web-monologue/growth-agent/README.md#복구와-검증)에서 확인할 수 있습니다.
 
 저장소에는 소스와 문서가 포함됩니다. 새로 clone한 환경에서는 아래 개발 절차로 빌드하세요.
 
@@ -70,7 +74,7 @@ Compose는 단독 실행 예시와 별도의 데이터 볼륨을 사용합니다
 
 ## 실행
 
-GitHub에서 0.4 Windows 배포 ZIP을 받아 모두 풀고 `Iyagi Mud.exe`를 실행하세요. [v0.4.0 다운로드](https://github.com/reiple/iyagi-remake/releases/tag/v0.4.0) · [Windows 배포 안내](docs/distribution.md)
+GitHub에서 0.5.0 Windows 배포 ZIP을 받아 모두 풀고 `Iyagi Mud.exe`를 실행하세요. [v0.5.0 다운로드](https://github.com/reiple/iyagi-remake/releases/tag/v0.5.0) · [Windows 배포 안내](docs/distribution.md)
 
 소스에서 개발할 때는 `npm run build` 후 `npm start`로 실행할 수 있습니다.
 

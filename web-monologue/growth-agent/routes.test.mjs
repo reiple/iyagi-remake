@@ -58,6 +58,22 @@ test("산촌 왕복 기록과 방향 확인, 다른 출발지 거부", async () 
     /중앙광장/,
   );
 });
+test("좁은 산길에서 북쪽 입구를 확인하고 저장된 역경로를 따른다", async () => {
+  const trail = outward.map((_, i) => "방" + i).concat("좁은 산길/동 남/");
+  const replies = ["좁은 산길/서 남 북/아래", ...trail.toReversed()];
+  const sent = [];
+  await backtrack(async (cmd) => {
+    sent.push(cmd);
+    return replies.shift();
+  }, trail);
+  assert.deepEqual(sent.slice(0, 3), ["봐", "북", "동"]);
+  assert.equal(replies.length, 0);
+  const wrong = ["좁은 산길/서 남 북/아래", "다른 산길/동 남/"];
+  await assert.rejects(
+    backtrack(async () => wrong.shift(), trail),
+    /위치 불일치/,
+  );
+});
 test("실측 수련표의 다음 비용으로 복귀 기준을 높이고 오래된 비용 제외", () => {
   const sample = {
     name: "전산학과",

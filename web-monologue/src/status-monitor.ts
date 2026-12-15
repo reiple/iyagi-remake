@@ -78,6 +78,31 @@ export function parseScore(text: string, name: string) {
   };
 }
 
+// Track server output only. A lost result must not indefinitely delay status sampling.
+export class SpellObservation {
+  private tail = "";
+  private until = 0;
+
+  feed(text: string, now = Date.now()) {
+    const lines = (this.tail + text).split("\n");
+    const tail = lines.pop()!;
+    this.tail = tail.length <= 512 ? tail : "#";
+    for (const raw of lines) {
+      const line = raw.replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, "").trim()
+        .replace(/^(?:\[\d+,\d+,\d+\]\s*)+/, "");
+      if (line === "- 당신은 주위의 자연에서 강한 주술의 기운을 모아 들입니다.")
+        this.until = now + 5000;
+      else if (/^[가-힣]+[을를] .*태워버립니다\. \[\d+\]$/.test(line) ||
+        line === "정신력이 모자라" || line === "당신은 정신력이 모자라 이 기술을 사용할 수 없습니다.")
+        this.until = 0;
+    }
+  }
+
+  pending(now = Date.now()) {
+    return now < this.until;
+  }
+}
+
 type GameSession = {
   gameStatus?: StatusView;
   name: string;
@@ -88,6 +113,7 @@ type GameSession = {
   secret: boolean;
   pendingInput: unknown;
   partialCommand?: boolean;
+  spellPending?: boolean;
 };
 type Snapshot = NonNullable<ReturnType<typeof parseScore>> & {
   name: string;
@@ -143,8 +169,9 @@ export function createStatusCollector(
       const current = (await read()).character;
       if (closed || !ready(current) || current.connectionGeneration !== generation)
         throw Error("세션 변경");
-      if (!current.partialCommand) break;
-      if (Date.now() >= boundaryDeadline) throw Error("명령 전송 대기");
+      const timedOut = Date.now() >= boundaryDeadline;
+      if (!current.partialCommand && !current.spellPending) break;
+      if (timedOut) throw Error("명령 전송 대기");
       await delay(50);
     }
     if (!(await send(command, generation))) throw Error("입력 대기");
