@@ -71,6 +71,23 @@ test("혼잣말이 한 줄을 나눠 보낼 때 안전한 시점에 조회하고
   }
 });
 
+test("명령 대기 기한 직전에 시전을 시작하면 이번 조회를 건너뛴다", async (t) => {
+  let now = 0, reads = 0, sends = 0;
+  t.mock.method(Date, "now", () => now);
+  const collector = createStatusCollector("unused", 60000, () => {
+    if (++reads === 3) now = 5100;
+    return { character: { name, connected: true, loginState: "ready", scriptState: "running",
+      secret: false, pendingInput: null, connectionGeneration: 1,
+      partialCommand: reads === 2, spellPending: reads >= 3 }, text: "" };
+  }, () => { sends++; return false; });
+  try {
+    collector.start();
+    for (let i = 0; i < 30 && reads < 3; i++) await delay(20);
+    assert.ok(reads >= 3);
+    assert.equal(sends, 0);
+  } finally { collector.close(); }
+});
+
 test("분할된 본인 시전부터 피해까지 자동 조회를 보류하고 결과 누락 시 만료한다", () => {
   const start = "\x1b[31m- 당신은 주위의 자연에서 강한 주술의 기운을 모아 들입니다.\x1b[0m\r\n";
   const hit = "  몽달귀신을 까맣게 탈 정도로 태워버립니다. [3710]\r\n";

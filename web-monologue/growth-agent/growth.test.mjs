@@ -27,14 +27,16 @@ const c = {
   fileName: script.split("/").at(-1),
 };
 test("정지 출처·세션·90초·조회 간격을 확인한 뒤에만 복구", () => {
-  const stopped = { ...c, scriptState: "stopped" };
+  const stopped = { ...c, scriptState: "stopped", scriptToken: "stop-a" };
   const action = (owner, now, retryAt = 0) =>
     stoppedRecovery(stopped, 1, owner, 1000, retryAt, now);
   assert.equal(action(undefined, 999999), "manual");
   assert.equal(action(3, 999999), "manual");
-  assert.equal(action(1, 90999), "waiting");
-  assert.equal(action(1, 91000), "inspect");
-  assert.equal(action(1, 91000, 180000), "waiting");
+  assert.equal(action(1, 999999), "manual");
+  assert.equal(action("previous-stop", 999999), "manual");
+  assert.equal(action("stop-a", 90999), "waiting");
+  assert.equal(action("stop-a", 91000), "inspect");
+  assert.equal(action("stop-a", 91000, 180000), "waiting");
   assert.throws(() => stoppedRecovery(stopped, 2, 2, 0, 0, 999999));
 });
 test("모니터 조회와 타인 이동은 사냥 진행 근거에서 제외", () => {

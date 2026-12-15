@@ -170,7 +170,7 @@ export function createStatusCollector(
       if (closed || !ready(current) || current.connectionGeneration !== generation)
         throw Error("세션 변경");
       const timedOut = Date.now() >= boundaryDeadline;
-      if (!current.partialCommand && (!current.spellPending || timedOut)) break;
+      if (!current.partialCommand && !current.spellPending) break;
       if (timedOut) throw Error("명령 전송 대기");
       await delay(50);
     }

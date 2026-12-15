@@ -173,21 +173,23 @@ export async function command(
   pattern,
   canRetry = false,
   notify = log,
+  scriptToken,
 ) {
   try {
-    return await sendOnce(gen, cmd, pattern, canRetry);
+    return await sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken);
   } catch (error) {
     if (!(error instanceof MissingReply) || !queries.has(cmd)) throw error;
     notify(cmd + " 응답 없음 · 한 번 재조회");
-    return sendOnce(gen, cmd, pattern, canRetry);
+    return sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken);
   }
 }
 
-async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped") {
+async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptToken) {
   const prev = await output();
   guard(prev.character, gen, state);
   await api(target + "send", {
     text: cmd,
+    scriptToken,
     connectionGeneration: gen,
     trainingShortcut: cmd.endsWith(" 수련") && cmd !== "오행술 수련",
   });
@@ -260,15 +262,19 @@ export function recoveryPosition(room, trail, script) {
 
 export function stoppedRecovery(c, gen, owner, since, retryAt, now) {
   guard(c, gen, "stopped");
-  if (owner !== gen) return "manual";
+  if (!ownsStop(c, owner)) return "manual";
   return now >= Math.max(since + 90000, retryAt) ? "inspect" : "waiting";
 }
 
-export async function resumeHunt(gen, next = selected) {
+function ownsStop(c, token) {
+  return typeof token === "string" && token.length > 0 && token === c.scriptToken;
+}
+
+export async function resumeHunt(gen, next = selected, scriptToken) {
   const before = await output();
   guard(before.character, gen, "stopped");
   try {
-    await api(target + "run", { catalogId: next });
+    await api(target + "run", { catalogId: next, scriptToken });
   } catch (error) {
     const now = await output();
     if (now.character.scriptState !== "running") throw error;
@@ -811,19 +817,23 @@ async function main() {
     nextProbe = 0;
   const roomReply =
     /(?:갈수 있는 곳은 [^\n]+ 이다|출구는 [^\n]+ 쪽)[\s\S]*\[\d+,\d+,\d+\]/;
-  async function stopForAgent(gen) {
-    guard((await output()).character, gen, "running");
-    await api(target + "stop", {});
-    memory.agentStop = gen;
+  async function stopForAgent(c) {
+    guard((await output()).character, c.connectionGeneration, c.scriptState);
+    check(c.scriptToken, "웹 모노로그 업데이트 필요");
+    const result = await api(target + "stop", { scriptToken: c.scriptToken });
+    check(result.scriptToken, "정지 확인 실패");
+    memory.agentStop = result.scriptToken;
     save(state, memory);
     stoppedSince = Date.now();
   }
   async function restart(gen, next = selected) {
     // Consume the authorization before issuing run. An ambiguous response
     // or a subsequent manual stop must never send a second run.
+    const token = memory.agentStop;
+    check(token, "정지 출처 미확인");
     delete memory.agentStop;
     save(state, memory);
-    await resumeHunt(gen, next);
+    await resumeHunt(gen, next, token);
     lastActivity = Date.now();
     stoppedSince = undefined;
     memory.failure = null;
@@ -924,7 +934,7 @@ async function main() {
         c.pendingInput ||
         c.fileName !== selected.split("/").at(-1)
       ) {
-        if (watchedGen !== undefined || memory.agentStop !== gen)
+        if (watchedGen !== undefined || !ownsStop(c, memory.agentStop))
           delete memory.agentStop;
         watchedGen = gen;
         stoppedSince = undefined;
@@ -1058,16 +1068,16 @@ async function main() {
         s.name === c.name &&
         Date.now() - Date.parse(s.observedAt) < 120000 &&
         memory.clinicAttempt !== gen &&
-        (running || (c.scriptState === "stopped" && memory.agentStop === gen))
+        (running || (c.scriptState === "stopped" && ownsStop(c, memory.agentStop)))
       ) {
         guard(c, gen, c.scriptState);
         memory.clinicAttempt = gen;
         busy = true;
         phase = "치료소 회복";
         status("치료소 식사와 사냥 물품 준비");
-        if (running) await stopForAgent(gen);
+        if (running) await stopForAgent(c);
         const final = await prepareAtClinic(
-          (cmd, re) => command(gen, cmd, re),
+          (cmd, re) => command(gen, cmd, re, false, log, memory.agentStop),
           observe,
         );
         const gaps = resourceGaps(final);
@@ -1091,7 +1101,7 @@ async function main() {
         nextProbe = Date.now() + 90000;
         const reply = await sendOnce(gen, "봐", roomReply, false, "running");
         if (recoveryPosition(reply, memory.trail, selected)) {
-          await stopForAgent(gen);
+          await stopForAgent(c);
           phase = "복구 대기";
           status("5분간 진행 없음 · 현재 위치 확인 후 사냥 중지");
           continue;
@@ -1112,10 +1122,7 @@ async function main() {
         !c.pendingInput
       ) {
         guard(c, gen, c.scriptState);
-        await api(target + "stop", {});
-        memory.agentStop = gen;
-        save(state, memory);
-        stoppedSince = Date.now();
+        await stopForAgent(c);
         continue;
       }
       if (active && c.scriptState === "stopped") {
@@ -1137,7 +1144,7 @@ async function main() {
           if (action === "inspect") {
             nextProbe = Date.now() + 90000;
             const send = (cmd, re, retry) =>
-              command(gen, cmd, re, retry, status);
+              command(gen, cmd, re, retry, status, memory.agentStop);
             let reply = await send("봐", roomReply);
             memory.position =
               roomKey(reply) ?? (clinic.test(reply) ? "치료소" : "위치 미확인");
@@ -1201,14 +1208,14 @@ async function main() {
           "회차 확인 실패",
         );
         busy = true;
-        await stopForAgent(gen);
+        await stopForAgent(c);
         phase = "복귀 중";
         memory.position = "";
         memory.rates[region] = measure(memory.rates[region], s, false);
         status(
           view.meal ? "포만감 낮음 · 식사하러 복귀" : "회차 종료, 복귀 시작",
         );
-        const send = (cmd, re, retry) => command(gen, cmd, re, retry, status);
+        const send = (cmd, re, retry) => command(gen, cmd, re, retry, status, memory.agentStop);
         await cycle(
           send,
           goal,

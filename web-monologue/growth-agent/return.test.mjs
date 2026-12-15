@@ -22,8 +22,9 @@ test("실행 응답이 유실돼도 한 번만 요청하고 새 이동 응답까
     connectionGeneration: 3,
     fileName: script.split("/").at(-1),
   };
-  t.mock.method(globalThis, "fetch", async (url) => {
+  t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url.endsWith("/run")) {
+      assert.equal(JSON.parse(options.body).scriptToken, "stop-a");
       runs++;
       throw Error("응답 유실");
     }
@@ -37,7 +38,7 @@ test("실행 응답이 유실돼도 한 번만 요청하고 새 이동 응답까
         (polls >= 3 ? "\n<< 오솔길 >>\n출구는 남 북 쪽" : ""),
     });
   });
-  await resumeHunt(3);
+  await resumeHunt(3, script, "stop-a");
   assert.equal(runs, 1);
   assert.equal(polls, 3);
 });

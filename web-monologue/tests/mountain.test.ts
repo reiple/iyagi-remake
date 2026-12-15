@@ -65,7 +65,7 @@ for (const mountain of [true, false]) {
 
 test("최근 프롬프트의 정신력이 469면 지연 없이 첫 확인에서 통과한다", async () => {
   const runtime = {
-    buffer: "[2860,363,640] \n[2860,469,640] 피해 [17450]",
+    buffer: "[2860,363,640] [2860,469,640] 피해 [17450]",
     sleep: async () => {},
   };
   await waitForMountainMana(runtime, async () =>
@@ -74,7 +74,7 @@ test("최근 프롬프트의 정신력이 469면 지연 없이 첫 확인에서 
 });
 
 test("회복 중 한 번 분량에 도달해도 세 번 분량까지 기다린다", async () => {
-  const runtime = { buffer: "[2860,350,640]", sleep: async () => {} };
+  const runtime = { buffer: "[2860,832,640] [2860,350,640]", sleep: async () => {} };
   const readings = [643, 936, 1229, 1522];
   await waitForMountainMana(runtime, async () => {
     const mp = readings.shift();

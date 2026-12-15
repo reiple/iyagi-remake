@@ -4,7 +4,7 @@ import type { Runtime } from "./runtime";
 const cost = 469;
 
 function latestMana(buffer: string) {
-  const prompts = buffer.slice(-4096).matchAll(/(?:^|[\r\n])\s*\[\d+,(\d+),\d+\]/g);
+  const prompts = buffer.slice(-4096).matchAll(/^[ \t]*(?:\[\d+,(\d+),\d+\][ \t]*)+/gm);
   let mp: number | undefined;
   for (const prompt of prompts) mp = Number(prompt[1]);
   return mp;
