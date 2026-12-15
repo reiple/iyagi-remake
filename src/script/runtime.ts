@@ -109,6 +109,7 @@ export class Runtime {
       });
     }
     this.patternTail = this.patternTail.slice(-4096);
+    return s;
   }
   str(v: Value): string {
     if (Array.isArray(v)) {

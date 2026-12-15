@@ -2,6 +2,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { Runtime } from "./runtime";
 import { basename } from "node:path";
 import { waitForMountainMana } from "./mountain-mana";
+import { MountainRoute } from "./mountain-route";
 const port = parentPort!;
 let serial = 0;
 const pending = new Map<
@@ -15,16 +16,20 @@ const request = (action: string, payload: any) =>
     port.postMessage({ type: "request", id, action, payload });
   });
 const functions = workerData.program.functions;
-const mountain = functions["기술쓰기"] &&
-  basename(functions["여기부터"].loc.file) === "(80)산촌_멸겁화.scs";
+const filename = basename(functions["여기부터"].loc.file);
+const mountain = functions["기술쓰기"] && filename === "(80)산촌_멸겁화.scs";
+const route = mountain || filename === "산촌+by+델피에로.scs" ? new MountainRoute() : undefined;
+const transmit = (text: string) => request("send", text);
 let probeStart = 0;
 const runtime: Runtime = new Runtime(workerData.program, {
   send: async (text) => {
+    route?.check();
     if (mountain && text === "\r\n") probeStart = runtime.receivedChars;
     if (mountain && text === "멸겁화") {
       await waitForMountainMana(runtime, () => request("send", "\r\n"), probeStart);
     }
-    await request("send", text);
+    if (route) await route.send(runtime, text, transmit);
+    else await transmit(text);
   },
   sendByte:byte=>request("byte",byte),
   output: (text) => request("output", text),
@@ -33,7 +38,10 @@ const runtime: Runtime = new Runtime(workerData.program, {
   location: (loc) => port.postMessage({ type: "location", loc }),
 });
 port.on("message", (m) => {
-  if (m.type === "data") runtime.feed(m.text);
+  if (m.type === "data") {
+    const chunk = runtime.feed(m.text);
+    route?.feed(chunk);
+  }
   if (m.type === "pause") runtime.pause();
   if (m.type === "resume") runtime.resume();
   if (m.type === "stop") {
