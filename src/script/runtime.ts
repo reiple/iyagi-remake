@@ -73,11 +73,15 @@ export class Runtime {
     let remaining = ms;
     while (remaining > 0) {
       await this.tick();
-      const start = Date.now();
-      await new Promise((r) => setTimeout(r, Math.min(remaining, 10)));
-      if (!this.paused) remaining -= Date.now() - start;
+      remaining -= await this.nap(remaining);
     }
     await this.tick();
+  }
+  // 최대 10ms 쉬고 실제 경과 시간을 돌려준다. 일시정지 중이면 0이다.
+  async nap(remaining: number) {
+    const start = Date.now();
+    await new Promise((r) => setTimeout(r, Math.min(remaining, 10)));
+    return this.paused ? 0 : Date.now() - start;
   }
   feed(text: string) {
     let s = "";
@@ -353,17 +357,16 @@ export class Runtime {
     let remaining = units * 10;
     if (remaining < 0 || remaining > 86400000)
       throw Error("대기 시간 범위 초과");
-    do {
+    for (;;) {
       await this.tick();
       const at = this.buffer.indexOf(pattern);
       if (at >= 0) {
         this.buffer = this.buffer.slice(at + pattern.length);
         return 1;
       }
-      await this.sleep(Math.min(10, remaining));
-      remaining -= 10;
-    } while (remaining > 0);
-    return 0;
+      if (remaining <= 0) return 0;
+      remaining -= await this.nap(remaining);
+    }
   }
   async builtin(name: string, args: Node[], env: Env): Promise<Value> {
     const values: Value[] = [];
