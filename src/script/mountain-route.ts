@@ -3,6 +3,14 @@ import type { Runtime } from "./runtime";
 // 산촌 1-2 임무의 호랑이와 다른 임무 전용 대상. 일반 호랑이귀신과 구분한다.
 const protectedName =
   /어미\s*호랑이|새끼\s*호랑이|강철도깨비|물의도인|너구리영|흑암성제|털보의영|그림의악령|죽음의신|스기노방|숙요마장/;
+// 이름이 나와도 방에 있다는 뜻이 아닌 줄. 초보존Re.scs에 기록된 실제 수신 형식만 제외한다.
+//   [63,33,43] 구루 : 동전도 없으면서..
+//   [1900,256,118] 당신은 "___혼잣말___" 하고 외칩니다.
+// 몹도 "달걀귀신 : 꺄르르~"처럼 말하므로 화자 이름은 남겨서 검사한다.
+// 남의 외치기나 감정 표현처럼 확인하지 못한 형식은 제외하지 않고 안전하게 중지한다.
+const speech = /^((?:\[\d+,\d+,\d+\] *)*[가-힣]+ : ).*/gm;
+const shout = /^((?:\[\d+,\d+,\d+\] *)*당신은 ")[^"\r\n]*/gm;
+const echo = /^(> ).*/gm;
 const direction = /^(?:동|서|남|북|남동|남서|북동|북서)$/;
 
 function roomInfo(text: string) {
@@ -32,15 +40,24 @@ const anchors = [
 
 export class MountainRoute {
   private text = "";
+  private recent = "";
   private room?: ReturnType<typeof roomInfo>;
   private protectedRoom = false;
   private started = false;
 
   feed(chunk: string) {
+    // 청크가 나뉘어도 줄의 화자를 알 수 있게 줄 앞부분을 이동 전송 뒤에도 유지한다.
+    const recent = this.recent + chunk;
+    const lines = recent.split("\n");
+    this.recent = lines.slice(this.started ? -3 : -1).join("\n").slice(-16384);
     if (!this.started) return;
     this.text = (this.text + chunk).slice(-16384);
+    const heard = recent
+      .replace(speech, "$1")
+      .replace(shout, "$1")
+      .replace(echo, "$1");
     if (
-      protectedName.test(this.text) ||
+      protectedName.test(heard) ||
       roomInfo(this.text)?.key === "산길/동/북서 남서"
     )
       this.protectedRoom = true;
