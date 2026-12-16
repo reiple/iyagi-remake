@@ -62,3 +62,27 @@ test("model failure leaves direct answers available", async () => {
   );
   assert.match((await answer(s, "지금 뭐해?", [], fail)).answer, /사냥 중/);
 });
+test("묘지 시험 결과를 산촌 값과 함께 답한다", () => {
+  assert.match(direct(s, "묘지 시험 결과는?"), /기록이 없습니다/);
+  const trial = {
+    result: {
+      complete: false,
+      home: true,
+      reason: "체력 저하",
+      minutes: 4,
+      xp: 200000,
+      xpPerHour: 3000000,
+      summitXpPerHour: 2510000,
+      kills: 7,
+      mobs: ["무덤귀신"],
+      damage: { count: 7, average: 9000, min: 8000, max: 10000 },
+      lowHp: 1200,
+      maxHp: 2860,
+      lowMp: 900,
+      maxMp: 3950,
+    },
+  };
+  const reply = direct({ ...s, trial }, "묘지 시험 결과는?");
+  assert.match(reply, /중단 · 체력 저하.*3,000,000 \(산촌 2,510,000\)/);
+  assert.match(reply, /무덤귀신.*평균 9,000.*1,200\/2,860/);
+});

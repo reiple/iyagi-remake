@@ -2,6 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { loadCatalog } from "./catalog";
+import { lapOptions } from "../../src/script/single-lap";
 import {
   SessionManager,
   type ManagerOptions,
@@ -84,7 +85,7 @@ export function createApp(options: AppOptions) {
         if (method !== "GET" && request.headers["x-iyagi-request"] !== "1")
           throw new HttpError(403, "웹앱에서 요청하세요.");
         if (method === "GET" && url.pathname === "/api/scripts")
-          return json(200, { scripts: catalog.entries });
+          return json(200, { scripts: catalog.entries, singleLap: true });
         if (url.pathname === "/api/characters") {
           if (method === "GET")
             return json(200, { characters: manager.list() });
@@ -123,7 +124,11 @@ export function createApp(options: AppOptions) {
             manager.confirmLogin(id);
             break;
           case "run":
-            manager.run(id, body.catalogId === undefined ? undefined : catalog.get(body.catalogId));
+            manager.run(
+              id,
+              body.catalogId === undefined ? undefined : catalog.get(body.catalogId),
+              body.lap === undefined ? undefined : lapOptions(body.lap),
+            );
             break;
           case "stop":
             return json(200, { ok: true, scriptToken: manager.stop(id) });

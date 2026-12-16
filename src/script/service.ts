@@ -3,6 +3,7 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { decodeSource, preprocess, type Encoding } from "./source";
 import { compile, type Program } from "./compiler";
+import { LapTrail, type LapOptions } from "./single-lap";
 const readSource=(file:string)=>{const stat=fs.statSync(file);if(!stat.isFile()||stat.size>2*1024*1024)throw Error("소스 파일은 최대 2MB입니다.");return fs.readFileSync(file);};
 // 명령을 몰아 보내면 게임 서버가 멈출 수 있어 혼잣말의 전송 속도를 제한한다.
 const maxCommands = 10;
@@ -19,6 +20,8 @@ export class ScriptService {
   compiled?: Program;
   compiledText = "";
   worker?: Worker;
+  // 한 바퀴 실행의 지나온 길. 멈춘 뒤에도 다음 실행 전까지 남긴다.
+  lap?: LapTrail;
   state = "idle";
   lastSend = -Infinity;
   sendGap = 0;
@@ -104,17 +107,18 @@ export class ScriptService {
       warnings: p.warnings,
     };
   }
-  run(text: string) {
+  run(text: string, lap?: LapOptions) {
     if (!this.compiled || text !== this.compiledText)
       throw Error("현재 소스를 먼저 번역하세요.");
     if (!this.options.canRun())
       throw Error("연결 후 비밀 입력을 끈 상태에서 실행하세요.");
     this.stop();
     const worker = new Worker(this.options.workerPath, {
-      workerData: { program: this.compiled },
+      workerData: { program: this.compiled, singleLap: !!lap },
       resourceLimits: { maxOldGenerationSizeMb: 64, stackSizeMb: 4 },
     });
     this.worker = worker;
+    this.lap = lap && new LapTrail(lap);
     // 한 줄을 보내다 중지했어도 새 실행의 첫 전송은 명령 간격을 지킨다.
     this.sendGap = Math.max(this.sendGap, commandInterval);
     this.state = "running";
@@ -122,13 +126,18 @@ export class ScriptService {
     worker.on("message", (m) => {
       if (this.worker !== worker) return;
       if (m.type === "request") {
-        if (["send","output","byte","logEnd"].includes(m.action)) {
+        if (["send","move","output","byte","logEnd"].includes(m.action)) {
           if (m.action==="byte" ? (!Number.isInteger(m.payload)||m.payload<0||m.payload>255) : (typeof m.payload !== "string" || m.payload.length > 65536)) {
             this.fail("송신 크기 초과");
             return;
           }
           const display = m.action === "output" || m.action === "logEnd";
-          const parts: (string | number)[] = m.action === "send" ? splitCommands(m.payload) : [m.payload];
+          const move = m.action === "move";
+          if (move && (!this.lap || /[\r\n]/.test(m.payload))) {
+            this.fail("지원하지 않는 실행 요청");
+            return;
+          }
+          const parts: (string | number)[] = move ? [m.payload + "\r\n"] : m.action === "send" ? splitCommands(m.payload) : [m.payload];
           const deliver = () => {
             if (this.worker !== worker) return;
             const ready = display
@@ -147,13 +156,24 @@ export class ScriptService {
               if (!this.options.canRun())
                 throw Error("전송할 수 없는 연결 상태");
               const part = parts.shift()!;
+              if (move) {
+                // 출구와 체력을 확인한 뒤 보내고, 도착이나 전투 거절을 확인해야 다음으로 넘어간다.
+                const result = this.lap!.move(m.payload);
+                result.then(
+                  (value) => worker.postMessage({ type: "response", id: m.id, value }),
+                  (e) => { if (this.worker === worker) this.fail(e.message); },
+                );
+                this.transmit(part);
+                return;
+              }
+              if (m.action === "send") this.lap?.check(m.payload);
               if(m.action==="output")this.options.event({type:"output",text:m.payload.length>4096?m.payload.slice(0,4096)+"\n[출력 일부 생략]":m.payload});else if(m.action==="logEnd")this.options.logEnd();else this.transmit(part);
               if (display) this.lastOutput = performance.now();
               // 나눠 보낸 마지막 묶음까지 나간 뒤에 워커의 다음 명령을 진행한다.
               if (parts.length) deliver();
               else worker.postMessage({ type: "response", id: m.id, value: 0 });
             } catch (e) {
-              this.fail(String(e));
+              this.fail(this.lap && e instanceof Error ? e.message : String(e));
             }
           };
           deliver();
@@ -209,6 +229,7 @@ export class ScriptService {
     this.sendGap = commands * commandInterval || fragmentInterval;
   }
   feed(text: string) {
+    this.lap?.feed(text);
     this.worker?.postMessage({ type: "data", text: text.slice(-65536) });
   }
   pause() {
@@ -246,6 +267,10 @@ export class ScriptService {
     for (const t of this.sendTimers) clearTimeout(t);
     this.sendTimers.clear();
     if (worker) {
+      if (this.lap) {
+        this.lap.done = state === "completed";
+        this.lap.endedAt = Date.now();
+      }
       worker.postMessage({ type: "stop" });
       void worker.terminate();
     }
