@@ -37,6 +37,11 @@ const stages = [
 ];
 // Starts only after a visit exchanged 영기 and still lacked coins to train.
 const coinWaitMs = 2 * 60 * 60 * 1000;
+// A trip marks its start and clears the mark only after both lessons, so a
+// skipped, failed or interrupted trip always waits before the next one.
+const trainingRetryMs = 30 * 60 * 1000;
+const teacherChecks = 4;
+const teacherWaitMs = 15000;
 const keys = {
   민첩성: "agility",
   지능: "intelligence",
@@ -168,6 +173,8 @@ export class MissingReply extends Error {
     this.command = cmd;
   }
 }
+// The server answered, but the command did not do what was asked.
+export class CommandFailed extends Error {}
 const queries = new Set(["봐", "소지품", "수련도", "점수", "경험치"]);
 
 export async function command(
@@ -198,7 +205,8 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
   });
   let deadline = Date.now() + 6500,
     blocked = false,
-    silent = false;
+    silent = false,
+    answered = false;
   while (Date.now() < deadline) {
     await wait(350);
     const now = await output();
@@ -215,13 +223,14 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     const body = added
       .slice(added.indexOf(echo) + echo.length)
       .replace(/\n> (?:점수|경험치)\n/g, "");
+    answered = true;
     silent = /^\s*(?:\[\d+,\d+,\d+\])?\s*$/.test(body);
     check(
-      !/(?:^|\n)> (?!점수\n|경험치\n)|그 방향은 없습니다|모르는 명령|싸우고 이짜|수련할수 없/.test(
-        body,
-      ),
+      !/(?:^|\n)> (?!점수\n|경험치\n)|그 방향은 없습니다|싸우고 이짜/.test(body),
       cmd + " 중단",
     );
+    if (/모르는 명령|수련할수 없/.test(body))
+      throw new CommandFailed(cmd + " 중단");
     if (body.includes("전투중엔")) {
       check(
         canRetry &&
@@ -240,6 +249,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     } else if (pattern.test(body)) return body;
   }
   if (silent && !blocked) throw new MissingReply(cmd);
+  if (answered && !blocked) throw new CommandFailed(cmd + " 응답 확인 실패");
   throw Error(cmd + " 응답 확인 실패");
 }
 
@@ -249,7 +259,7 @@ export function huntingActivity(text) {
   );
 }
 
-export function recoveryPosition(room, trail, script) {
+export function recoveryPosition(room, trail, script, places) {
   if (square.test(room)) return "광장";
   const key = roomKey(room);
   if (
@@ -260,7 +270,55 @@ export function recoveryPosition(room, trail, script) {
         trail.at(-1) === "좁은 산길/동 남/"))
   )
     return "산촌";
-  return null;
+  return trainingPlace(room, places);
+}
+
+// Reads one complete room reply. Two rooms in a reply, or a reply cut before
+// its prompt, say nothing certain about the current position.
+function readRoom(text) {
+  let title, ways, exits, end;
+  for (const [i, line] of text.split("\n").entries()) {
+    title ??= /^[^가-힣:]*(?:\t{2,} *|<<\s*)([가-힣A-Za-z0-9 ()-]+?)\s*(?:>>\s*)?$/.exec(
+      line,
+    )?.[1];
+    const way = /^[^가-힣:]*출구는 ([가-힣 ]+?) 쪽/.exec(line)?.[1];
+    const exit = /^[^가-힣:]*갈수 있는 곳은 ([가-힣A-Za-z0-9 ]+?) 이다/.exec(
+      line,
+    )?.[1];
+    if ((way && (ways || exits)) || (exit && exits)) return null;
+    ways ??= way;
+    exits ??= exit;
+    if (way || exit) end = i;
+  }
+  if (
+    end === undefined ||
+    !/\[\d+,\d+,\d+\]/.test(text.split("\n").slice(end + 1).join("\n"))
+  )
+    return null;
+  return {
+    title,
+    exits: exits?.split(/ +/) ?? [],
+    key: [title ?? "", ways ?? "", exits ?? ""].join("/"),
+  };
+}
+
+// Only exits or titles seen nowhere else identify a room by themselves. The
+// rooms inside the school and the reception desk need the signature recorded
+// during a trip that has not returned to the square yet.
+export function trainingPlace(text, places) {
+  const room = readRoom(text);
+  if (!room) return null;
+  const has = (...names) => names.every((x) => room.exits.includes(x));
+  if (room.title === "체질개선소" && room.exits.join() === "밖")
+    return "체질개선소";
+  if (has("승강기", "체질개선소")) return "지하1층";
+  if (has("승강기", "주술학원")) return "4층";
+  if (has("지하1층", "1층", "4층")) return "승강기";
+  if (has("접수계")) return "접수계 앞";
+  const known = room.title
+    ? Object.keys(homeward).filter((x) => places?.[x] === room.key)
+    : [];
+  return known.length === 1 ? known[0] : null;
 }
 
 export function stoppedRecovery(c, gen, owner, since, retryAt, now) {
@@ -304,6 +362,35 @@ const elevator = /갈수 있는 곳은 .*지하1층.*4층/;
 const square = /갈수 있는 곳은 .*승강기.*게시판/;
 const lobby = /갈수 있는 곳은 .*주술학원/;
 const hall = /갈수 있는 곳은 .*체질개선소/;
+const reception = /갈수 있는 곳은 .*접수계/;
+// The server accepts training commands under the same title (src/room.ts).
+const trainingRoom =
+  /^[^가-힣:\n]*체질개선소\s*?(?:>>\s*?)?$[\s\S]*?^[^가-힣:\n]*갈수 있는 곳은 밖 이다[\s\S]*\[\d+,\d+,\d+\]/m;
+// Reached only by going north from the confirmed room before it. Its title is
+// not recorded anywhere, so the way back south is the fixed part to check.
+const schoolRoom =
+  /(?:준후가 서|출구는 (?:[가-힣]+ )*남 (?:[가-힣]+ )*쪽)[\s\S]*\[\d+,\d+,\d+\]/;
+const toSquare = [
+  ["승강기", elevator, "승강기"],
+  ["1층", square, "광장"],
+];
+const fromSchool = [["밖", lobby, "4층"], ...toSquare];
+const fromHallway = [["남", /갈수 있는 곳은 밖/, "주술학원"], ...fromSchool];
+// The way back to the square from every room of a training trip.
+const homeward = {
+  "접수계 앞": [["북", square, "광장"]],
+  접수계: [
+    ["밖", reception, "접수계 앞"],
+    ["북", square, "광장"],
+  ],
+  승강기: [["1층", square, "광장"]],
+  지하1층: toSquare,
+  "4층": toSquare,
+  체질개선소: [["밖", hall, "지하1층"], ...toSquare],
+  주술학원: fromSchool,
+  "수련장 앞": fromHallway,
+  수련장: [["남", /수련장이 보인다/, "수련장 앞"], ...fromHallway],
+};
 const cross = /<<\s*갈림길\s*>>[\s\S]{0,600}출구는 동 서 남 쪽/;
 const home = [
   ["봐", cross],
@@ -507,18 +594,11 @@ export async function prepareAtClinic(send, observe) {
   return current();
 }
 
-export async function cycle(
-  send,
-  goal,
-  report = log,
-  observe = () => {},
-  trail = null,
-  meal = false,
-) {
+function walker(send, observe) {
   let origin = null;
-  async function walk(path) {
-    for (const [cmd, re] of path) {
-      let result;
+  return async (path) => {
+    let result;
+    for (const [cmd, re, place] of path) {
       try {
         result = await moveWithCheck(send, cmd, re, origin, (dir, n) =>
           observe({ retry: dir, n }),
@@ -546,28 +626,81 @@ export async function cycle(
         );
       }
       origin = roomKey(result);
-      observe({ position: origin ?? cmd, arrived: cmd });
+      observe({
+        position: origin ?? cmd,
+        arrived: cmd,
+        place,
+        key: place && readRoom(result)?.key,
+      });
     }
-  }
+    return result;
+  };
+}
+
+export async function returnToSquare(send, observe, reply, from, trail) {
+  if (from === "산촌") await backtrack(routeMover(send, observe), trail);
+  else if (homeward[from]) await walker(send, observe)(homeward[from]);
+  else return reply;
+  return send("봐", square);
+}
+
+export async function cycle(
+  send,
+  goal,
+  report = log,
+  observe = () => {},
+  trail = null,
+  meal = false,
+  pause = wait,
+) {
+  const walk = walker(send, observe);
   if (trail) await backtrack(routeMover(send, observe), trail);
   else await walk(home);
   if (meal) await eatAtSquare(send, walk, observe);
   if (!goal) return;
+  observe({ training: true });
   await walk([
-    ["남", /갈수 있는 곳은 .*접수계/],
-    ["접수계", /갈수 있는 곳은 밖/],
+    ["남", reception, "접수계 앞"],
+    ["접수계", /갈수 있는 곳은 밖/, "접수계"],
   ]);
   const bag = await send("소지품", /물품의 무게/);
   if (/영\s*기\s*:\s*[1-9]/.test(bag)) await send("접수", /동전으로 보상/);
   const balance = /(\d+)개의 동전/.exec(await send("소지품", /물품의 무게/));
   let coins = Number(balance?.[1] ?? 0);
-  await walk([
-    ["밖", /갈수 있는 곳은 .*접수계/],
-    ["북", square],
-    ["승강기", elevator],
-    ["지하1층", hall],
-    ["체질개선소", /구루가 서/],
+  const clinicReply = await walk([
+    ...homeward.접수계,
+    ["승강기", elevator, "승강기"],
+    ["지하1층", hall, "지하1층"],
+    ["체질개선소", trainingRoom, "체질개선소"],
   ]);
+  // Returns false when this lesson has to be skipped and the room is confirmed.
+  async function lesson(teacher, reply, pattern, skill) {
+    const key = readRoom(reply)?.key;
+    async function look() {
+      const now = await send("봐", pattern);
+      check(key && readRoom(now)?.key === key, teacher + " 확인 중 방 불일치");
+      return now;
+    }
+    for (let n = 1; !reply.includes(teacher + "가 서"); n++) {
+      if (n > teacherChecks) {
+        observe({ skipped: teacher + " 부재" });
+        return false;
+      }
+      observe({ absent: teacher, n });
+      await pause(teacherWaitMs);
+      reply = await look();
+    }
+    try {
+      await train(skill);
+      return true;
+    } catch (error) {
+      if (!(error instanceof CommandFailed || error instanceof MissingReply))
+        throw error;
+      observe({ skipped: error.message });
+      await look();
+      return false;
+    }
+  }
   async function train(skill) {
     const read = async () => {
       const t = table(
@@ -578,10 +711,8 @@ export async function cycle(
             : /다리힘\s*:\s*\d+\s+\d+\s+\d+\s*\n/,
         ),
       );
-      check(
-        (skill ? ["오행술"] : Object.keys(keys)).every((k) => t.rows[k]),
-        "불완전한 수련도",
-      );
+      if (!(skill ? ["오행술"] : Object.keys(keys)).every((k) => t.rows[k]))
+        throw new CommandFailed("불완전한 수련도");
       return t;
     };
     let t = await read();
@@ -600,6 +731,8 @@ export async function cycle(
         observe({ verify: k + " 수련" });
       }
       const next = await read();
+      if (next.rows[k].value === row.value && next.xp === t.xp)
+        throw new CommandFailed(k + " 수련 미반영");
       check(
         next.rows[k].value === row.value + 1 && next.xp === t.xp - row.cost,
         "수련 결과 불일치",
@@ -618,23 +751,21 @@ export async function cycle(
       Object.fromEntries(Object.entries(t.rows).map(([k, r]) => [k, r.value])),
     );
   }
-  await train(false);
-  await walk([
-    ["밖", hall],
-    ["승강기", elevator],
-    ["4층", lobby],
-    ["주술학원", /갈수 있는 곳은 밖/],
-    ["북", /수련장이 보인다/],
-    ["북", /준후가 서/],
+  if (!(await lesson("구루", clinicReply, trainingRoom, false))) {
+    await walk(homeward.체질개선소);
+    return;
+  }
+  const schoolReply = await walk([
+    ["밖", hall, "지하1층"],
+    ["승강기", elevator, "승강기"],
+    ["4층", lobby, "4층"],
+    ["주술학원", /갈수 있는 곳은 밖/, "주술학원"],
+    ["북", /수련장이 보인다/, "수련장 앞"],
+    ["북", schoolRoom, "수련장"],
   ]);
-  await train(true);
-  await walk([
-    ["남", /수련장이 보인다/],
-    ["남", /갈수 있는 곳은 밖/],
-    ["밖", lobby],
-    ["승강기", elevator],
-    ["1층", square],
-  ]);
+  const learned = await lesson("준후", schoolReply, schoolRoom, true);
+  await walk(homeward.수련장);
+  if (learned) observe({ training: false });
 }
 
 function routeMover(send, observe) {
@@ -715,7 +846,7 @@ export function recoverPrices(text) {
   }
   return prices;
 }
-export function assessment(c, threshold, prices, coinShortAt) {
+export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
   const base = overview(c, threshold);
   const skill = prices.오행술?.value;
   const target = { ...base.targets, 오행술: 40 };
@@ -727,7 +858,9 @@ export function assessment(c, threshold, prices, coinShortAt) {
   );
   const waited = Date.now() - coinShortAt;
   const coinWait = waited >= 0 && waited < coinWaitMs;
-  const goal = coinWait ? undefined : plan(c, cost.threshold);
+  const since = Date.now() - trainingAt;
+  const trainingWait = since >= 0 && since < trainingRetryMs;
+  const goal = coinWait || trainingWait ? undefined : plan(c, cost.threshold);
   const meal = lowFullness(base.fullness) && !!canReturn(c);
   let reason = cost.reason;
   if (c.gameStatus?.state !== "ok") reason = "게임 상태 측정 대기";
@@ -738,6 +871,11 @@ export function assessment(c, threshold, prices, coinShortAt) {
       "동전 부족 · " +
       Math.ceil((coinWaitMs - waited) / 60000) +
       "분 뒤부터 영기를 교환하러 복귀";
+  else if (trainingWait)
+    reason =
+      "지난 수련을 마치지 못함 · " +
+      Math.ceil((trainingRetryMs - since) / 60000) +
+      "분 뒤부터 다시 복귀";
   else if (!goal && base.xp >= cost.threshold)
     reason = "복귀 보류 · 측정 시각, 레벨, 체력, 이동력 확인";
   else if (goal) reason = "회차 완료 대기 · " + reason;
@@ -751,6 +889,7 @@ export function assessment(c, threshold, prices, coinShortAt) {
       threshold: cost.threshold,
       reason,
       coinWait,
+      trainingWait,
       skill,
     },
   };
@@ -824,6 +963,7 @@ async function main() {
   memory.recheckMissions ??= {};
   memory.prices ??= {};
   memory.rates ??= {};
+  memory.places ??= {};
   if (memory.trail && memory.script === summit) selected = summit;
   let watchedGen,
     stoppedSince,
@@ -852,8 +992,17 @@ async function main() {
     lastActivity = Date.now();
     stoppedSince = undefined;
     memory.failure = null;
+    memory.place = null;
     memory.script = next;
   }
+  // Recorded rooms count only until a trip is back at the square.
+  const position = (reply) =>
+    recoveryPosition(
+      reply,
+      memory.trail,
+      selected,
+      memory.place ? memory.places : {},
+    );
   function save(path, value) {
     if (!path) return;
     writeFileSync(path + ".tmp", JSON.stringify(value));
@@ -900,7 +1049,21 @@ async function main() {
     arrived,
     meal,
     coinShort,
+    place,
+    key,
+    training,
+    absent,
+    skipped,
   }) => {
+    if (place) {
+      memory.place = place === "광장" ? null : place;
+      if (key) memory.places[place] = key;
+    }
+    if (training !== undefined)
+      memory.trainingAt = training ? Date.now() : undefined;
+    if (absent)
+      status(absent + " 부재 · 잠시 뒤 재확인 " + n + "/" + teacherChecks);
+    if (skipped) status("이번 수련 건너뜀 · " + skipped);
     if (meal !== undefined) {
       data.fullness = meal;
       status("불갈비 식사 · 포만감 " + meal);
@@ -1013,6 +1176,7 @@ async function main() {
         threshold,
         memory.prices,
         memory.coinShortAt,
+        memory.trainingAt,
       );
       const region = zone(selected);
       const room = roomProgress(text, selected);
@@ -1123,7 +1287,7 @@ async function main() {
         }
         nextProbe = Date.now() + 90000;
         const reply = await sendOnce(gen, "봐", roomReply, false, "running");
-        if (recoveryPosition(reply, memory.trail, selected)) {
+        if (position(reply)) {
           await stopForAgent(c);
           phase = "복구 대기";
           status("5분간 진행 없음 · 현재 위치 확인 후 사냥 중지");
@@ -1171,10 +1335,18 @@ async function main() {
             let reply = await send("봐", roomReply);
             memory.position =
               roomKey(reply) ?? (clinic.test(reply) ? "치료소" : "위치 미확인");
-            if (recoveryPosition(reply, memory.trail, selected) === "산촌") {
-              await backtrack(routeMover(send, observe), memory.trail);
-              reply = await send("봐", square);
+            const from = position(reply);
+            if (from && from !== "광장" && from !== "산촌") {
+              observe({ training: true });
+              status(from + "에서 정지 확인 · 광장으로 복귀");
             }
+            reply = await returnToSquare(
+              send,
+              observe,
+              reply,
+              from,
+              memory.trail,
+            );
             if (square.test(reply)) {
               const stats = score(
                 await send("점수", /레\s*벨\s*\|[^\n]+등\s*급[^\n]+\n/),

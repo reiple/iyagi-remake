@@ -41,7 +41,8 @@ function world({ coins = 17152, spirit = 0, xp = 64_420_000 } = {}) {
       .concat("승강기 접수계 게시판", "지하1층 4층")
       .map((x) => `갈수 있는 곳은 ${x} 이다\n`)
       .join("") +
-    "구루가 서 수련장이 보인다 준후가 서";
+    "\t\t체질개선소\n갈수 있는 곳은 밖 이다\n" +
+    "구루가 서 수련장이 보인다 준후가 서\n[1,2,3]";
   const send = async (cmd, re) => {
     game.sent.push(cmd);
     const name = cmd.replace(/ 수련$/, "");
