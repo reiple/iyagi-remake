@@ -282,8 +282,145 @@ test("회차 뒤 광장에서 영기를 교환하고 수련한 다음 묘지로 
   const first = r.sent.indexOf("시작 묘지");
   const second = r.sent.indexOf("시작 묘지", first + 1);
   const between = r.sent.slice(first, second);
-  for (const cmd of ["접수", "민첩성 수련"]) assert(between.includes(cmd), r.out);
+  for (const cmd of ["접수", "지능 수련"]) assert(between.includes(cmd), r.out);
   assert(second > 0 && !between.includes("시작 산촌"), r.out);
+});
+
+// 묘지 회차와 다음 회차 사이에 보낸 명령.
+const between = (r) =>
+  r.sent
+    .join("|")
+    .split("시작 묘지|")
+    .slice(1, -1)
+    .map((sent) => sent.split("|"));
+const count = (sent, cmd) => sent.filter((x) => x === cmd).length;
+// 2026-12-17 실서버의 경험치와 동전.
+const now = { xp: 63_000_000, coins: 1_700_000, spirit: 0 };
+const neverSummit = (r) =>
+  assert(!r.runs.some(([name]) => name === summit), r.out);
+
+test("수련은 광장에서 시작해 정해진 길만 지나 광장에서 끝난다", () => {
+  const r = hunting({ minutes: 8, world: { needTraining: 1, start: now } });
+  const [trip] = between(r);
+  assert.deepEqual(
+    trip
+      .slice(trip.indexOf("접수계") - 1)
+      .filter((cmd) => cmd && !/^(?:소지품|수련도|점수|경험치|봐)$/.test(cmd)),
+    // 첫 회차 뒤에는 바꿀 영기가 없어 접수를 건너뛴다.
+    [
+      ...["남", "접수계", "밖", "북"],
+      ...["승강기", "지하1층", "체질개선소", "지능 수련", "밖"],
+      ...["승강기", "4층", "주술학원", "북", "북"],
+      ...["남", "남", "밖", "승강기", "1층"],
+    ],
+    r.out,
+  );
+  assert.match(r.out, /지능 220 달성/);
+  assert.equal(r.memory.trainingAt, undefined);
+  neverSummit(r);
+});
+
+test("동전이 모자라면 가능한 만큼만 올리고 2시간 동안 묘지 사냥을 잇는다", () => {
+  // 실측처럼 한 바퀴에 약 87분이 걸리고 회차마다 영기가 들어온다.
+  const r = hunting({
+    minutes: 540,
+    slow: 130_000,
+    income: 200_000,
+    world: { stats: { 지능: 180 }, realCost: true, start: now },
+  });
+  neverSummit(r);
+  // 묘지로 옮기기 전에 가진 동전으로 10번 올린다.
+  const before = r.sent.slice(0, r.sent.indexOf("시작 묘지"));
+  assert.equal(count(before, "지능 수련"), 10, r.out);
+  const visits = between(r).map((sent) => [
+    count(sent, "체질개선소"),
+    count(sent, "지능 수련"),
+  ]);
+  const label = JSON.stringify(visits);
+  assert(visits.length >= 4, r.out);
+  // 2시간이 안 된 회차 뒤에는 가지 않고, 간 회차에는 반드시 올린다.
+  assert.equal(visits[0][0], 0, label);
+  assert(visits.filter(([went]) => went).length >= 2, label);
+  for (const [i, [went, trained]] of visits.entries()) {
+    assert.equal(trained > 0, went > 0, label);
+    if (went) assert(!visits[i + 1]?.[0], label);
+  }
+  assert(r.saved.game.coins >= 1000);
+});
+
+test("경험치가 다음 비용에 닿은 회차 뒤에만 수련하러 간다", () => {
+  const r = hunting({
+    minutes: 60,
+    world: {
+      stats: { 지능: 180 },
+      realCost: true,
+      start: { xp: 3_000_000, coins: 50_000_000, spirit: 0 },
+    },
+  });
+  neverSummit(r);
+  // 회차마다 35만이 들어오고 한 번에 150만 넘게 든다.
+  const visits = between(r).map((sent) => [
+    count(sent, "접수계"),
+    count(sent, "지능 수련"),
+  ]);
+  const label = JSON.stringify(visits) + r.out;
+  assert(visits.filter(([went]) => went).length >= 2, label);
+  assert(visits.filter(([went]) => !went).length >= 6, label);
+  for (const [went, trained] of visits) assert.equal(trained, went, label);
+  assert.equal(r.memory.coinShortAt, undefined);
+});
+
+test("묘지 회차 뒤 수련에 실패해도 묘지로 돌아가고 30분 동안 다시 가지 않는다", () => {
+  for (const broken of [
+    { absent: { 구루: 999 } },
+    { absent: { 준후: 999 } },
+    { lessonReply: "수련할수 없습니다.\n" },
+  ]) {
+    const world = { needTraining: 1, start: now, ...broken };
+    const label = JSON.stringify(broken);
+    const r = hunting({ minutes: 25, world });
+    neverSummit(r);
+    assert.equal(count(r.sent, "체질개선소"), 1, label + r.out);
+    assert(laps(r) > 4, label + r.out);
+    assert.equal(r.memory.graveyard.fails ?? 0, 0, label);
+    assert(r.memory.trainingAt > 0, label);
+    const later = hunting({ minutes: 50, world });
+    neverSummit(later);
+    assert.equal(count(later.sent, "체질개선소"), 2, label + later.out);
+  }
+});
+
+test("수련하는 길에서 응답이 끊겨도 광장을 거쳐 묘지로 돌아간다", () => {
+  // 접수계와 주술학원 안쪽 방은 앞선 방문의 기록으로 알아보므로 두 번째 방문에서 끊는다.
+  for (const loseCommand of [
+    ...["접수계", "접수", "승강기", "지하1층", "체질개선소"],
+    ...["지능 수련", "4층", "주술학원", "1층"],
+  ]) {
+    const r = hunting({
+      minutes: 25,
+      income: 1000,
+      loseCommand,
+      loseVisit: 2,
+      world: { needTraining: 1, start: now },
+    });
+    neverSummit(r);
+    const label = loseCommand + r.out;
+    assert.match(r.out, /응답 없음/, label);
+    assert(laps(r) >= 5, label);
+    assert.notEqual(r.snapshot.phase, "복구 대기", label);
+    assert.equal(r.memory.graveyard.fails ?? 0, 0, label);
+  }
+});
+
+test("회차를 마치고 포만감이 31~39여도 광장에서 먹고 바로 잇는다", () => {
+  // 실측처럼 느린 회차로 포만감 52에서 39까지 줄어든 채 광장에 온다.
+  const r = hunting({
+    minutes: 190,
+    slow: 130_000,
+    world: { start: { fullness: 52 } },
+  });
+  assert(between(r)[0].includes("불갈비 먹어"), r.out);
+  assert.doesNotMatch(r.out, /광장 회복 대기 · 포만감/);
 });
 
 test("회차가 실패하면 산촌으로 돌아가고, 연달아 두 번이면 다시 가지 않는다", () => {

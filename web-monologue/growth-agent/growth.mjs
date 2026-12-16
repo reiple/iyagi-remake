@@ -69,7 +69,7 @@ const stages = [
   { 민첩성: 80, 지능: 80, 인내: 60, 정확도: 60, 오행술: 40 },
   { 민첩성: 120, 지능: 120, 정확도: 100, 인내: 80, 다리힘: 70 },
   { 민첩성: 150, 지능: 150, 정확도: 120, 인내: 100, 다리힘: 90 },
-  { 민첩성: 180, 지능: 180, 정확도: 150, 인내: 100, 다리힘: 90 },
+  { 민첩성: 180, 지능: 220, 정확도: 150, 인내: 100, 다리힘: 90 },
 ];
 // Starts only after a visit exchanged 영기 and still lacked coins to train.
 const coinWaitMs = 2 * 60 * 60 * 1000;
@@ -1874,11 +1874,12 @@ async function main() {
             if (square.test(reply)) {
               const stats = score(await send("점수", fullScore));
               check(stats, "현재 점수 미확인");
-              if (lowFullness(stats.fullness)) {
+              // 사냥을 재개할 수 있는 40보다 낮으면 30까지 줄기를 기다리지 않고 먹는다.
+              if (Number.isInteger(stats.fullness) && stats.fullness < 40) {
                 const walk = async (path) => {
                   for (const [cmd, re] of path) await send(cmd, re);
                 };
-                await eatAtSquare(send, walk, observe);
+                await eatAtSquare(send, walk, observe, 40);
                 continue;
               }
               const gaps = resourceGaps(stats);
