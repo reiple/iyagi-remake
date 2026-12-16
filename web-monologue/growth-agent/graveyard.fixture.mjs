@@ -25,7 +25,9 @@ export const lapRoute = [
 //   echo: 같은 응답이 되풀이되면 출력이 똑같아 새로 온 부분을 가릴 수 없다.
 //   denMob: 벌레굴 입구에 왕역귀가 있다. tough: { at, casts } 그 번호의 방 몹은 오래 걸린다.
 //   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. heal이면 사냥을 멈춘 동안 회복한다.
-//   deathAt: 이 이동에서 치료소로 옮겨진다. needTraining: 이 이동부터 민첩성이 모자라다.
+//   absent: { 구루: n } 처음 n번은 안내 NPC가 보이지 않는다. lessonReply: 수련 명령의 응답.
+//   start: 처음 상태에서 바꿀 값. realCost: 지능 수련 비용을 실측값에 맞춘다.
+//   deathAt: 이 이동에서 치료소로 옮겨진다. needTraining: 이 이동부터 지능이 하나 모자라다.
 export function build({ brokenRoad, strangeEnd, endAtGate, oneWay = [] } = {}) {
   const rooms = {
     광장: {
@@ -145,13 +147,15 @@ export function world(options = {}, saved) {
     fullness: 80,
     bag: 0,
     spirit: 1000,
+    coins: 500_000,
     skill: 40,
-    stats: { 민첩성: 180, 지능: 180, 인내: 100, 정확도: 150, 다리힘: 90, ...options.stats },
+    stats: { 민첩성: 180, 지능: 220, 인내: 100, 정확도: 150, 다리힘: 90, ...options.stats },
     fighting: null,
     need: 1,
     cleared: [],
     steps: -1,
     sent: [],
+    ...options.start,
   };
   const prompt = () => `\n[${state.hp},${state.mp},${state.movement}] `;
   const show = () => {
@@ -166,8 +170,21 @@ export function world(options = {}, saved) {
       (ways.length ? `-O- 출구는 ${ways.join(" ")} 쪽으로 길게 이어져 있다.\n` : "") +
       (extra.length ? `... 갈수 있는 곳은 ${extra.join(" ")} 이다.\n` : "") +
       (room.note ?? "") +
-      (people[state.at] ? `${people[state.at]}가 서 있다.\n` : "")
+      (people[state.at] && !absent() ? `${people[state.at]}가 서 있다.\n` : "")
     );
+  };
+  // 방을 볼 때마다 남은 횟수를 줄인다.
+  const absent = () => {
+    const left = (state.absent ??= { ...options.absent });
+    return left[people[state.at]]-- > 0;
+  };
+  // 수련 비용. 지능은 실측값(180에서 경험치 1,432,255와 동전 143,225)에서 조금씩 늘린다.
+  const price = (name, value) => {
+    const xp =
+      name === "지능" && options.realCost
+        ? Math.round(1_432_255 * (value / 180) ** 6.2)
+        : 1000;
+    return [xp, Math.floor(xp / 10)];
   };
   const field = () => /^(?:봉분|외딴)/.test(state.at);
   const mobHere = () => field() && !state.cleared.includes(state.at);
@@ -207,7 +224,7 @@ export function world(options = {}, saved) {
     if (cmd === "경험치") return `당신의 남은 경험치 : ${state.xp}\n`;
     if (cmd === "엑토스탭 봐") return "완전한 상태\n";
     if (cmd === "소지품")
-      return `${state.bag ? "1개의 불갈비\n" : ""}영 기 : ${state.spirit}\n500000개의 동전\n물품의 무게 : 10\n`;
+      return `${state.bag ? "1개의 불갈비\n" : ""}영 기 : ${state.spirit}\n${state.coins}개의 동전\n물품의 무게 : 10\n`;
     if (cmd === "불갈비 구입" && state.at === "한식집") {
       state.bag = 1;
       return "";
@@ -218,6 +235,7 @@ export function world(options = {}, saved) {
       return "";
     }
     if (cmd === "접수" && state.at === "접수계") {
+      state.coins += state.spirit;
       state.spirit = 0;
       return "동전으로 보상\n";
     }
@@ -228,14 +246,17 @@ export function world(options = {}, saved) {
           ? Object.entries(state.stats)
           : [["오행술", state.skill], ["부적술", 0]]
         )
-          .map(([k, v]) => `${k} : ${v} 1000 100\n`)
+          .map(([k, v]) => `${k} : ${v} ${price(k, v).join(" ")}\n`)
           .join("")
       );
     const lesson = cmd.replace(/ 수련$/, "");
     if (lesson !== cmd && people[state.at]) {
+      if (options.lessonReply) return options.lessonReply;
+      const [xp, coins] = price(lesson, state.stats[lesson]);
       if (lesson === "오행술") state.skill++;
       else state.stats[lesson]++;
-      state.xp -= 1000;
+      state.xp -= xp;
+      state.coins -= coins;
       return `${lesson}을 수련하였습니다.\n`;
     }
     if (cmd === "응급조치") {
@@ -270,7 +291,7 @@ export function world(options = {}, saved) {
     if (state.hunting) {
       state.steps++;
       if (state.steps === options.hurtAt) state.hp = 1200;
-      if (state.steps === options.needTraining) state.stats.민첩성 = 179;
+      if (state.steps === options.needTraining) state.stats.지능 = 219;
       if (state.steps === options.deathAt) {
         state.at = "치료소";
         state.hp = 1;
@@ -330,6 +351,12 @@ if (process.env.GRAVEYARD_SCENARIO) {
   let skipped = 0;
   const now = () => began + skipped;
   Date.now = now;
+  // 인자 없는 new Date()도 같은 시계를 쓴다.
+  globalThis.Date = class extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [now()]));
+    }
+  };
   let queue = [];
   globalThis.setTimeout = (run, ms) => {
     const timer = { at: now() + ms, run, unref() {} };
@@ -436,6 +463,8 @@ if (process.env.GRAVEYARD_SCENARIO) {
       settleScript("completed");
     }
   }
+  let visit = 0,
+    missed = false;
   let nextSummit = now() + 8000,
     nextMinute = nextSummit,
     nextTick = 0,
@@ -561,6 +590,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
       if (body.lap) {
         lap = new LapTrail(body.lap);
         batch = -1;
+        state.spirit += scenario.income ?? 0;
         state.cleared = state.cleared.filter((x) => !/^(?:봉분|외딴|벌레굴)/.test(x));
         state.hunting = true;
       }
@@ -571,7 +601,12 @@ if (process.env.GRAVEYARD_SCENARIO) {
     }
     if (action !== "send") throw Error("예상하지 못한 요청 " + url);
     add(`\n> ${body.text}\n`);
-    add(game.reply(body.text));
+    const reply = game.reply(body.text);
+    // 명령은 실행됐지만 loseVisit번째 수련 방문에서 응답이 한 번 사라진 상황.
+    if (body.text === "접수계") visit++;
+    if (body.text === scenario.loseCommand && visit === scenario.loseVisit && !missed)
+      missed = true;
+    else add(reply);
     return Response.json({ ok: true });
   };
   // 산촌 길의 방 기록은 시나리오가 직접 만들지 않고 가짜 지도에서 가져온다.
