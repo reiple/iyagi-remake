@@ -56,10 +56,11 @@ async function hunt(rooms: number, mobAt = 0) {
       casts.push(visited);
       return "누구를 공격하나요?";
     }
-    if (cmd.endsWith("귀신 쳐"))
+    if (cmd === "귀신 쳐")
       return visited === mobAt && !casts.length
         ? "당신은 귀신을 때렸습니다."
         : "여기에는 귀신이 없습니다.";
+    if (cmd.endsWith("귀신 쳐")) return "그런 것은 이곳에 없습니다.";
     return "";
   };
   try {
