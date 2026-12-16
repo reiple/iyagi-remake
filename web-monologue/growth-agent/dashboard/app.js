@@ -72,7 +72,9 @@ function render(s) {
     stopped || s.stale
       ? "마지막 사냥 기록 · " + (s.room ?? "위치 미확인")
       : hunting
-        ? (s.region === "산촌" ? "산촌 · 멸겁화" : "폐가촌 · 마녀 제외") +
+        ? ((s.region ?? "폐가촌") === "폐가촌"
+            ? "폐가촌 · 마녀 제외"
+            : s.region + " · 멸겁화") +
           " / " +
           (s.room ?? "진행 중")
         : s.msg,
@@ -131,11 +133,64 @@ function render(s) {
     !mountain ? "판단 대기" : mountain.ready ? "수치 충족" : "준비 중",
   );
   put("mountainReason", mountain?.reason || "");
+  renderTrial(s.trial);
   renderMeasurement(measured, s.threshold);
   if (!events.length || events[0]?.at !== s.events?.[0]?.at) {
     events = s.events ?? [];
     historyList();
   }
+}
+// 묘지 시험은 켰을 때만 기록이 생긴다. 한 번도 하지 않았으면 칸을 숨긴다.
+function renderTrial(trial) {
+  $("trial").hidden = !trial;
+  if (!trial) return;
+  const r = trial.result;
+  put(
+    "trialState",
+    !r
+      ? "진행 중"
+      : (r.complete ? "한 바퀴 완료" : "중단") +
+          (r.home ? "" : " · 광장 복귀 못 함"),
+  );
+  const minutes = (x) => (x == null ? "—" : x.toFixed(1) + "분");
+  const rows = r
+    ? [
+        ["시간당 경험치", num(r.xpPerHour)],
+        ["산촌 시간당 경험치", num(r.summitXpPerHour)],
+        ["사냥 시간", minutes(r.minutes)],
+        ["왕복 포함 시간", minutes(r.totalMinutes)],
+        ["얻은 경험치", num(r.xp)],
+        ["잡은 몹", num(r.kills) + "마리"],
+        ["만난 몹", r.mobs.join(", ") || "—"],
+        [
+          "멸겁화 피해",
+          r.damage
+            ? `평균 ${num(r.damage.average)} (${num(r.damage.min)}~${num(r.damage.max)})`
+            : "미측정",
+        ],
+        ["최저 체력", num(r.lowHp) + " / " + num(r.maxHp)],
+        ["최저 정신력", num(r.lowMp) + " / " + num(r.maxMp)],
+        ["진행한 방", r.room ?? "—"],
+      ]
+    : [
+        ["잡은 몹", num(trial.kills) + "마리"],
+        ["최저 체력", num(trial.lowHp)],
+        ["최저 정신력", num(trial.lowMp)],
+      ];
+  $("trialRows").replaceChildren(
+    ...rows.map(([label, value]) => {
+      const line = el("div", "");
+      line.className = "line measure";
+      line.append(el("span", label), el("b", value));
+      return line;
+    }),
+  );
+  const notes = [
+    r?.reason ?? trial.reason,
+    r && !r.home && r.returned,
+    r?.missed && "일부 구간은 기록하지 못했습니다.",
+  ].filter(Boolean);
+  put("trialReason", notes.join(" · "));
 }
 function renderMeasurement(s, threshold) {
   const pending = s.xp == null || !(threshold > 0);

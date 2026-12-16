@@ -2,6 +2,6 @@ FROM node:24-alpine
 WORKDIR /app
 RUN mkdir /state && chown node:node /state
 COPY growth.mjs chat.mjs ./
-COPY costs.mjs metrics.mjs mountain.mjs routes.mjs rest.mjs region-advisor.mjs mission.mjs ./
+COPY costs.mjs metrics.mjs mountain.mjs routes.mjs rest.mjs region-advisor.mjs mission.mjs trial.mjs ./
 USER node
 CMD ["node","growth.mjs"]

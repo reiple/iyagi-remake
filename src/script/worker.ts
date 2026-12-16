@@ -3,6 +3,7 @@ import { Runtime } from "./runtime";
 import { basename } from "node:path";
 import { waitForMountainMana } from "./mountain-mana";
 import { MountainRoute } from "./mountain-route";
+import { SingleLap, type MoveResult } from "./single-lap";
 const port = parentPort!;
 let serial = 0;
 const pending = new Map<
@@ -19,16 +20,20 @@ const functions = workerData.program.functions;
 const filename = basename(functions["여기부터"].loc.file);
 const mountain = functions["기술쓰기"] && filename === "(80)산촌_멸겁화.scs";
 const route = mountain || filename === "산촌+by+델피에로.scs" ? new MountainRoute() : undefined;
+const lap = workerData.singleLap ? new SingleLap() : undefined;
+const waitsForMana = mountain || !!lap;
 const transmit = (text: string) => request("send", text);
+const move = (dir: string): Promise<MoveResult> => request("move", dir);
 let probeStart = 0;
 const runtime: Runtime = new Runtime(workerData.program, {
   send: async (text) => {
     route?.check();
-    if (mountain && text === "\r\n") probeStart = runtime.receivedChars;
-    if (mountain && text === "멸겁화") {
+    if (waitsForMana && text === "\r\n") probeStart = runtime.receivedChars;
+    if (waitsForMana && text === "멸겁화") {
       await waitForMountainMana(runtime, () => request("send", "\r\n"), probeStart);
     }
-    if (route) await route.send(runtime, text, transmit);
+    if (lap) await lap.send(runtime, text, transmit, move);
+    else if (route) await route.send(runtime, text, transmit);
     else await transmit(text);
   },
   sendByte:byte=>request("byte",byte),

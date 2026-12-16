@@ -9,6 +9,7 @@ import {
 } from "../../src/core/legacy-ansi";
 import { ScriptService } from "../../src/script/service";
 import { decodeSource } from "../../src/script/source";
+import type { LapOptions } from "../../src/script/single-lap";
 import { CharacterStore, type CharacterRecord } from "./store";
 import { Login } from "./login";
 import { RoomTracker } from "./room";
@@ -185,6 +186,7 @@ export class SessionManager {
         clearTimeout(s.timer);
         login.offline();
         s.script.stop();
+        s.script.lap = undefined;
         s.secret = false;
         if (status.startsWith("오류:")) s.error = status;
       }
@@ -399,7 +401,7 @@ export class SessionManager {
       fs.rmSync(staged, { recursive: true, force: true });
     }
   }
-  run(id: string, selected?: ScriptUpload) {
+  run(id: string, selected?: ScriptUpload, lap?: LapOptions) {
     const s = this.get(id);
     if (!s.connection.connected || s.login.state !== "ready")
       throw Error("먼저 서버에 연결하고 로그인을 완료하세요.");
@@ -408,7 +410,7 @@ export class SessionManager {
     if (selected) this.configureScript(id, selected);
     if (!s.script.compiled) throw Error("혼잣말 파일을 먼저 지정하세요.");
     s.error = "";
-    s.script.run(s.source);
+    s.script.run(s.source, lap);
     s.scriptToken = randomUUID();
   }
   stop(id: string) {
@@ -477,7 +479,11 @@ export class SessionManager {
     // Normalize the whole snapshot after masking, including codes split across TCP chunks.
     const masked = this.redact(s, s.text);
     const text = legacyForegroundToSgr(expandLegacyForeground(masked));
-    return { character: this.view(s), text: this.redact(s, text) };
+    return {
+      character: this.view(s),
+      text: this.redact(s, text),
+      ...(s.script.lap && { lap: s.script.lap.view() }),
+    };
   }
   remove(id: string) {
     const s = this.get(id);

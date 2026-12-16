@@ -28,6 +28,9 @@ const progression = {
   },
   "카타 1층": { next: "카타 2층", targets: { 민첩성: 340, 정확도: 300 } },
 };
+// 이 지역에 들어가는 능력치 기준.
+export const entry = (zone) =>
+  Object.values(progression).find(({ next }) => next === zone).targets;
 const format = (n) => n.toLocaleString("ko-KR");
 export function resourceGaps(s) {
   const gaps = [];

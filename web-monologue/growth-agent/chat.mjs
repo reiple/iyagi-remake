@@ -1,12 +1,13 @@
 ﻿import { createServer } from "node:http";
 import { rmSync } from "node:fs";
 import { missionGuide } from "./mission.mjs";
+import { trialSummary } from "./trial.mjs";
 
 const fmt = (n) => n.toLocaleString("ko-KR");
 const clock = (at) =>
   new Date(at).toLocaleTimeString("en-GB", { timeZone: "Asia/Seoul" });
 const rules =
-  "폐가촌 평타 또는 산촌 멸겁화 사냥을 합니다. 경험치 기준과 레벨 10 이상, 체력 80% 이상, 이동력 35 이상, 최근 2분 이내 정상 측정과 미달 목표가 필요합니다. 조건을 충족하면 폐가촌 122번, 산촌 50번에서 복귀합니다. 접수계에서 영기를 동전으로 교환하고 체질개선소와 4층 주술학원에서 수련도를 확인합니다. 동전 1,000개를 남기고 목표 대비 낮은 능력치부터 올립니다. 동전이 부족해 수련을 마치지 못하면 2시간 동안 수련 복귀를 쉽니다. 안내 NPC가 없거나 수련에 실패하면 광장으로 돌아와 사냥을 이어가고 30분 동안 수련 복귀를 쉽니다. 오행술 목표는 40입니다. 산촌은 능력치와 오행술, 피해, 자원, 조명, 왕복 경로가 확인되어야 시험합니다.";
+  "폐가촌 평타 또는 산촌 멸겁화 사냥을 합니다. 경험치 기준과 레벨 10 이상, 체력 80% 이상, 이동력 35 이상, 최근 2분 이내 정상 측정과 미달 목표가 필요합니다. 조건을 충족하면 폐가촌 122번, 산촌 50번에서 복귀합니다. 접수계에서 영기를 동전으로 교환하고 체질개선소와 4층 주술학원에서 수련도를 확인합니다. 동전 1,000개를 남기고 목표 대비 낮은 능력치부터 올립니다. 동전이 부족해 수련을 마치지 못하면 2시간 동안 수련 복귀를 쉽니다. 안내 NPC가 없거나 수련에 실패하면 광장으로 돌아와 사냥을 이어가고 30분 동안 수련 복귀를 쉽니다. 오행술 목표는 40입니다. 산촌은 능력치와 오행술, 피해, 자원, 조명, 왕복 경로가 확인되어야 시험합니다. 묘지는 설정으로 켰을 때만 왕복 길을 확인하고 한 바퀴 시험한 뒤 산촌으로 돌아옵니다.";
 export function direct(s, question) {
   const q = question.replace(/[\s?!？.]/g, "");
   if (!s.at || Date.now() - s.at > 30000)
@@ -22,6 +23,8 @@ export function direct(s, question) {
         .join("\n")
     );
   }
+  if (/묘지/.test(q) && /시험|결과|어땠|기록/.test(q) && !/해줘|시켜|시작/.test(q))
+    return trialSummary(s.trial);
   if (s.phase === "확인 필요" || s.xp == null)
     return "현재 상태는 " + s.phase + "입니다. " + s.msg;
   const hunt = ["사냥 중", "복귀 대기"].includes(s.phase);
