@@ -1,43 +1,98 @@
 import { mountain } from "./mountain.mjs";
-import { graveyard, summit, zones } from "./routes.mjs";
-import { entry } from "./region-advisor.mjs";
+import { graveyard, summit, village, zones } from "./routes.mjs";
+import { entry, resourceGaps } from "./region-advisor.mjs";
 
-// 묘지 몹의 세기는 기록이 없다. 절반은 평소 사냥을 허용하는 80%보다 충분히 낮아
-// 전투 한 번으로 시험이 끝나지 않고, 돌아오는 길에 전투를 한 번 더 치를 몫이 남는 값이다.
+// 첫 시험의 최저 체력은 94%였다. 절반은 전투 한 번으로 회차가 끝나지 않고,
+// 돌아오는 길에 전투를 한 번 더 치를 몫이 남는 값이다.
 const minHpRatio = 0.5;
-// 산촌 한 바퀴 실측(약 8분 30초)의 세 배. 이동 확인 시간과 정신력 대기를 포함한다.
-export const huntLimitMs = 25 * 60_000;
+// 실측 속도(24.8분에 11/40)로 한 바퀴는 약 90분이다. 총 시간은 그 두 배까지 둔다.
+export const lapLimitMs = 180 * 60_000;
+// 방도 처치 수도 늘지 않는 시간. 멸겁화를 30번 넘게 쓴 왕역귀 전투(5분 이상)의 약 네 배다.
+export const stallLimitMs = 20 * 60_000;
+// 이동도 전투도 전혀 없는 시간.
 export const idleLimitMs = 5 * 60_000;
-// 회차 중간에서 광장까지 최대 약 90칸이므로 출발 기준과 같은 값을 남긴다.
+// 회차 중간에서 광장까지 최대 약 90칸이므로 그만큼 남긴다. 출발할 때는 두 배를 확인한다.
 export const minMovement = 100;
+export const startMovement = 200;
+// 포만감은 40분에 약 6 줄었다. 50에서 출발하면 총 제한 시간을 다 써도 약 23이 남는다.
+export const startFullness = 50;
+export const minFullness = 20;
 export const holdMs = 30 * 60_000;
+// 묘지 회차가 실패하면 이 시간 동안 산촌에서 사냥하고, 연달아 실패하면 그만둔다.
+export const failHoldMs = 60 * 60_000;
+export const maxFails = 2;
 export const maxReturns = 5;
 export const returnWaitMs = 90_000;
 export const minHpOf = (stats) => Math.ceil(stats.hp.max * minHpRatio);
 
-export function trialNumber(value) {
+export function settingNumber(name, value) {
   const no = Number(value || 0);
-  if (!Number.isSafeInteger(no) || no < 0)
-    throw Error("GRAVEYARD_TRIAL 설정 오류");
+  if (!Number.isSafeInteger(no) || no < 0) throw Error(name + " 설정 오류");
   return no;
 }
-
-// 번호마다 한 번만 시작한다. 첫 이동 전에 번호를 저장하므로 다시 시작해도 반복하지 않는다.
-export function trialDue(no, memory, selected, view, now = Date.now()) {
-  if (!no || memory.trial?.no === no || selected !== summit || !memory.trail)
-    return false;
-  const held = now - memory.trialHoldAt;
-  if (held >= 0 && held < holdMs) return false;
-  // 한 바퀴 도는 동안 허기지지 않게 출발 기준 40보다 조금 높을 때 간다. 30 이하면 먼저 먹는다.
-  if (!(view.fullness >= 50 || view.meal)) return false;
-  return Object.entries(entry("묘지")).every(
-    ([name, min]) => view.stats?.[name] >= min,
-  );
+export function lapGaps(stats) {
+  const gaps = resourceGaps(stats).filter((gap) => !/이동력|포만감/.test(gap));
+  const movement = Math.min(startMovement, stats.movement.max * 0.8);
+  if (stats.movement.current < movement) gaps.push("이동력 " + movement);
+  if (!(stats.fullness >= startFullness)) gaps.push("포만감 " + startFullness);
+  return gaps;
 }
 
-export function newTrial(no, gen, stats, now = Date.now()) {
+// 묘지를 주 사냥터로 쓸 수 있는지. 완주와 자동 복귀를 상태 기록으로 확인한 뒤에만 쓴다.
+export function huntView(no, yard, now = Date.now()) {
+  const left = yard.failedAt + failHoldMs - now;
+  const [label, reason] = !no
+    ? ["꺼짐", "산촌에서 사냥합니다."]
+    : !yard.proof
+      ? ["시험 필요", "한 바퀴 완주와 자동 복귀를 확인할 때까지 산촌에서 사냥합니다."]
+      : yard.stopped === no
+        ? [
+            "중지",
+            `묘지 회차가 ${maxFails}번 연달아 실패해 산촌에서 사냥합니다. 다시 하려면 GRAVEYARD_HUNT 번호를 바꾸세요.`,
+          ]
+        : left > 0 && left <= failHoldMs
+          ? ["보류", `지난 회차 실패 · ${Math.ceil(left / 60_000)}분 뒤 다시 갑니다.`]
+          : ["사용", "묘지에서 회차를 반복합니다."];
+  return { on: !!no, label, reason, laps: yard.laps ?? 0, fails: yard.fails ?? 0 };
+}
+
+// 다음에 광장에 있을 때 묘지로 갈지. 시험은 번호마다 한 번만 시작한다.
+// 첫 이동 전에 번호를 저장하므로 다시 시작해도 반복하지 않는다.
+export function lapDue(trialNo, huntNo, memory, selected, view, now = Date.now()) {
+  if (selected === village || !memory.trail) return null;
+  const held = now - memory.trialHoldAt;
+  if (held >= 0 && held < holdMs) return null;
+  if (
+    !Object.entries(entry("묘지")).every(([name, min]) => view.stats?.[name] >= min)
+  )
+    return null;
+  if (huntView(huntNo, memory.graveyard, now).label === "사용") return "hunt";
+  return trialNo && memory.trial?.no !== trialNo && selected === summit
+    ? "trial"
+    : null;
+}
+
+// 회차가 끝날 때마다 완주 확인과 실패 횟수를 남긴다.
+export function recordLap(yard, trial, huntNo, now = Date.now()) {
+  const { complete, home, returned } = trial.result;
+  if (complete && home && returned !== "치료소")
+    yard.proof ??= { at: now, no: trial.no, hunt: !!trial.hunt };
+  if (!trial.hunt) return;
+  if (trial.fault) {
+    yard.fails = (yard.fails ?? 0) + 1;
+    yard.failedAt = now;
+    if (yard.fails >= maxFails) yard.stopped = huntNo;
+  } else if (complete && home) {
+    yard.fails = 0;
+    yard.laps = (yard.laps ?? 0) + 1;
+    delete yard.failedAt;
+  }
+}
+
+export function newTrial(no, gen, stats, hunt = false, now = Date.now()) {
   return {
     no,
+    hunt,
     gen,
     stage: "survey",
     script: summit,
@@ -48,6 +103,7 @@ export function newTrial(no, gen, stats, now = Date.now()) {
     fights: 0,
     tries: 0,
     kills: 0,
+    downs: 0,
     mobs: {},
     damage: { count: 0, sum: 0, min: null, max: null },
     lowHp: stats.hp.current,
@@ -72,6 +128,7 @@ export function track(trial, added) {
     }
     const line = raw.replace(/^(?:\s*\[\d+,\d+,\d+\])+/, "").trim();
     if (!line) continue;
+    if (/^당신은 [^\n]{1,100}흡수\s*합니다/.test(line)) trial.downs++;
     const before = trial.spell?.samples ?? 0;
     const { damage, samples, pending, step } = mountain(
       trial.spell,
@@ -130,30 +187,32 @@ export function finishTrial(trial, { home, reason, lap, summitRate, now }) {
     missed: !!trial.missed,
     endedAt: now,
   };
-  for (const key of ["path", "tail", "spell", "trail"]) delete trial[key];
+  for (const key of ["path", "walk", "tail", "spell"]) delete trial[key];
   return trial.result;
 }
 
 export function trialView(trial) {
   if (!trial) return null;
-  const { no, stage, startedAt, reason, kills, lowHp, lowMp, result } = trial;
-  return { no, stage, startedAt, reason, kills, lowHp, lowMp, result };
+  const { no, hunt, stage, startedAt, reason, kills, lowHp, lowMp, result } = trial;
+  return { no, hunt: !!hunt, stage, startedAt, reason, kills, lowHp, lowMp, result };
 }
 
 const fmt = (n) => (n == null ? "미확인" : n.toLocaleString("ko-KR"));
 export function trialSummary(trial) {
   if (!trial) return "묘지 시험 기록이 없습니다.";
   const r = trial.result;
+  const name = trial.hunt ? "묘지 회차" : "묘지 시험";
   if (!r)
     return (
-      "묘지 시험 진행 중입니다. 처치 " +
+      name +
+      " 진행 중입니다. 처치 " +
       fmt(trial.kills) +
       "마리, 최저 체력 " +
       fmt(trial.lowHp) +
       "."
     );
   return [
-    r.complete ? "묘지 한 바퀴 완료" : "묘지 시험 중단 · " + r.reason,
+    r.complete ? "묘지 한 바퀴 완료" : name + " 중단 · " + r.reason,
     r.home ? "광장 복귀 확인" : "광장 복귀 못 함 · " + r.returned,
     "사냥 " + (r.minutes == null ? "시작 안 함" : r.minutes.toFixed(1) + "분"),
     "경험치 " + fmt(r.xp),

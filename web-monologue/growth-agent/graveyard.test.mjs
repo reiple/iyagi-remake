@@ -6,12 +6,14 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { id, roomKey } from "./growth.mjs";
-import { graveyard, Path, summit, zones } from "./routes.mjs";
+import { graveyard, summit, zones } from "./routes.mjs";
 import { lapRoute, world } from "./graveyard.fixture.mjs";
+import { den, Homeward, learn, route } from "./graveyard-map.mjs";
+import { huntView, recordLap } from "./trial.mjs";
 
 // 에이전트 본체를 별도 프로세스로 실행한다. fixture가 fetch를 바꾸므로
 // 웹 모노로그나 게임 서버에는 요청이 나가지 않는다.
-function runAgent(scenario, { trial = "1", memory } = {}) {
+function runAgent(scenario, { trial = "1", hunt = "0", memory } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "growth-graveyard-"));
   const state = path.join(dir, "growth.json");
   fs.writeFileSync(
@@ -37,6 +39,7 @@ function runAgent(scenario, { trial = "1", memory } = {}) {
     MOUNTAIN_TRIAL: "0",
     STATUS_DIR: dir,
     GRAVEYARD_SCENARIO: JSON.stringify(scenario),
+    GRAVEYARD_HUNT: hunt,
   };
   if (trial === null) delete env.GRAVEYARD_TRIAL;
   else env.GRAVEYARD_TRIAL = trial;
@@ -64,6 +67,20 @@ function runAgent(scenario, { trial = "1", memory } = {}) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
+// 2026-12-16 실서버의 첫 시험이 남긴 상태. 완주하지 못했고 광장에도 돌아오지 못했다.
+const failedFirst = {
+  id,
+  initialized: true,
+  script: summit,
+  hit: { damage: 9000, samples: 3 },
+  rates: { 산촌: { gained: 2_510_000, elapsedMs: 3_600_000 } },
+  missions: Object.fromEntries([1, 2, 3, 4, 5].map((n) => ["1-" + n, "완료"])),
+  trial: {
+    no: 1,
+    stage: "done",
+    result: { complete: false, home: false, reason: "제한 시간 25분 초과" },
+  },
+};
 const there = zones[graveyard].outward;
 const opposite = { 북: "남", 남: "북", 서: "동", 동: "서", 나가는길: "광장" };
 const inverse = (dirs) => dirs.toReversed().map((dir) => opposite[dir]);
@@ -71,13 +88,18 @@ const toSummit = ["시작 산촌"];
 // 산촌에서 광장까지 온 뒤의 명령만 본다.
 const afterSummit = (sent) => sent.slice(1 + zones[summit].outward.length);
 const isMove = (cmd) => /^(?:동|서|남|북|나가는길|광장|밖|시작 .*)$/.test(cmd);
+const afterLap = (sent, n = 1) =>
+  sent.join("|").split("시작 묘지|")[n].split("|").filter(isMove);
+// 1번 방에서 확인된 길(남 서 북 북 동)로 입구에 간 뒤 광장으로 나온다.
+const fromFirst = ["남", "서", "북", "북", "동", ...inverse(there)];
 
-test("묘지의 가는 길과 마지막 방 번호가 원본과 같다", () => {
+test("묘지의 길과 마지막 방 번호가 원본과 같다", () => {
+  assert.deepEqual(route, lapRoute.flat());
   assert.deepEqual(there, lapRoute[0]);
   assert.equal(lapRoute.length - 1, zones[graveyard].last);
 });
 
-test("왕복 확인 뒤 한 바퀴만 돌고 검증한 길로 돌아와 산촌을 재개한다", () => {
+test("왕복 확인 뒤 한 바퀴만 돌고 확인된 길로 돌아와 산촌을 재개한다", () => {
   const r = runAgent({ minutes: 60 });
   const lap = lapRoute.flat();
   assert.deepEqual(
@@ -87,8 +109,8 @@ test("왕복 확인 뒤 한 바퀴만 돌고 검증한 길로 돌아와 산촌�
       ...inverse(there),
       "시작 묘지",
       ...lap,
-      // 가짜 지도에서는 마지막 방이 1번 방과 같다. 거기서 북쪽이 가는 길의 끝이다.
-      ...inverse([...there, "남"]),
+      // 가짜 지도에서는 마지막 방이 1번 방과 같다.
+      ...fromFirst,
       ...toSummit,
     ],
     r.out,
@@ -101,7 +123,11 @@ test("왕복 확인 뒤 한 바퀴만 돌고 검증한 길로 돌아와 산촌�
   assert.equal(result.complete, true);
   assert.equal(result.home, true);
   assert.equal(result.reason, null);
-  assert.equal(result.returned, "검증한 길");
+  assert.equal(result.returned, "새로 확인한 길");
+  assert.equal(r.memory.graveyard.proof.no, 1);
+  // 새로 지나온 방과 마지막 방에서 이어지는 길을 다음 복귀에 쓸 수 있게 남긴다.
+  assert.equal(Object.keys(r.memory.graveyard.keys).length, 13 + 86 - 41);
+  assert.deepEqual(r.memory.graveyard.links, [["86", "남", "19"]]);
   assert.equal(result.room, "1회차 40/40");
   assert(result.kills > 30);
   assert.equal(result.xp, result.kills * 10_000);
@@ -144,8 +170,206 @@ test("환경변수를 주지 않거나 0이면 묘지에 가지 않고, 같은 �
   assert.match(dockerfile, /trial\.mjs/);
 });
 
+test("25분이 넘는 실제 속도의 한 바퀴를 시험 번호 2로 끝까지 돈다", () => {
+  const slow = 130_000; // 한 바퀴 약 90분
+  const r = runAgent({ minutes: 110, slow }, { trial: "2", memory: failedFirst });
+  assert.equal(r.result.complete, true, r.out);
+  assert.equal(r.result.home, true);
+  assert(r.result.minutes > 80, String(r.result.minutes));
+  assert.equal(r.memory.graveyard.proof.no, 2);
+  assert.deepEqual(r.runs.at(-1), [summit, false]);
+});
+
+test("오래 걸리는 왕역귀 전투는 멈춤으로 보지 않는다", () => {
+  // 12초마다 한 번, 60번 시전한다. 새 방도 처치도 없이 12분이 지난다.
+  const r = runAgent({
+    minutes: 60,
+    slow: 12_000,
+    world: { tough: { at: 24, casts: 60 } },
+  });
+  assert.equal(r.result.complete, true, r.out);
+  assert(r.result.mobs.includes("왕역귀"));
+  // 출력이 똑같이 되풀이돼 새로 온 부분을 가릴 수 없어도 마찬가지다.
+  const echo = runAgent({
+    minutes: 20,
+    slow: 12_000,
+    world: { tough: { at: 24, casts: 60 }, echo: true },
+  });
+  assert.equal(echo.memory.trial.reason, undefined, echo.out);
+  assert.equal(echo.memory.trial.stage, "hunt", echo.out);
+  // 끝나지 않는 전투는 20분, 전투도 이동도 없으면 5분 뒤에 멈춘다.
+  const endless = runAgent({
+    minutes: 40,
+    slow: 12_000,
+    world: { tough: { at: 24, casts: 10_000 } },
+  });
+  assert.equal(endless.memory.trial.reason, "20분간 새 방과 처치 없음", endless.out);
+  const stuck = runAgent({ minutes: 20, stuckAt: 10 });
+  assert.equal(stuck.result.reason, "5분간 이동과 전투 없음", stuck.out);
+  assert.equal(stuck.result.home, true);
+});
+
+test("돌아오는 길의 벌레굴 입구에서 왕역귀가 덤비면 끝까지 잡고 잇는다", () => {
+  const r = runAgent({ minutes: 60, world: { hurtAt: 20, denMob: 35 } });
+  assert.equal(r.result.home, true, r.out);
+  assert.equal(r.sent.filter((cmd) => cmd === "멸겁화").length, 35);
+  const at = r.sent.lastIndexOf("멸겁화");
+  // 중간에 포기하고 다시 움직여 보지 않는다.
+  assert(r.sent.slice(at - 34, at).every((cmd) => cmd === "멸겁화"));
+  assert.deepEqual(r.sent.slice(at + 1, at + 5), ["봐", "동", "동", "동"]);
+});
+
+const laps = (r) => r.runs.filter(([name]) => name === graveyard).length;
+const hours = (n) => n * 60;
+test("완주와 복귀를 확인하면 묘지에서 회차를 반복하고 식사도 한다", () => {
+  const r = runAgent(
+    { minutes: hours(8), slow: 130_000, world: { mealSize: 45 } },
+    { trial: "1", hunt: "1" },
+  );
+  assert(laps(r) >= 5, r.out);
+  assert(!r.runs.some(([name]) => name === summit), JSON.stringify(r.runs));
+  assert.equal(r.memory.graveyard.laps, laps(r) - 2);
+  // 포만감이 50 아래로 내려간 회차 사이에 광장에서 먹는다.
+  assert(r.sent.includes("불갈비 먹어"), r.out);
+  assert(r.saved.game.fullness >= 30);
+  // 왕복 확인은 시험 때 한 번만 한다.
+  const moves = r.sent.join(" ");
+  assert.equal(moves.split(inverse(there).join(" ") + " 점수 경험치").length - 1, 1);
+  // 두 번째부터는 앞에서 확인한 길로 돌아온다.
+  const back = [...route, ...fromFirst];
+  assert.deepEqual(afterLap(r.sent, 3).slice(0, back.length), back);
+  const { snapshot } = r;
+  assert.equal(snapshot.region, "묘지");
+  assert.equal(snapshot.graveyard.label, "사용");
+  assert.equal(snapshot.trial.hunt, true);
+  assert.match(snapshot.advisor.compare ?? "", /산촌 [\d,]+점.*묘지 [\d,]+점/);
+  assert.equal(snapshot.advisor.next, "벌레둥지");
+});
+
+test("완주 기록이 없거나 설정이 꺼져 있으면 산촌을 유지한다", () => {
+  const none = runAgent({ minutes: 60 }, { trial: "0", hunt: "1" });
+  assert.deepEqual(none.sent, [], none.out);
+  assert.equal(none.snapshot.graveyard.label, "시험 필요");
+  const off = runAgent({ minutes: 60 }, { trial: "0", hunt: "0", memory: proven() });
+  assert.deepEqual(off.sent, [], off.out);
+  // 완주했어도 치료소를 거쳐 돌아왔거나 광장에 돌아오지 못했으면 확인한 것이 아니다.
+  for (const result of [
+    { complete: true, home: false, returned: "기록과 다른 방" },
+    { complete: true, home: true, returned: "치료소" },
+    { complete: false, home: true, returned: "확인된 길" },
+  ]) {
+    const yard = {};
+    recordLap(yard, { no: 2, result }, 1);
+    assert.equal(huntView(1, yard).label, "시험 필요");
+  }
+});
+
+// 완주를 확인한 상태에서 산촌 사냥 중인 기록.
+let provenMemory;
+function proven() {
+  if (!provenMemory) {
+    const r = runAgent({ minutes: 12 });
+    assert.equal(r.memory.graveyard.proof?.no, 1, r.out);
+    provenMemory = r.memory;
+  }
+  return structuredClone(provenMemory);
+}
+const hunting = (scenario, extra = {}) =>
+  runAgent(scenario, { trial: "0", hunt: "1", memory: proven(), ...extra });
+
+test("회차 뒤 광장에서 영기를 교환하고 수련한 다음 묘지로 돌아간다", () => {
+  const r = hunting({ minutes: 30, world: { needTraining: 1 } });
+  const first = r.sent.indexOf("시작 묘지");
+  const second = r.sent.indexOf("시작 묘지", first + 1);
+  const between = r.sent.slice(first, second);
+  for (const cmd of ["접수", "민첩성 수련"]) assert(between.includes(cmd), r.out);
+  assert(second > 0 && !between.includes("시작 산촌"), r.out);
+});
+
+test("회차가 실패하면 산촌으로 돌아가고, 연달아 두 번이면 다시 가지 않는다", () => {
+  const r = hunting({ minutes: hours(4), world: { hurtAt: 5, heal: true } });
+  assert.deepEqual(
+    r.runs.map(([name]) => name),
+    [graveyard, summit, graveyard, summit],
+    r.out,
+  );
+  const { graveyard: yard } = r.memory;
+  assert.equal(yard.fails, 2);
+  assert.equal(yard.stopped, 1);
+  assert.equal(r.snapshot.graveyard.label, "중지");
+  // 첫 실패 뒤에는 한 시간 동안 산촌에 머문다.
+  const at = [...r.out.matchAll(/묘지 사냥 회차 시작/g)];
+  assert.equal(at.length, 2);
+  // 다시 시작해도 같은 번호로는 가지 않고, 번호를 바꾸면 다시 간다.
+  const again = hunting({ minutes: 60, saved: r.saved }, { memory: r.memory });
+  assert.equal(again.runs.length, 4, again.out);
+  const renewed = hunting(
+    { minutes: 60, saved: r.saved },
+    { memory: r.memory, hunt: "2" },
+  );
+  assert(laps(renewed) > 2, renewed.out);
+});
+
+test("치료소로 옮겨지거나 돌아오지 못한 회차도 실패로 센다", () => {
+  const dead = hunting({ minutes: 12, world: { deathAt: 12 } });
+  assert.equal(dead.result.returned, "치료소", dead.out);
+  assert.equal(dead.memory.graveyard.fails, 1);
+  const first = hunting({ minutes: 20, stopAt: 5 });
+  const lost = hunting(
+    {
+      minutes: 20,
+      saved: {
+        ...first.saved,
+        scriptState: "completed",
+        lap: { ...first.saved.lap, done: true },
+        game: { ...first.saved.game, at: "산촌 14", sent: [] },
+      },
+    },
+    { memory: first.memory },
+  );
+  assert.equal(lost.result.home, false, lost.out);
+  assert.equal(lost.memory.graveyard.fails, 1);
+  assert.deepEqual(lost.sent.filter(isMove), []);
+});
+
+test("포만감이 바닥나면 회차를 멈추고 돌아와 먹고 산촌을 잇는다", () => {
+  const r = hunting({ minutes: 60, slow: 60_000, hunger: 20 });
+  assert.match(r.out, /묘지 회차 중단 · 포만감 부족/);
+  assert(r.sent.includes("불갈비 먹어"), r.out);
+  assert.deepEqual(r.runs.at(-1), [summit, false], r.out);
+});
+
+test("사냥을 끄면 하던 회차를 마치고 산촌으로 돌아간다", () => {
+  const first = hunting({ minutes: 60, stopAt: 8 });
+  assert.equal(first.memory.trial.stage, "hunt");
+  const r = hunting(
+    { minutes: 60, saved: first.saved },
+    { memory: first.memory, hunt: "0" },
+  );
+  assert.equal(r.result.complete, true, r.out);
+  assert.deepEqual(r.runs.slice(-1), [[summit, false]]);
+  assert.equal(laps(r), 1);
+  assert.equal(r.memory.graveyard.fails ?? 0, 0);
+});
+
+test("묘지 사냥 중 다시 시작하거나 끊기거나 멈추면 실패로 세지 않는다", () => {
+  const first = hunting({ minutes: 60, stopAt: 8 });
+  const r = hunting({ minutes: 30, saved: first.saved }, { memory: first.memory });
+  assert(laps(r) > 1, r.out);
+  for (const [scenario, reason] of [
+    [{ disconnectAt: 10 }, "접속 끊김"],
+    [{ manualStopAt: 10 }, "수동 정지"],
+  ]) {
+    const stopped = hunting({ minutes: 60, ...scenario });
+    assert.equal(stopped.result.reason, reason, stopped.out);
+    assert.equal(stopped.runs.length, 1);
+    assert.equal(stopped.memory.graveyard.fails ?? 0, 0);
+    assert.equal(stopped.sent.at(-1), lapRoute[9].at(-1));
+  }
+});
+
 test("능력치가 모자라거나 웹 모노로그가 한 바퀴 실행을 모르면 시작하지 않는다", () => {
-  const weak = runAgent({ minutes: 20, stats: { agility: 149 } });
+  const weak = runAgent({ minutes: 8, world: { stats: { 민첩성: 149 } } });
   assert(!weak.runs.some(([name]) => name === graveyard), weak.out);
   assert.equal(weak.memory.trial, undefined);
   const old = runAgent({ minutes: 20, singleLap: false });
@@ -176,25 +400,39 @@ test("가는 길에서 전투가 걸리면 멸겁화로 끝내고 같은 방을 
   assert.equal(r.result.home, true);
 });
 
-test("마지막 방이 가는 길과 다르면 지나온 방을 거꾸로 확인하며 돌아온다", () => {
+test("마지막 방이 입구나 1번 방이 아니면 확인된 길이 나올 때까지 되짚는다", () => {
   const r = runAgent({ minutes: 60, world: { strangeEnd: true } });
-  const moves = r.sent.slice(r.sent.indexOf("시작 묘지") + 1).filter(isMove);
   const lap = lapRoute.flat();
-  assert.deepEqual(moves, [...lap, ...inverse(lap), ...toSummit], r.out);
+  // 25번에서 온 길로는 돌아갈 수 없다. 북쪽 벌레굴 입구를 거쳐 23번으로 간다.
+  assert.deepEqual(
+    afterLap(r.sent),
+    [
+      ...lap,
+      ...inverse(lap.slice(25)),
+      ...["북", "동", "동", "동"],
+      ...inverse(there),
+      ...toSummit,
+    ],
+    r.out,
+  );
   assert.equal(r.result.complete, true);
-  assert.equal(r.result.returned, "지나온 길");
+  assert.equal(r.result.home, true);
 });
 
-test("체력이 절반보다 낮아지면 새로 싸우지 않고 지나온 길로 돌아와 산촌을 재개한다", () => {
+test("체력이 절반보다 낮아지면 새로 싸우지 않고 확인된 길로 돌아와 산촌을 재개한다", () => {
   const r = runAgent({ minutes: 90, world: { hurtAt: 20 } });
   const { result } = r;
   assert.equal(result.complete, false, r.out);
   assert.match(result.reason, /체력 저하 · 1200 < 1430/);
   assert.equal(result.lowHp, 1200);
   assert.equal(result.home, true);
-  const moves = r.sent.slice(r.sent.indexOf("시작 묘지") + 1).filter(isMove);
-  const half = moves.length / 2;
-  assert.deepEqual(moves.slice(half), inverse(moves.slice(0, half)));
+  const walked = lapRoute.flat().slice(0, 37);
+  assert.deepEqual(afterLap(r.sent), [
+    ...walked,
+    ...inverse(route.slice(25, 37)),
+    ...["북", "동", "동", "동"],
+    ...inverse(there),
+  ]);
   // 광장에서 체력 80%를 회복하기 전에는 산촌으로 가지 않는다.
   assert(!r.runs.some(([name]) => name === summit));
   assert.match(r.out, /광장 회복 대기 · 체력 80%/);
@@ -217,7 +455,7 @@ test("회차 중 에이전트가 다시 시작해도 남은 회차를 지켜보�
   ]);
 });
 
-test("회차 중 시험을 끄고 다시 시작하면 멈추고 지나온 길로 돌아온다", () => {
+test("회차 중 시험을 끄고 다시 시작하면 멈추고 광장으로 돌아온다", () => {
   const first = runAgent({ minutes: 60, stopAt: 8 });
   const r = runAgent(
     { minutes: 30, saved: first.saved },
@@ -232,8 +470,8 @@ test("회차 중 시험을 끄고 다시 시작하면 멈추고 지나온 길로
 test("복귀 도중 다시 시작하면 저장한 방과 같을 때만 이어서 돌아온다", () => {
   const first = runAgent({ minutes: 60, world: { hurtAt: 20 }, stopAt: 5 });
   const { memory, saved } = first;
-  const rooms = saved.lap.rooms.map(({ dir, key }) => ({ dir, key }));
-  const trial = { ...memory.trial, stage: "return", path: { rooms, pending: null } };
+  const walk = Homeward.locate(saved.lap.rooms, null, null);
+  const trial = { ...memory.trial, stage: "return", walk };
   const stopped = { ...saved, scriptState: "stopped", token: "stop-1" };
   const resume = (extra) =>
     runAgent(
@@ -259,9 +497,15 @@ test("멈춘 순간의 이동 결과를 확인할 수 없으면 움직이지 않
     map.state.fighting = null;
     keys.push(roomKey(map.reply(dir)));
   }
-  // 이름과 출구가 같은 방 사이라면 실제로 옮겨졌는지 알 수 없다.
-  const same = keys.findIndex((key, i) => i > 1 && key === keys[i - 1]);
-  const lost = runAgent({ minutes: 30, loseReplyAt: same });
+  const twin = (from) =>
+    keys.findIndex((key, i) => i > from && key === keys[i - 1]);
+  // 이름과 출구가 같은 방 사이라도 두 방을 모두 확인했으면 갈림길로 가려 돌아온다.
+  assert.equal(17 + twin(1), 30);
+  const sorted = runAgent({ minutes: 30, loseReplyAt: twin(1) });
+  assert.match(sorted.result.reason, /도착 미확인/, sorted.out);
+  assert.equal(sorted.result.home, true);
+  // 처음 가는 방이면 실제로 옮겨졌는지 알 수 없다.
+  const lost = runAgent({ minutes: 30, loseReplyAt: twin(26) });
   assert.match(lost.result.reason, /도착 미확인/, lost.out);
   assert.equal(lost.result.home, false);
   assert.match(lost.result.returned, /결과 불명/);
@@ -299,31 +543,3 @@ test("접속이 끊기거나 사용자가 멈추면 명령을 보내지 않는�
   }
 });
 
-test("끝 방이 입구와 같아 보여도 이어지는 방이 다르면 되짚고 지나온 길을 따른다", async () => {
-  // 입구(나)와 회차 끝 방(나')의 이름과 출구가 같지만, 끝 방의 동쪽은 다른 방이다.
-  const places = {
-    광장: ["광장/서/승강기 게시판", { 서: "나" }],
-    나: ["나/동 남/", { 동: "광장", 남: "다" }],
-    다: ["다/북 남/", { 북: "나", 남: "나'" }],
-    "나'": ["나/동 남/", { 동: "라", 북: "다" }],
-    라: ["라/서/", { 서: "나'" }],
-  };
-  places["나'"][0] = places.나[0] = "나/동 남 북/";
-  let at = "나'";
-  const sent = [];
-  const move = async (cmd) => {
-    sent.push(cmd);
-    if (cmd !== "봐") at = places[at][1][cmd];
-    return places[at][0];
-  };
-  const rooms = [
-    ["", "광장"],
-    ["서", "나"],
-    ["남", "다"],
-    ["남", "나'"],
-  ].map(([dir, name]) => ({ dir, key: places[name][0] }));
-  const path = new Path({ rooms });
-  assert.equal(await path.home(move, 1), "지나온 길");
-  assert.deepEqual(sent, ["봐", "동", "서", "북", "북", "동"]);
-  assert.equal(at, "광장");
-});

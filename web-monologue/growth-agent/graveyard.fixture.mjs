@@ -1,10 +1,13 @@
 // 광장, 산촌 길, 묘지를 흉내 내는 가짜 게임. 실제 서버나 웹 모노로그에는 접속하지 않는다.
-// 길과 방 배치는 원본 SCS의 방목록을 따르고, 방 이름과 몹 이름은 시험용으로 지었다.
+// 길은 원본 SCS의 방목록을 따른다. 13~41번 방과 벌레굴 입구는 2026-12-16 실서버 기록과 같고,
+// 나머지 방 이름과 무덤귀신은 시험용으로 지었다. 42번부터의 배치는 확인되지 않았다.
 import fs from "node:fs";
 import http from "node:http";
 import timers from "node:timers/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { graveyard, summit, zones } from "./routes.mjs";
+import { Chart, den } from "./graveyard-map.mjs";
+import { rooms as town, moves as townMoves } from "./training.fixture.mjs";
 
 const back = { 북: "남", 남: "북", 서: "동", 동: "서", 나가는길: "광장" };
 const order = ["동", "서", "남", "북"];
@@ -17,15 +20,49 @@ export const lapRoute = [
 // options
 //   brokenRoad: 가는 길의 이 칸 다음에 이어지는 출구가 없다.
 //   roadFight: 가는 길의 이 칸에 처음 도착하면 전투가 걸려 이동이 거절된다.
-//   strangeEnd: 회차 마지막 방이 가는 길의 끝이나 1번 방과 다르다.
-//   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. deathAt: 이 이동에서 치료소로 옮겨진다.
-export function build({ brokenRoad, strangeEnd } = {}) {
+//   strangeEnd: 회차 마지막 방이 가는 길의 끝이나 1번 방과 다르다. endAtGate: 묘지 입구다.
+//   oneWay: 이 번호의 방에는 온 방향으로 돌아가는 출구가 없다.
+//   echo: 같은 응답이 되풀이되면 출력이 똑같아 새로 온 부분을 가릴 수 없다.
+//   denMob: 벌레굴 입구에 왕역귀가 있다. tough: { at, casts } 그 번호의 방 몹은 오래 걸린다.
+//   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. heal이면 사냥을 멈춘 동안 회복한다.
+//   deathAt: 이 이동에서 치료소로 옮겨진다. needTraining: 이 이동부터 민첩성이 모자라다.
+export function build({ brokenRoad, strangeEnd, endAtGate, oneWay = [] } = {}) {
   const rooms = {
-    광장: { title: "광 장", exits: {}, extra: ["승강기", "게시판"] },
+    광장: {
+      title: "광 장",
+      exits: { 동: "식당 앞", 남: "접수계 앞" },
+      extra: ["승강기", "게시판"],
+      go: townMoves.광장,
+    },
+    "식당 앞": {
+      title: "식당 앞",
+      exits: { 서: "광장" },
+      extra: ["식당가"],
+      go: { 식당가: "식당가" },
+    },
+    식당가: {
+      title: "식당가",
+      exits: { 북: "식당 앞" },
+      extra: ["한식집"],
+      go: { 한식집: "한식집" },
+    },
+    한식집: { title: "한식집", exits: {}, extra: ["밖"], go: { 밖: "식당가" } },
     시작점: { title: "시작점", exits: { 남: "시작점" }, extra: ["광장"] },
     치료소: { title: "치료소", clinic: true, exits: {}, extra: ["밖"] },
     "치료소 앞": { title: "병원 앞", exits: { 동: "광장" }, extra: ["치료소"] },
   };
+  for (const [name, [title, extra, ways, note]] of Object.entries(town)) {
+    if (name === "광장" || name === "낯선방") continue;
+    rooms[name] = {
+      title,
+      note,
+      exits: Object.fromEntries(
+        (ways ?? "").split(" ").filter(Boolean).map((dir) => [dir, name]),
+      ),
+      extra: extra.split(" ").filter(Boolean),
+      go: townMoves[name],
+    };
+  }
   const join = (from, dir, to) => {
     rooms[from].exits[dir] = to;
     rooms[to].exits[back[dir]] = from;
@@ -46,39 +83,72 @@ export function build({ brokenRoad, strangeEnd } = {}) {
   };
   const summitRoad = road("산촌", zones[summit].outward);
   const graveRoad = road("묘지", lapRoute[0]);
+  const { keys } = new Chart();
+  for (let n = 13; n < 17; n++) rooms[graveRoad[n]].title = keys[n].split("/")[0];
   const moves = lapRoute.slice(1).flat();
-  const end = graveRoad.at(-1);
-  const at = { "0,0": end };
+  const gate = graveRoad.at(-1);
+  const at = { "0,0": gate };
+  const lapRooms = [...graveRoad];
+  const recorded = { [gate]: [keys[17], 0, 0] };
   let x = 0,
     y = 0,
-    here = end;
+    here = gate;
   for (const [i, dir] of moves.entries()) {
     x += (dir === "동") - (dir === "서");
     y += (dir === "북") - (dir === "남");
     let to = at[x + "," + y];
-    if (strangeEnd && i === moves.length - 1) {
-      to = "외딴 봉분";
-      rooms[to] = { title: to, exits: {}, extra: [] };
+    if (i === moves.length - 1 && (strangeEnd || endAtGate)) {
+      to = endAtGate ? gate : "외딴 봉분";
+      rooms[to] ??= { title: to, exits: {}, extra: [] };
     } else if (!to) {
       to = at[x + "," + y] = `봉분 ${x},${y}`;
       rooms[to] = { title: "공동묘지", exits: {}, extra: [] };
     }
+    if (keys[18 + i]) recorded[to] = [keys[18 + i], x, y];
     join(here, dir, to);
+    lapRooms.push(to);
     here = to;
   }
+  rooms[den] = { title: "", exits: {}, extra: [] };
+  at["-3,0"] = den;
+  recorded[den] = [keys[den], -3, 0];
+  // 기록된 방은 출구까지 똑같이 맞춘다. 가 보지 않은 출구는 빈터로 이어진다.
+  for (const [name, [key, x, y]] of Object.entries(recorded)) {
+    const [title, ways, extra] = key.split("/");
+    const exits = {};
+    for (const dir of ways.split(" ")) {
+      const spot = `${x + (dir === "동") - (dir === "서")},${y + (dir === "북") - (dir === "남")}`;
+      exits[dir] = rooms[name].exits[dir] ?? at[spot];
+      if (!exits[dir]) {
+        exits[dir] = at[spot] = "빈터 " + spot;
+        rooms[exits[dir]] = { title: "빈터", exits: {}, extra: [] };
+      }
+      if (exits[dir].startsWith("빈터")) rooms[exits[dir]].exits[back[dir]] = name;
+    }
+    rooms[name] = { title, exits, extra: extra ? extra.split(" ") : [] };
+  }
+  const route = lapRoute.flat();
+  for (const n of oneWay) delete rooms[lapRooms[n]].exits[back[route[n - 1]]];
   if (brokenRoad) delete rooms[graveRoad[brokenRoad]].exits[lapRoute[0][brokenRoad]];
-  return { rooms, summitRoad, graveRoad };
+  return { rooms, summitRoad, graveRoad, lapRooms };
 }
 
+const people = { 체질개선소: "구루", 수련장: "준후" };
 export function world(options = {}, saved) {
-  const { rooms, summitRoad, graveRoad } = build(options);
+  const { rooms, summitRoad, graveRoad, lapRooms } = build(options);
   const state = saved ?? {
     at: "광장",
     hp: 2860,
     mp: 3950,
     movement: 640,
     xp: 1_000_000,
+    fullness: 80,
+    bag: 0,
+    spirit: 1000,
+    skill: 40,
+    stats: { 민첩성: 180, 지능: 180, 인내: 100, 정확도: 150, 다리힘: 90, ...options.stats },
     fighting: null,
+    need: 1,
     cleared: [],
     steps: -1,
     sent: [],
@@ -94,16 +164,24 @@ export function world(options = {}, saved) {
     return (
       (room.clinic ? `${room.title}\n` : `<<  ${room.title} >>\n`) +
       (ways.length ? `-O- 출구는 ${ways.join(" ")} 쪽으로 길게 이어져 있다.\n` : "") +
-      (extra.length ? `... 갈수 있는 곳은 ${extra.join(" ")} 이다.\n` : "")
+      (extra.length ? `... 갈수 있는 곳은 ${extra.join(" ")} 이다.\n` : "") +
+      (room.note ?? "") +
+      (people[state.at] ? `${people[state.at]}가 서 있다.\n` : "")
     );
   };
   const field = () => /^(?:봉분|외딴)/.test(state.at);
   const mobHere = () => field() && !state.cleared.includes(state.at);
-  const win = () => {
-    state.cleared.push(state.at);
-    state.xp += 10_000;
+  const toughHere = () =>
+    options.tough && state.at === lapRooms[options.tough.at];
+  const cast = () => {
     const mob = state.fighting;
-    state.fighting = null;
+    const won = --state.need <= 0;
+    if (won) {
+      state.cleared.push(state.at);
+      if (mob !== "왕역귀") state.xp += 10_000;
+      state.fighting = null;
+      state.need = 1;
+    }
     return (
       "- 당신은 주위의 자연에서 강한 주술의 기운을 모아 들입니다.\n" +
       "- 당신이 오행의 방위를 밟으면서 주문을 외우자\n" +
@@ -111,34 +189,70 @@ export function world(options = {}, saved) {
       "- 당신의 등뒤에 부동명왕의 환영이 맺혀갑니다.\n" +
       "- 당신이 손을 내밀자 이글거리는 불줄기가 쏘아져 나가\n" +
       `  ${mob}을 까맣게 탈 정도로 태워버립니다. [9000]\n` +
-      `${mob}의 혼이 쓰러졌다.\n당신은 ${mob}의 혼을 흡수 합니다.\n싸움이 끝났습니다.\n`
+      (won
+        ? `${mob}의 혼이 쓰러졌다.\n당신은 ${mob}의 혼을 흡수 합니다.\n싸움이 끝났습니다.\n`
+        : `${mob}의 공격이 빗나갔다.\n당신은 심호흡을 합니다.\n`)
     );
   };
   function act(cmd) {
     if (cmd === "봐") return show();
     if (cmd === "점수")
       return (
-        `[ 전산학과 ]\n당신은 이제 뿌듯한 포만감을 느낍니다.( 포만감 : 80 )\n| 체 력 | ${state.hp} / 2860 |\n` +
+        `[ 전산학과 ]\n당신은 이제 뿌듯한 포만감을 느낍니다.( 포만감 : ${state.fullness} )\n| 체 력 | ${state.hp} / 2860 |\n` +
         `| 정신력 | ${state.mp} / 3950 |\n| 이동력 | ${state.movement} / 640 |\n` +
-        "| 힘 | 20 | 민첩성 | 180 | 인 내 | 100 |\n| 지 능 | 180 | 정확도 | 150 | 다리힘 | 90 |\n" +
+        `| 힘 | 20 | 민첩성 | ${state.stats.민첩성} | 인 내 | ${state.stats.인내} |\n` +
+        `| 지 능 | ${state.stats.지능} | 정확도 | ${state.stats.정확도} | 다리힘 | ${state.stats.다리힘} |\n` +
         "| 레 벨 | 101 | 등 급 | 화전자 |\n"
       );
     if (cmd === "경험치") return `당신의 남은 경험치 : ${state.xp}\n`;
     if (cmd === "엑토스탭 봐") return "완전한 상태\n";
+    if (cmd === "소지품")
+      return `${state.bag ? "1개의 불갈비\n" : ""}영 기 : ${state.spirit}\n500000개의 동전\n물품의 무게 : 10\n`;
+    if (cmd === "불갈비 구입" && state.at === "한식집") {
+      state.bag = 1;
+      return "";
+    }
+    if (cmd === "불갈비 먹어" && state.bag) {
+      state.bag = 0;
+      state.fullness = Math.min(100, state.fullness + (options.mealSize ?? 40));
+      return "";
+    }
+    if (cmd === "접수" && state.at === "접수계") {
+      state.spirit = 0;
+      return "동전으로 보상\n";
+    }
+    if (cmd === "수련도" && people[state.at])
+      return (
+        `당신이 가진 경험치 : ${state.xp}\n` +
+        (people[state.at] === "구루"
+          ? Object.entries(state.stats)
+          : [["오행술", state.skill], ["부적술", 0]]
+        )
+          .map(([k, v]) => `${k} : ${v} 1000 100\n`)
+          .join("")
+      );
+    const lesson = cmd.replace(/ 수련$/, "");
+    if (lesson !== cmd && people[state.at]) {
+      if (lesson === "오행술") state.skill++;
+      else state.stats[lesson]++;
+      state.xp -= 1000;
+      return `${lesson}을 수련하였습니다.\n`;
+    }
     if (cmd === "응급조치") {
       state.hp = 300;
       return "";
     }
     if (cmd === "귀신 쳐") {
       if (!mobHere()) return "여기에는 귀신이 없습니다.\n";
-      state.fighting = "무덤귀신";
+      state.fighting = toughHere() ? "왕역귀" : "무덤귀신";
+      state.need = toughHere() ? options.tough.casts : 1;
       return "당신은 무덤귀신을 주먹으로 조금 아프게 때렸습니다. [12]\n";
     }
     if (cmd === "멸겁화") {
       if (!state.fighting) return "누구를 공격하나요?\n";
       state.mp -= 469;
       if (state.mp < 469) state.mp = 3950;
-      return win();
+      return cast();
     }
     if (cmd === "시작점" || (cmd === "광장" && state.at === "시작점")) {
       state.at = cmd;
@@ -146,14 +260,17 @@ export function world(options = {}, saved) {
     }
     const clinicStep = { 밖: ["치료소", "치료소 앞"] }[cmd];
     const next =
-      clinicStep?.[0] === state.at ? clinicStep[1] : rooms[state.at].exits[cmd];
-    if (!/^(?:동|서|남|북|나가는길|광장|밖)$/.test(cmd)) return "";
+      clinicStep?.[0] === state.at
+        ? clinicStep[1]
+        : (rooms[state.at].go?.[cmd] ?? rooms[state.at].exits[cmd]);
+    if (!/^(?:동|서|남|북|나가는길|광장|밖)$/.test(cmd) && !next) return "";
     if (state.fighting) return "전투중엔 움직일수 없습니다!\n";
     if (!next) return "그 방향은 없습니다.\n";
     state.at = next;
     if (state.hunting) {
       state.steps++;
       if (state.steps === options.hurtAt) state.hp = 1200;
+      if (state.steps === options.needTraining) state.stats.민첩성 = 179;
       if (state.steps === options.deathAt) {
         state.at = "치료소";
         state.hp = 1;
@@ -165,14 +282,24 @@ export function world(options = {}, saved) {
       !state.cleared.includes(state.at)
     )
       state.fighting = "길귀신";
+    if (options.denMob && state.at === den && !state.cleared.includes(den)) {
+      state.fighting = "왕역귀";
+      state.need = options.denMob;
+    }
     return (
-      show() + (state.fighting ? prompt() + "길귀신이 당신을 사정없이 공격한다!\n" : "")
+      show() +
+      (state.fighting
+        ? prompt() + state.fighting + "이 당신을 사정없이 공격한다!\n"
+        : "")
     );
   }
+  let replies = state.sent.length;
   return {
     state,
+    rooms,
     summitRoad,
     graveRoad,
+    lapRooms,
     key: (name) => {
       const at = state.at;
       state.at = name;
@@ -183,7 +310,9 @@ export function world(options = {}, saved) {
     reply(cmd) {
       state.sent.push(cmd);
       // 같은 응답이 되풀이돼도 출력 위치를 구분하도록 줄마다 번호를 붙인다.
-      return act(cmd) + `바람 소리 ${state.sent.length}\n` + prompt();
+      return (
+        act(cmd) + (options.echo ? "" : `바람 소리 ${++replies}\n`) + prompt()
+      );
     },
   };
 }
@@ -261,8 +390,9 @@ if (process.env.GRAVEYARD_SCENARIO) {
   };
   // 방목록 한 묶음을 옮기고 몹을 잡은 뒤 원본과 같은 방 안내를 남긴다.
   async function huntTick() {
-    const n = ++batch;
-    for (const dir of lapRoute[n]) {
+    const ongoing = state.fighting;
+    const n = ongoing ? batch : ++batch;
+    for (const dir of ongoing ? [] : lapRoute[n]) {
       let result;
       const current = lap;
       const fail = (e) => {
@@ -286,12 +416,19 @@ if (process.env.GRAVEYARD_SCENARIO) {
       if (result !== "도착") return;
     }
     if (n === 0) state.steps = 0;
-    while (state.at !== "치료소" && game.reply("귀신 쳐").includes("때렸")) {
-      state.sent.pop();
-      add(game.reply("멸겁화"));
-      state.sent.pop();
+    if (n === scenario.stuckAt) return void (scenario.frozen = true);
+    if (state.at !== "치료소") {
+      if (!ongoing) {
+        game.reply("귀신 쳐");
+        state.sent.pop();
+      }
+      if (state.fighting) {
+        add(game.reply("멸겁화"));
+        state.sent.pop();
+      }
+      // 오래 걸리는 몹은 다음 차례에도 같은 방에서 계속 싸운다.
+      if (state.fighting) return;
     }
-    if (state.at !== "치료소") state.sent.pop();
     const kills = state.cleared.filter((x) => /^(?:봉분|외딴)/.test(x)).length;
     add(`\n당신 : 1회차 ${n}/40 [${kills}]마리 총[${kills}]마리 잡음. `);
     if (n === 40) {
@@ -300,7 +437,9 @@ if (process.env.GRAVEYARD_SCENARIO) {
     }
   }
   let nextSummit = now() + 8000,
-    nextMinute = nextSummit;
+    nextMinute = nextSummit,
+    nextTick = 0,
+    hungry = now();
   timers.setTimeout = async (ms) => {
     const until = skipped + ms;
     while (true) {
@@ -311,8 +450,21 @@ if (process.env.GRAVEYARD_SCENARIO) {
       timer.run();
     }
     skipped = until;
+    // 포만감은 실측(40분에 약 6)처럼 줄어든다.
+    const hunger = 400_000 / (scenario.hunger ?? 1);
+    for (; now() - hungry >= hunger; hungry += hunger)
+      state.fullness = Math.max(0, state.fullness - 1);
     state.mp = Math.min(3950, state.mp + Math.round(ms / 100));
-    if (scriptState === "running" && file === graveyard && ms >= 1000 && !scenario.frozen) {
+    if (scenario.world?.heal && !state.hunting)
+      state.hp = Math.min(2860, state.hp + Math.round(ms / 100));
+    if (
+      scriptState === "running" &&
+      file === graveyard &&
+      ms >= 1000 &&
+      !scenario.frozen &&
+      now() >= nextTick
+    ) {
+      nextTick = now() + (scenario.slow ?? 0);
       if (batch + 1 === scenario.stopAt) return finish();
       if (batch + 1 === scenario.manualStopAt) {
         settleScript("stopped");
@@ -361,17 +513,16 @@ if (process.env.GRAVEYARD_SCENARIO) {
         observedAt: new Date(now()).toISOString(),
         experience: state.xp,
         level: 101,
-        fullness: 80,
-        hp: { current: 2860, max: 2860 },
+        fullness: state.fullness,
+        hp: { current: state.hp, max: 2860 },
         mp: { current: 3950, max: 3950 },
         movement: { current: 640, max: 640 },
         stats: {
-          agility: 180,
-          intelligence: 180,
-          endurance: 100,
-          accuracy: 150,
-          legStrength: 90,
-          ...scenario.stats,
+          agility: state.stats.민첩성,
+          intelligence: state.stats.지능,
+          endurance: state.stats.인내,
+          accuracy: state.stats.정확도,
+          legStrength: state.stats.다리힘,
         },
       },
     },
@@ -410,6 +561,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
       if (body.lap) {
         lap = new LapTrail(body.lap);
         batch = -1;
+        state.cleared = state.cleared.filter((x) => !/^(?:봉분|외딴|벌레굴)/.test(x));
         state.hunting = true;
       }
       else state.at = game.summitRoad.at(-1);
