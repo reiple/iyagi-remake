@@ -9,6 +9,7 @@ services:
       MIN_XP: "${MIN_XP:-50000}"
       MOUNTAIN_TRIAL: "${MOUNTAIN_TRIAL:-1}"
       GRAVEYARD_TRIAL: "${GRAVEYARD_TRIAL:-0}"
+      GRAVEYARD_HUNT: "${GRAVEYARD_HUNT:-0}"
       ACTIVE: "${ACTIVE:-1}"
     restart: unless-stopped
     volumes:

@@ -93,6 +93,28 @@ test("두 지역 10분 이상 실측 후 더 높은 효율일 때만 이동 권�
   assert.equal(result(rate(2), rate(1)), "현재 지역 유지");
   assert.equal(result(rate(1), rate(2)), "이동 권장");
 });
+test("산촌과 묘지 기록이 모두 있으면 시간당 경험치를 함께 보여준다", () => {
+  const rates = {
+    산촌: { minutes: 600, xpPerHour: 2500000 },
+    묘지: { minutes: 24.8, xpPerHour: 6790000 },
+  };
+  const compare =
+    "지금까지 시간당 경험치는 산촌 2,500,000점(600분), 묘지 6,790,000점(25분)입니다.";
+  for (const region of ["산촌", "묘지"]) {
+    const advisor = advise({ region, rates });
+    assert.equal(advisor.compare, compare);
+    assert(advisor.summary.endsWith(compare));
+  }
+  assert.equal(advise({ rates: { 산촌: rates.산촌 } }).compare, null);
+  const s = { ...base, region: "묘지", active: true, ready: true, rates };
+  assert.match(direct(s, "시간당 경험치는?"), /산촌 2,500,000.*묘지 6,790,000/);
+  assert.match(
+    direct({ ...s, level: 101, threshold: 1 }, "지금 뭐해?"),
+    /묘지.*40번 방을 마치면/,
+  );
+  const graveyard = { label: "보류", reason: "지난 회차 실패 · 30분 뒤 다시 갑니다." };
+  assert.match(direct({ ...s, graveyard }, "묘지 주 사냥터는?"), /보류.*30분 뒤/);
+});
 test("지역 질문은 사냥터 판정을 읽고 이동 명령은 거절", () => {
   const s = { ...base, mountain: { ready: true }, advisor: advise({}) };
   for (const q of [

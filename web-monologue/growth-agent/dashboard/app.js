@@ -102,16 +102,21 @@ function render(s) {
   );
   put("rateLabel", (s.region ?? "현재") + " 시간당");
   put("window", metrics ? metrics.minutes.toFixed(1) + "분 집계" : "");
-  const other = s.region === "산촌" ? "폐가촌" : "산촌";
-  const rate = s.rates?.[other];
-  put(
-    "comparison",
-    other +
-      " 비교 · " +
-      (rate?.xpPerHour == null
-        ? "집계 대기"
-        : num(rate.xpPerHour) + " XP/시간 (" + rate.minutes.toFixed(1) + "분)"),
-  );
+  // 묘지 기록이 있으면 산촌과 묘지를, 없으면 폐가촌과 산촌을 비교한다.
+  const zones = s.rates?.묘지?.xpPerHour == null ? ["폐가촌", "산촌"] : ["산촌", "묘지"];
+  const compared = zones
+    .filter((zone) => zone !== s.region)
+    .map((zone) => {
+      const rate = s.rates?.[zone];
+      return (
+        zone +
+        " " +
+        (rate?.xpPerHour == null
+          ? "집계 대기"
+          : num(rate.xpPerHour) + " XP/시간 (" + rate.minutes.toFixed(1) + "분)")
+      );
+    });
+  put("comparison", "비교 · " + compared.join(" · "));
   put("reason", s.reason || "판단 대기");
   const advice = s.stale ? null : s.advisor;
   put(
@@ -133,17 +138,33 @@ function render(s) {
     !mountain ? "판단 대기" : mountain.ready ? "수치 충족" : "준비 중",
   );
   put("mountainReason", mountain?.reason || "");
-  renderTrial(s.trial);
+  renderTrial(s.trial, s.graveyard);
   renderMeasurement(measured, s.threshold);
   if (!events.length || events[0]?.at !== s.events?.[0]?.at) {
     events = s.events ?? [];
     historyList();
   }
 }
-// 묘지 시험은 켰을 때만 기록이 생긴다. 한 번도 하지 않았으면 칸을 숨긴다.
-function renderTrial(trial) {
-  $("trial").hidden = !trial;
-  if (!trial) return;
+// 묘지 시험이나 사냥을 켰을 때만 기록이 생긴다. 둘 다 없으면 칸을 숨긴다.
+function renderTrial(trial, yard) {
+  $("trial").hidden = !trial && !yard?.on;
+  $("yardState").hidden = !yard;
+  if (yard)
+    put(
+      "yardState",
+      "주 사냥터 " +
+        yard.label +
+        " · " +
+        yard.reason +
+        (yard.laps ? " 완주 " + num(yard.laps) + "회." : ""),
+    );
+  put("trialTitle", trial?.hunt ? "묘지 회차" : "묘지 시험");
+  if (!trial) {
+    put("trialState", "기록 없음");
+    $("trialRows").replaceChildren();
+    put("trialReason", "");
+    return;
+  }
   const r = trial.result;
   put(
     "trialState",

@@ -42,6 +42,24 @@ export function resourceGaps(s) {
   return gaps;
 }
 
+// 실제로 오가는 두 사냥터의 누적 시간당 경험치.
+function compareRates(rates) {
+  const rows = ["산촌", "묘지"].filter((zone) =>
+    Number.isFinite(rates?.[zone]?.xpPerHour),
+  );
+  if (rows.length < 2) return null;
+  return (
+    "지금까지 시간당 경험치는 " +
+    rows
+      .map(
+        (zone) =>
+          `${zone} ${format(rates[zone].xpPerHour)}점(${Math.round(rates[zone].minutes)}분)`,
+      )
+      .join(", ") +
+    "입니다."
+  );
+}
+
 export function adviseRegion(s, now = Date.now()) {
   const rule = Object.hasOwn(progression, s.region)
     ? progression[s.region]
@@ -51,16 +69,19 @@ export function adviseRegion(s, now = Date.now()) {
     next: rule?.next ?? null,
     requirements: [],
   };
+  const compare = ["산촌", "묘지"].includes(s.region) ? compareRates(s.rates) : null;
   function verdict(label, reason) {
     return {
       ...base,
       label,
       reason,
+      compare,
       summary:
         (base.next ? base.current + " → " + base.next + " · " : "") +
         label +
         ". " +
-        reason,
+        reason +
+        (compare ? " " + compare : ""),
     };
   }
   if (!rule)
