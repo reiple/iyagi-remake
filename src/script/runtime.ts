@@ -1,5 +1,5 @@
 import {expandTransmit} from "./transmit";
-import type { Node, Program } from "./compiler";
+import type { Fn, Node, Program } from "./compiler";
 import type { Origin } from "./source";
 type Value = number | string | Value[];
 type Cell = { value: Value };
@@ -25,6 +25,7 @@ export class Runtime {
   paused = false;
   instructions = 0;
   calls = 0;
+  naps = 0;
   allocated = 0;
   buffer = "";
   receivedChars = 0;
@@ -79,6 +80,7 @@ export class Runtime {
   }
   // 최대 10ms 쉬고 실제 경과 시간을 돌려준다. 일시정지 중이면 0이다.
   async nap(remaining: number) {
+    this.naps++;
     const start = Date.now();
     await new Promise((r) => setTimeout(r, Math.min(remaining, 10)));
     return this.paused ? 0 : Date.now() - start;
@@ -260,13 +262,17 @@ export class Runtime {
         throw Error("지원하지 않는 연산자: " + op);
     }
   }
-  async exec(n: Node, env: Env): Promise<void> {
+  // tail이면 함수의 마지막 문장이다. 거기서 부르는 인자 없는 함수는 실행하지 않고
+  // call()에 돌려줘, 서로 이어 부르는 사냥 함수가 호출 깊이를 쌓지 않게 한다.
+  async exec(n: Node, env: Env, tail = false): Promise<Fn | undefined> {
     await this.tick(n.loc);
     switch (n.kind) {
       case "empty":
         return;
       case "block":
-        for (const s of n.body) await this.exec(s, env);
+        for (let i = 0; i < n.body.length - 1; i++)
+          await this.exec(n.body[i], env);
+        if (n.body.length) return this.exec(n.body.at(-1), env, tail);
         return;
       case "declare":
         for (const v of n.vars) {
@@ -284,12 +290,16 @@ export class Runtime {
         }
         return;
       case "expr":
+        if (tail && n.value.kind === "call" && !n.value.args.length) {
+          const next = this.program.functions[n.value.name];
+          if (next && !next.params.length) return next;
+        }
         await this.eval(n.value, env);
         return;
       case "if":
         if (this.truth(await this.eval(n.condition, env)))
-          await this.exec(n.yes, env);
-        else if (n.no) await this.exec(n.no, env);
+          return this.exec(n.yes, env, tail);
+        if (n.no) return this.exec(n.no, env, tail);
         return;
       case "for":
       case "while":
@@ -317,15 +327,17 @@ export class Runtime {
         throw Error("지원하지 않는 문장: " + n.kind);
     }
   }
+  checkDepth(depth: number) {
+    if (depth > 128) throw Error("함수 호출 깊이 한도(128)를 초과했습니다.");
+  }
   async call(name: string, args: Node[], env: Env): Promise<Value> {
-    if (++this.calls > 128)
-      throw Error("함수 호출 깊이 한도(128)를 초과했습니다.");
+    this.checkDepth(++this.calls);
     try {
       const fn = this.program.functions[name];
       if (fn) {
         if (fn.params.length !== args.length)
           throw Error(name + ": 인자 수가 다릅니다.");
-        const local: Env = new Map();
+        let local: Env = new Map();
         const before = this.allocated;
         for (let i = 0; i < args.length; i++) {
           const param = fn.params[i];
@@ -337,11 +349,24 @@ export class Runtime {
           } else
             local.set(param.name, { value: await this.eval(args[i], env) });
         }
+        let tailed = false;
         try {
-          await this.exec(fn.body, local);
+          let next = await this.exec(fn.body, local, true);
+          // 기다리지 않고 이어 부르기만 하면 전처럼 깊이로 세어 무한 재귀를 막는다.
+          for (let depth = this.calls, naps = this.naps; next; ) {
+            if (naps !== this.naps) depth = this.calls;
+            naps = this.naps;
+            this.checkDepth(++depth);
+            tailed = true;
+            this.allocated = before;
+            local = new Map();
+            next = await this.exec(next.body, local, true);
+          }
           return 0;
         } catch (e) {
-          if (e instanceof Flow && e.kind === "return") return e.value;
+          // 이어 부른 함수의 반환값은 원래 버려진다.
+          if (e instanceof Flow && e.kind === "return")
+            return tailed ? 0 : e.value;
           throw e;
         } finally {
           this.allocated = before;
