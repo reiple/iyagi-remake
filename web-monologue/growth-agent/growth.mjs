@@ -33,7 +33,10 @@ const stages = [
   { 민첩성: 80, 지능: 80, 인내: 60, 정확도: 60, 오행술: 40 },
   { 민첩성: 120, 지능: 120, 정확도: 100, 인내: 80, 다리힘: 70 },
   { 민첩성: 150, 지능: 150, 정확도: 120, 인내: 100, 다리힘: 90 },
+  { 민첩성: 180, 지능: 180, 정확도: 150, 인내: 100, 다리힘: 90 },
 ];
+// Starts only after a visit exchanged 영기 and still lacked coins to train.
+const coinWaitMs = 2 * 60 * 60 * 1000;
 const keys = {
   민첩성: "agility",
   지능: "intelligence",
@@ -606,6 +609,10 @@ export async function cycle(
       observe({ rows: t.rows, xp: t.xp, coins });
       report(k, t.rows[k].value, "잔여 경험치", t.xp);
     }
+    if (!skill)
+      observe({
+        coinShort: !choose(goal, t, coins) && !!choose(goal, t, Infinity),
+      });
     report(
       skill ? "주술학원" : "체질개선소",
       Object.fromEntries(Object.entries(t.rows).map(([k, r]) => [k, r.value])),
@@ -708,7 +715,7 @@ export function recoverPrices(text) {
   }
   return prices;
 }
-export function assessment(c, threshold, prices) {
+export function assessment(c, threshold, prices, coinShortAt) {
   const base = overview(c, threshold);
   const skill = prices.오행술?.value;
   const target = { ...base.targets, 오행술: 40 };
@@ -718,12 +725,19 @@ export function assessment(c, threshold, prices) {
     prices,
     threshold,
   );
-  const goal = plan(c, cost.threshold);
+  const waited = Date.now() - coinShortAt;
+  const coinWait = waited >= 0 && waited < coinWaitMs;
+  const goal = coinWait ? undefined : plan(c, cost.threshold);
   const meal = lowFullness(base.fullness) && !!canReturn(c);
   let reason = cost.reason;
   if (c.gameStatus?.state !== "ok") reason = "게임 상태 측정 대기";
   else if (!base.targets) reason = "목표 확인 대기";
   else if (!stage(c.gameStatus.latest)) reason = "능력치 목표 달성";
+  else if (coinWait)
+    reason =
+      "동전 부족 · " +
+      Math.ceil((coinWaitMs - waited) / 60000) +
+      "분 뒤부터 영기를 교환하러 복귀";
   else if (!goal && base.xp >= cost.threshold)
     reason = "복귀 보류 · 측정 시각, 레벨, 체력, 이동력 확인";
   else if (goal) reason = "회차 완료 대기 · " + reason;
@@ -736,6 +750,7 @@ export function assessment(c, threshold, prices) {
       ready: !!goal || meal,
       threshold: cost.threshold,
       reason,
+      coinWait,
       skill,
     },
   };
@@ -884,6 +899,7 @@ async function main() {
     verify,
     arrived,
     meal,
+    coinShort,
   }) => {
     if (meal !== undefined) {
       data.fullness = meal;
@@ -902,6 +918,8 @@ async function main() {
       data.skill = memory.prices.오행술?.value;
       data.trainingXp = xp;
     }
+    if (coinShort !== undefined)
+      memory.coinShortAt = coinShort ? Date.now() : undefined;
   };
   log(active ? "자동 수련 활성" : "관찰 전용", "기준", threshold);
   for (;;) {
@@ -990,7 +1008,12 @@ async function main() {
         c.gameStatus = await refreshAtRest(gen, stopBy - 900);
         s = c.gameStatus.latest;
       }
-      const { goal, view } = assessment(c, threshold, memory.prices);
+      const { goal, view } = assessment(
+        c,
+        threshold,
+        memory.prices,
+        memory.coinShortAt,
+      );
       const region = zone(selected);
       const room = roomProgress(text, selected);
       const running =

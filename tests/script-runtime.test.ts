@@ -155,3 +155,51 @@ test("제한글마중 시간이 0이어도 이미 받은 문구를 한 번 확�
     assert.deepEqual(sent, [expected]);
   }
 });
+
+const execute = async (source: string) => {
+  const sent: string[] = [];
+  const r = new Runtime(program(source), {
+    send: async (s) => { sent.push(s); },
+  });
+  let error = "";
+  await r.run().catch((e) => { error = e.message; });
+  return { r, sent, error };
+};
+test("기다리며 서로 이어 부르는 함수는 깊이와 배열 메모리를 쌓지 않는다", async () => {
+  const { r, sent, error } = await execute(
+    "정수 n; 가(){정수 a[10000]; 지연(1); n++; 만약(n<200){나();}아니면 정수보내기(n);} 나(){가();} 여기부터(){가();}",
+  );
+  assert.equal(error, "");
+  assert.deepEqual(sent, ["200"]);
+  assert.equal(r.calls, 0);
+  assert.equal(r.allocated, 0);
+});
+test("끝없는 재귀는 종류와 관계없이 호출 깊이 오류로 끝난다", async () => {
+  for (const source of [
+    "가(){가();} 여기부터(){가();}",
+    "가(){나();} 나(){만약(1){가();}} 여기부터(){가();}",
+    "가(){지연(0); 가();} 여기부터(){가();}",
+    // 부른 뒤에 할 일이 남거나 인자가 있으면 기다리더라도 깊이가 쌓인다.
+    "정수 n; 가(){지연(1); 가(); n++;} 여기부터(){가();}",
+    "가(){지연(1); 맴돌이(1){가();}} 여기부터(){가();}",
+    '가(글월 s){지연(1); 가(s);} 여기부터(){가("a");}',
+    "정수 가(){지연(1); 되돌리기 가();} 여기부터(){가();}",
+  ]) {
+    const { error } = await execute(source);
+    assert.match(error, /함수 호출 깊이 한도\(128\)/, source);
+  }
+});
+test("전송만 하는 끝없는 재귀도 전과 같은 횟수에서 멈춘다", async () => {
+  const { sent, error } = await execute('가(){보내기("a"); 가();} 여기부터(){가();}');
+  assert.match(error, /깊이 한도/);
+  assert.ok(sent.length <= 127, String(sent.length));
+});
+test("마지막에 부른 함수의 반환값과 지역 변수는 호출한 함수에 섞이지 않는다", async () => {
+  const { sent, error } = await execute(
+    "정수 나(){되돌리기 5;} 가(){정수 x=3; 나();} 여기부터(){정수보내기(가());정수보내기(나());}",
+  );
+  assert.equal(error, "");
+  assert.deepEqual(sent, ["0", "5"]);
+  const leak = await execute("나(){정수보내기(x);} 가(){정수 x=3; 나();} 여기부터(){가();}");
+  assert.match(leak.error, /정의되지 않은 변수: x/);
+});
