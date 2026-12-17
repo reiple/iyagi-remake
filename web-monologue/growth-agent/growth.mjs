@@ -25,6 +25,7 @@ import {
   survey,
   backtrack,
   atTrailEnd,
+  hasExit,
   isSquare,
   Path,
   prompt,
@@ -32,6 +33,7 @@ import {
 } from "./routes.mjs";
 import {
   finishTrial,
+  focus,
   holdMs,
   huntView,
   idleLimitMs,
@@ -57,6 +59,17 @@ import {
 } from "./trial.mjs";
 import * as yardMap from "./graveyard-map.mjs";
 import * as nestMap from "./nest-map.mjs";
+import {
+  attackedBy,
+  clearRoom,
+  maxCrowded,
+  movementNeed,
+  readView,
+  rest,
+  restLimitMs,
+  restTotalMs,
+  stepCost,
+} from "./nest-lap.mjs";
 
 export const id = "2a0974e5-28c8-4d74-8ea1-e1e4f9ab8729";
 export const script = village;
@@ -65,8 +78,6 @@ const base = "http://127.0.0.1:3000/api/";
 const target = "characters/" + id + "/";
 const log = (...args) =>
   console.log(new Date().toISOString(), "전산학과", ...args);
-// 마지막 목표보다 먼저 채우고, 그 뒤에도 유지한다. 값은 여기서만 바꾼다.
-const focus = { 다리힘: 130, 오행술: 120 };
 const stages = [
   { 민첩성: 80, 지능: 80, 인내: 60, 정확도: 60, 오행술: 40 },
   { 민첩성: 120, 지능: 120, 정확도: 100, 인내: 80, 다리힘: 70, 오행술: 40 },
@@ -290,11 +301,11 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     silent = /^\s*(?:\[\d+,\d+,\d+\])?\s*$/.test(body);
     other = body.trim().slice(0, 200);
     check(
-      !/(?:^|\n)> (?!점수\n|경험치\n)|싸우고 이짜/.test(body),
+      !/(?:^|\n)> (?!점수\n|경험치\n)/.test(body) &&
+        (cmd === "귀신 쳐" || !body.includes("싸우고 이짜")),
       cmd + " 중단",
     );
-    if (body.includes("그 방향은 없습니다"))
-      throw new StayedPut(cmd + " 중단 · 출구 없음");
+    refused(cmd, body);
     if (/모르는 명령|수련할수 없/.test(body))
       throw new CommandFailed(cmd + " 중단");
     if (body.includes("전투중엔")) {
@@ -316,13 +327,54 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
         return { blocked: true };
     } else if (pattern.test(body)) return body;
   }
-  if (silent && !blocked) throw new MissingReply(cmd);
+  // 늦은 응답을 기다릴 수 있게 보내기 전 출력을 함께 남긴다.
+  const late = (error) => Object.assign(error, { before: prev.text });
+  if (silent && !blocked) throw late(new MissingReply(cmd));
   // 광장에서는 기다리는 동안 다른 출력이 끼어든다. 조회는 상태를 바꾸지 않으므로
   // 원하는 답이 없으면 무응답과 똑같이 다시 물어도 된다.
   if (answered && !blocked && queries.has(cmd))
-    throw new MissingReply(cmd, other);
-  if (answered && !blocked) throw new CommandFailed(cmd + " 응답 확인 실패");
+    throw late(new MissingReply(cmd, other));
+  if (answered && !blocked) throw late(new CommandFailed(cmd + " 응답 확인 실패"));
   throw Error(cmd + " 응답 확인 실패");
+}
+// 움직이지 않은 것이 확실한 응답.
+function refused(cmd, body) {
+  if (body.includes("그 방향은 없습니다"))
+    throw new StayedPut(cmd + " 중단 · 출구 없음");
+  if (/이동력이 없어 움직일/.test(body))
+    throw Object.assign(new StayedPut(cmd + " 중단 · 이동력 부족"), { tired: true });
+}
+
+// 서버가 밀리면 이동 응답이 제한 시간보다 늦게 온다. 이동을 다시 보내지 않고 소지품을 한 번만
+// 물어 그 답을 기다린다. 서버는 순서대로 답하므로 그때까지 온 출력에 앞 명령의 결과가 있다.
+// 이렇게 하면 늦은 응답이 다음 이동의 응답으로 잘못 읽히지도 않는다. 확인하지 못하면 null이다.
+const lateWaitMs = 3 * 60_000;
+const roomCommand = /^(?:봐|동|서|남|북|나가는길|광장|땅속|위)(?: 도망)?$/;
+async function lateReply(gen, cmd, pattern, canRetry, before, notify, scriptToken) {
+  const waiting = () => notify(cmd + " 응답 지연 · 다시 보내지 않고 결과 확인");
+  waiting();
+  const last = /물품의 무게[\s\S]*\[\d+,\d+,\d+\]/;
+  try {
+    await sendOnce(gen, "소지품", last, false, "stopped", scriptToken);
+  } catch (error) {
+    if (!(error instanceof MissingReply)) throw error;
+    for (const until = Date.now() + lateWaitMs; ; ) {
+      if (Date.now() > until) return null;
+      await wait(2000);
+      waiting();
+      const now = await output();
+      guard(now.character, gen, "stopped");
+      if (last.test(delta(error.before, now.text))) break;
+    }
+  }
+  const echo = "\n> " + cmd + "\n";
+  const added = delta(before, (await output()).text);
+  const body = added
+    .slice(added.indexOf(echo) + echo.length)
+    .replace(/\n> (?:점수|경험치|소지품)\n/g, "\n");
+  refused(cmd, body);
+  if (canRetry && body.includes("전투중엔 움직일")) return { blocked: true };
+  return pattern.test(body) ? body : null;
 }
 
 export function huntingActivity(text) {
@@ -547,7 +599,13 @@ async function leaveClinic(send, stats) {
 // 혼잣말 없이 걷다가 전투가 걸리면 이동이 거절된다. 평타만으로는 오래 걸리므로
 // 사냥과 같은 멸겁화로 끝낸다. 왕역귀처럼 오래 걸리는 몹도 끝까지 잡고, 제한 시간을
 // 넘기거나 응답이 계속 없으면 이동 재시도 판단에 맡긴다.
-export async function fightOff(send, pause = wait, limit = stallLimitMs) {
+// stop은 그만 싸워야 할 응답인지 판단한다.
+export async function fightOff(
+  send,
+  pause = wait,
+  limit = stallLimitMs,
+  stop = () => false,
+) {
   const until = Date.now() + limit;
   for (let silent = 0; silent < 20 && Date.now() < until; silent++) {
     let reply = "";
@@ -561,7 +619,7 @@ export async function fightOff(send, pause = wait, limit = stallLimitMs) {
         throw error;
     }
     if (reply) silent = -1;
-    if (/공격하나요|싸움이 끝났습니다/.test(reply)) return;
+    if (/공격하나요|싸움이 끝났습니다/.test(reply) || stop(reply)) return;
     await pause(/모자라/.test(reply) ? 4000 : 1000);
   }
 }
@@ -1113,8 +1171,6 @@ async function main() {
     name: "벌레둥지",
     script: nest,
     book: den,
-    // 입구까지는 몹을 찾지 않고 지나가고, 왕역귀가 있는 벌레굴 입구에서는 싸우지 않는다.
-    lap: { travel: 2, slip: [nestMap.denAt] },
   };
   const siteOf = (trial) => (trial.nest ? nestSite : yardSite);
   const trialOpen = () => !!memory.trial && memory.trial.stage !== "done";
@@ -1170,7 +1226,6 @@ async function main() {
   // 시작하지 못해도 묘지 준비 횟수나 묘지 보류에는 남기지 않는다.
   async function tryNest(gen, view, known) {
     if (!nestDue(nestNo, memory, selected, view)) return null;
-    if (!(await canRunNest())) return false;
     try {
       return await startLap(gen, "nest", known);
     } catch (error) {
@@ -1339,8 +1394,20 @@ async function main() {
     phase = home ? "광장 복귀" : "확인 필요";
     status(trialSummary(trial));
   }
-  const trialSend = (gen) => (cmd, re, retry) =>
-    command(gen, cmd, re, retry && "fight", status, memory.agentStop);
+  const trialSend = (gen) => async (cmd, re, retry) => {
+    const fight = retry && "fight";
+    const token = memory.agentStop;
+    if (!roomCommand.test(cmd)) return command(gen, cmd, re, fight, status, token);
+    try {
+      return await sendOnce(gen, cmd, re, fight, "stopped", token);
+    } catch (error) {
+      if (error.before === undefined) throw error;
+      const reply = await lateReply(gen, cmd, re, fight, error.before, status, token);
+      if (reply) return reply;
+      if (cmd !== "봐") throw error;
+      return sendOnce(gen, cmd, re, fight, "stopped", token);
+    }
+  };
   function trialPath() {
     const { trial } = memory;
     return new Path(trial.path, (path) => {
@@ -1355,7 +1422,31 @@ async function main() {
   async function nestStep(send, cmd, re, from) {
     const { trial } = memory;
     if (!from) return send(cmd, re);
-    let reply = await send(cmd, re, true);
+    // 왕역귀가 있는 벌레굴 입구에서는 쉬지 않는다.
+    const n =
+      trial.stage === "return"
+        ? Number(trial.walk?.at[0])
+        : (trial.path?.rooms.length ?? 1) - 1;
+    const calm = from !== nestMap.denKey;
+    if (calm && n >= nestMap.gate)
+      await catchBreath(
+        send,
+        // 다른 사용자가 있는 방에서는 되도록 쉬지 않고 다음 칸으로 간다.
+        movementNeed(
+          trial.crowded ? 1 : nestMap.exitSteps(den, n),
+          trial.maxMovement,
+        ),
+      );
+    let reply;
+    try {
+      reply = await send(cmd, re, true);
+    } catch (error) {
+      if (!error.tired || !calm) throw error;
+      // 거절되어 움직이지 않은 것이 확실하므로 쉰 뒤 같은 이동을 한 번 더 보낸다.
+      trial.movement = 0;
+      await catchBreath(send, stepCost);
+      reply = await send(cmd, re, true);
+    }
     if (typeof reply === "string") return reply;
     trial.fights++;
     if (
@@ -1377,20 +1468,78 @@ async function main() {
       cmd,
       re,
       (text) =>
-        trial.stage === "survey" &&
+        trial.stage !== "return" &&
         Number([...text.matchAll(/\[(\d+),\d+,\d+\]/g)].at(-1)?.[1]) < trial.minHp,
     );
     if (reply) return reply;
     // 들어가는 길이면 시험을 그만두고 돌아간다. 나오는 길이면 잡아야만 지나갈 수 있다.
-    if (trial.stage === "survey") throw new StayedPut(cmd + "쪽으로 도망 실패");
+    if (trial.stage !== "return") throw new StayedPut(cmd + "쪽으로 도망 실패");
     status("도망 실패 · 멸겁화로 끝까지 대응");
     return moveWithCheck(send, cmd, re, from, () => fightOff(send));
+  }
+  function readVitals(text) {
+    const { trial } = memory;
+    const last = [...text.matchAll(/\[(\d+),(\d+),(\d+)\]/g)].at(-1);
+    if (!last) return false;
+    const [hp, mp, movement] = last.slice(1).map(Number);
+    trial.walkHp = hp;
+    trial.lowHp = Math.min(trial.lowHp, hp);
+    trial.lowMp = Math.min(trial.lowMp, mp);
+    if (trial.nest) trial.movement = movement;
+    return true;
+  }
+  // 벌레둥지에서 다음 칸과 빠져나올 몫의 이동력이 모자라면 싸움이 없을 때 그 자리에서 쉰다.
+  async function catchBreath(send, need) {
+    const { trial } = memory;
+    // 쉬어도 차지 않았으면 돌아가는 길에서는 다음 칸 몫만 확인한다.
+    if (trial.restFailed) need = stepCost;
+    if (!(trial.movement < need)) return;
+    const fleeing = trial.stalled || trial.walkHp < trial.minHp;
+    const inward = trial.stage !== "return";
+    const token = memory.agentStop;
+    let { text: seen } = await output();
+    const tools = {
+      pause: wait,
+      tell: status,
+      ask: async () => readVitals(await send("봐", prompt)),
+      async read() {
+        const { character, text } = await output();
+        guard(character, trial.gen, "stopped");
+        check(ownsStop(character, token), "수동 조작 감지");
+        let added = "";
+        try {
+          added = delta(seen, text);
+        } catch {
+          // 새로 온 부분을 가릴 수 없으면 다음 출력부터 다시 본다.
+        }
+        seen = text;
+        return { heard: readVitals(added), attacked: attackedBy(added) };
+      },
+    };
+    for (;;) {
+      const limit = inward ? Math.min(restLimitMs, restTotalMs - trial.restMs) : restLimitMs;
+      const result = await rest(tools, trial, limit);
+      trial.progressAt = Date.now();
+      save(state, memory);
+      if (result === "attacked" && !fleeing) {
+        trial.fights++;
+        status("쉬는 중 전투 · 멸겁화로 대응");
+        await fightOff(send, wait, nestFightMs, lapStop);
+        ({ text: seen } = await output());
+        if (trial.walkHp < trial.minHp) return;
+        continue;
+      }
+      if (result === "limit") trial.restFailed = true;
+      if (result === "limit" && (inward || trial.movement < stepCost))
+        throw new StayedPut("이동력 회복 제한 시간 초과 · " + trial.movement);
+      return;
+    }
   }
   // 묘지로 오가는 길. 방마다 이름과 출구를 확인하고, 전투가 걸리면 끝낸 뒤 같은 방에서 잇는다.
   const trialMover = (send) => async (cmd, re, from) => {
     const { trial } = memory;
     if (
-      trial.stage === "survey" &&
+      trial.stage !== "return" &&
       trial.path?.pending?.kind === "go" &&
       trial.walkHp < trial.minHp
     )
@@ -1402,16 +1551,167 @@ async function main() {
           status(dir + " 이동 중 전투 · 멸겁화로 대응 " + n);
           await fightOff(send);
         });
-    const vitals = [...reply.matchAll(/\[(\d+),(\d+),\d+\]/g)].at(-1);
-    if (vitals) {
-      trial.walkHp = Number(vitals[1]);
-      trial.lowHp = Math.min(trial.lowHp, trial.walkHp);
-      trial.lowMp = Math.min(trial.lowMp, Number(vitals[2]));
-    }
+    readVitals(reply);
+    roomReplied = reply;
     const position = roomKey(reply);
     if (position) observe({ position });
     return position;
   };
+  // 벌레둥지 한 바퀴. 혼잣말은 같은 방의 사용자를 가리지 못하므로 에이전트가 방마다 확인하며
+  // 직접 이동하고 공격한다. 부를 때마다 한 방을 처리하고 한 칸 이동한다. 지나온 길과 결과를
+  // 모르는 이동은 trial.path에 저장한다.
+  let roomReplied = "",
+    watchedLap,
+    nestRoom;
+  const inside = nestMap.end - nestMap.gate;
+  // 새로 온 출력에서 처치와 피해, 체력과 이동력을 쌓는다.
+  async function recordLapOutput() {
+    const { trial } = memory;
+    const { text } = await output();
+    const body = text.slice(0, text.lastIndexOf("\n") + 1);
+    const kills = trial.kills;
+    try {
+      track(trial, delta(trial.tail, body));
+    } catch {
+      trial.missed = true;
+    }
+    trial.tail = body.slice(-2048);
+    if (trial.kills > kills) trial.progressAt = Date.now();
+    readVitals(text.slice(-2048));
+    trial.dead = atClinic(text);
+  }
+  const stalled = (trial) => Date.now() - trial.progressAt > stallLimitMs;
+  // 치료소로 옮겨졌거나 체력이 낮거나 오래 못 잡으면 멈춘다. 대상이 이미 없어 주문이 허공에
+  // 나갔으면 방을 다시 본다.
+  function lapStop(reply = "") {
+    const { trial } = memory;
+    readVitals(reply);
+    if (trial.stage === "hunt")
+      status(
+        `벌레둥지 ${trial.room ?? "가는 길"} · 처치 ${trial.kills}마리 · 비켜 간 방 ${trial.dodged}곳 · 최저 체력 ${trial.lowHp}`,
+      );
+    return (
+      trial.dead ||
+      trial.walkHp < trial.minHp ||
+      stalled(trial) ||
+      /따뜻하게\s*해|당신을\s*궁금하/.test(reply)
+    );
+  }
+  function turnBack(reason) {
+    const { trial } = memory;
+    const { rooms, pending } = trial.path;
+    if (reason) trial.reason = reason;
+    else trial.complete = true;
+    trial.fault = !!reason;
+    trial.stalled = stalled(trial);
+    trial.endedAt = Date.now();
+    trial.tries = 0;
+    trial.walk = nestMap.Homeward.locate(rooms, pending, trial.mismatch ?? null);
+    trial.stage = "return";
+    save(state, memory);
+    status(reason ? "시험 중단 · " + reason : "벌레둥지 한 바퀴 완료 · 복귀 준비");
+  }
+  // 다음 방으로 바로 이어 가도 되면 true다.
+  async function stepNest(c, text) {
+    const { trial } = memory;
+    const path = trialPath();
+    const s = c.gameStatus?.latest;
+    const measured =
+      c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
+    const halt = atClinic(text)
+      ? "치료소 이동 감지"
+      : !nestNo
+        ? "시험 설정 꺼짐"
+        : Date.now() - trial.huntAt > lapLimitMs
+          ? `총 제한 시간 ${lapLimitMs / 60_000}분 초과`
+          : stalled(trial)
+            ? `${stallLimitMs / 60_000}분간 새 방과 처치 없음`
+            : trial.walkHp < trial.minHp
+              ? `체력 저하 · ${trial.walkHp} < ${trial.minHp}`
+              : measured && s.fullness !== null && s.fullness < minFullness
+                ? "포만감 부족 · " + s.fullness
+                : null;
+    if (halt) return turnBack(halt);
+    const raw = trialSend(trial.gen);
+    const send = async (...args) => {
+      try {
+        return await raw(...args);
+      } finally {
+        await recordLapOutput();
+      }
+    };
+    try {
+      if (watchedLap !== trial) {
+        // 다시 시작했으면 마지막 이동이 끝났는지 알 수 없을 때만 돌아가고, 아니면 잇는다.
+        if (path.pending) return turnBack("에이전트 중단");
+        const reply = await send("봐", prompt);
+        check(roomKey(reply) === path.key, "현재 방이 기록과 다름");
+        nestRoom = readView(reply);
+        watchedLap = trial;
+      }
+      const n = path.rooms.length - 1;
+      if (n >= nestMap.gate && nestRoom) {
+        const avoided = await clearRoom(
+          {
+            look: () => send("봐", prompt),
+            stop: lapStop,
+            async strike() {
+              try {
+                return await send(
+                  "귀신 쳐",
+                  /귀신이 없습니|공격할수 없습니|공격한다|때렸습니다|후려갈|빗나갔|싸우고 이짜/,
+                );
+              } catch (error) {
+                if (!(error instanceof MissingReply || error instanceof CommandFailed))
+                  throw error;
+                return "";
+              }
+            },
+            fight() {
+              trial.fights++;
+              return fightOff(send, wait, stallLimitMs, lapStop);
+            },
+          },
+          nestRoom,
+        );
+        nestRoom = null;
+        if (lapStop()) return true;
+        if (avoided) {
+          trial.dodged++;
+          for (const line of avoided.strange)
+            if (trial.strange.length < 10 && !trial.strange.includes(line))
+              trial.strange.push(line);
+          status("다른 사용자 또는 모르는 대상 확인 · 공격하지 않고 지나가기");
+        }
+        trial.crowded = avoided?.users.length ? (trial.crowded ?? 0) + 1 : 0;
+        save(state, memory);
+        if (n < nestMap.end && trial.crowded >= maxCrowded)
+          return turnBack(`다른 사용자와 ${maxCrowded}칸 연속 겹침`);
+      }
+      if (n === nestMap.end) return turnBack();
+      const dir = nestMap.route[n];
+      if (!hasExit(path.key, dir)) return turnBack(dir + " 출구 없음 · " + path.key);
+      await path.go(trialMover(send), dir);
+      nestRoom = readView(roomReplied);
+      trial.progressAt = Date.now();
+      trial.tries = 0;
+      if (n + 1 === nestMap.gate) trial.enteredAt = Date.now();
+      if (n + 1 >= nestMap.gate) trial.room = `${n + 1 - nestMap.gate}/${inside}칸`;
+      trial.mismatch = nestMap.learn(den, path.rooms);
+      save(state, memory);
+      lapStop();
+      return trial.mismatch === null
+        ? true
+        : turnBack("기록과 다른 방 · " + path.key);
+    } catch (error) {
+      if (path.pending || error instanceof StayedPut || ++trial.tries > 3)
+        return turnBack(error.message);
+      // 조회나 공격의 응답만 놓쳤다. 움직이지 않았으므로 방을 다시 보고 잇는다.
+      watchedLap = undefined;
+      save(state, memory);
+      status("잠시 뒤 현재 방부터 다시 확인 · " + error.message);
+    }
+  }
   // 회차 측정에만 쓰는 값이라 응답이 없으면 비워 두고 계속한다.
   async function measuredXp(send) {
     try {
@@ -1529,7 +1829,10 @@ async function main() {
     const { text } = await output();
     Object.assign(trial, {
       stage: "hunt",
-      script: site.script,
+      // 벌레둥지는 혼잣말을 실행하지 않으므로 지금 지정된 혼잣말을 그대로 둔다.
+      ...(!inNest && { script: site.script }),
+      // 왕복 중에 낮아진 체력은 광장에서 회복했다.
+      walkHp: undefined,
       huntAt: Date.now(),
       activityAt: Date.now(),
       progressAt: Date.now(),
@@ -1538,8 +1841,9 @@ async function main() {
     save(state, memory);
     phase = hunt ? "사냥 중" : name;
     status(hunt ? "묘지 사냥 회차 시작" : site.name + " 한 바퀴 시험 사냥 시작");
+    if (inNest) return true;
     try {
-      await restart(gen, site.script, { trail, minHp: trial.minHp, ...site.lap });
+      await restart(gen, site.script, { trail, minHp: trial.minHp });
     } catch (error) {
       const { character } = await output();
       if (character.scriptState === "stopped" && character.scriptToken === token) {
@@ -1567,17 +1871,16 @@ async function main() {
       memory.rates[site.name],
       s,
       c.connected &&
-        running &&
+        (trial.nest ? !!trial.enteredAt : running && s?.scriptState === "running") &&
         trial.stage === "hunt" &&
         c.gameStatus?.state === "ok" &&
-        s?.name === c.name &&
-        s.scriptState === "running",
+        s?.name === c.name,
     );
     data = {
       ...view,
       ready: trial.hunt && view.ready,
       region: site.name,
-      room: roomProgress(text, site.script),
+      room: trial.nest ? trial.room : roomProgress(text, site.script),
       metrics: memory.rates[site.name],
       rates: memory.rates,
       reason: !trial.hunt
@@ -1612,6 +1915,8 @@ async function main() {
       trial.stage = "return";
       save(state, memory);
     }
+    if (trial.stage === "hunt" && trial.nest)
+      return owned ? stepNest(c, text) : endTrial("수동 조작 감지");
     if (trial.stage === "hunt") {
       const body = text.slice(0, text.lastIndexOf("\n") + 1);
       let added = "",
@@ -1641,7 +1946,7 @@ async function main() {
       if (!lap)
         return endTrial(running ? "수동 실행 감지" : "지나온 길 기록 없음");
       if (!owned) {
-        const off = !trial.hunt && !(trial.nest ? nestNo : trialNo);
+        const off = !trial.hunt && !trialNo;
         const measured =
           c.gameStatus?.state === "ok" && now - Date.parse(s?.observedAt) < 120000;
         const reason = !running
@@ -1717,7 +2022,7 @@ async function main() {
     });
     const moved = trial.walk.moves;
     try {
-      if (trial.script === site.script && trial.xpEnd === undefined) {
+      if (trial.xpStart !== undefined && trial.xpEnd === undefined) {
         // 측정만 실패한 것이면 기록을 비워 두고 바로 돌아간다.
         trial.xpEnd = null;
         trial.xpEnd = await measuredXp(send);
@@ -1821,13 +2126,6 @@ async function main() {
     );
     return !lapMissing;
   }
-  async function canRunNest() {
-    const { scripts: catalog, lapTravel } = await api("scripts");
-    if (lapTravel && catalog.some((x) => x.id === nest && !x.error)) return true;
-    holdNest("웹 모노로그 업데이트 필요");
-    status("벌레둥지 시험 보류 · 웹 모노로그 업데이트 필요");
-    return false;
-  }
   for (;;) {
     try {
       const current = await output();
@@ -1856,8 +2154,7 @@ async function main() {
         continue;
       }
       if (trialOpen()) {
-        await stepTrial(current);
-        await wait(2000);
+        if (!(await stepTrial(current))) await wait(2000);
         continue;
       }
       // 시험 뒤에는 실제로 지정된 혼잣말을 따른다. 묘지를 직접 실행하면 조작하지 않는다.
@@ -2199,12 +2496,10 @@ async function main() {
           catalog.some((x) => x.id === name && !x.error);
         check(available(selected), "스크립트 없음");
         const runTrial =
-          trialReady && (await (due === "nest" ? canRunNest() : canRunLap()));
+          trialReady && (due === "nest" || (await canRunLap()));
         if (trialReady && !runTrial) {
-          if (due !== "nest") {
-            holdLap("웹 모노로그 업데이트 필요");
-            status("묘지 시험 보류 · 웹 모노로그 업데이트 필요");
-          }
+          holdLap("웹 모노로그 업데이트 필요");
+          status("묘지 시험 보류 · 웹 모노로그 업데이트 필요");
           if (!view.ready) continue;
         }
         const confirm = await output();

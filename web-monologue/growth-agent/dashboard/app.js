@@ -208,6 +208,12 @@ function showLap(id, trial, [otherName, otherRate]) {
         ["최저 체력", num(r.lowHp) + " / " + num(r.maxHp)],
         ["최저 정신력", num(r.lowMp) + " / " + num(r.maxMp)],
         ["진행한 방", r.room ?? "—"],
+        ...(r.dodged == null
+          ? []
+          : [
+              ["비켜 간 방", num(r.dodged) + "곳"],
+              ["이동력 회복", minutes(r.restMinutes)],
+            ]),
       ]
     : [
         ["잡은 몹", num(trial.kills) + "마리"],
@@ -226,6 +232,8 @@ function showLap(id, trial, [otherName, otherRate]) {
     r?.reason ?? trial.reason,
     r && !r.home && r.returned,
     r?.missed && "일부 구간은 기록하지 못했습니다.",
+    r?.dodged > 0 && "다른 사용자 등을 비켜 간 방이 있어 묘지와 비교할 때 감안하세요.",
+    r?.strange?.length && "모르는 줄: " + r.strange.join(" / "),
   ].filter(Boolean);
   put(id + "Reason", notes.join(" · "));
 }
