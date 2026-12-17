@@ -85,7 +85,7 @@ export function createApp(options: AppOptions) {
         if (method !== "GET" && request.headers["x-iyagi-request"] !== "1")
           throw new HttpError(403, "웹앱에서 요청하세요.");
         if (method === "GET" && url.pathname === "/api/scripts")
-          return json(200, { scripts: catalog.entries, singleLap: true });
+          return json(200, { scripts: catalog.entries, singleLap: true, lapTravel: true });
         if (url.pathname === "/api/characters") {
           if (method === "GET")
             return json(200, { characters: manager.list() });

@@ -1,6 +1,8 @@
 export const village = "평타사냥V1.0/평타사냥/(50)폐가촌_구리마녀제외.scs";
 export const summit = "스킬사냥V1.1/(80)산촌_멸겁화.scs";
 export const graveyard = "스킬사냥V1.1/(150)묘지_멸겁화.scs";
+// 지능 220 이상이라 거대풍뎅이도 잡는 판을 쓴다.
+export const nest = "스킬사냥V1.1/(180)벌레_풍뎅이포함_멸겁화.scs";
 const skillLap = /당신 : 스킬사냥 v1\.1 \d+회차 완료 \d+회차 시작/;
 
 // 구역마다 다른 값. last는 회차 마지막 방 번호, outward는 원본 SCS의 방목록[0]이다.
@@ -49,6 +51,15 @@ export const zones = {
     ],
   },
 };
+zones[nest] = {
+  name: "벌레둥지",
+  last: 23,
+  lap: skillLap,
+  // 원본 방목록[0]~[2]. 묘지 입구에서 벌레굴 입구로 가서 땅속으로 내려간다.
+  outward: [...zones[graveyard].outward, "서", "서", "서", "땅속"],
+  // 원본 방목록[3]~[23]을 이동 하나씩 이은 것.
+  loop: [..."북동북북서북북동동남남남서서서북북동북북서서남남남동동남"],
+};
 export const outward = zones[summit].outward;
 export const zone = (script = village) => zones[script].name;
 export const fileOf = (script) => script.split("/").at(-1);
@@ -73,6 +84,7 @@ export const reverse = {
   서: "동",
   동: "서",
   나가는길: "광장",
+  땅속: "위",
 };
 export const prompt = /<<[^>]+>>[\s\S]*?출구는 [가-힣 ]+ 쪽[\s\S]*?\[\d+,\d+,\d+\]/;
 export const hasExit = (key, dir) => key.split(/[ /]/).includes(dir);

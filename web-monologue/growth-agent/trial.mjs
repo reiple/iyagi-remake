@@ -1,5 +1,5 @@
 import { mountain } from "./mountain.mjs";
-import { graveyard, summit, village, zones } from "./routes.mjs";
+import { summit, village } from "./routes.mjs";
 import { entry, resourceGaps } from "./region-advisor.mjs";
 
 // 첫 시험의 최저 체력은 94%였다. 절반은 전투 한 번으로 회차가 끝나지 않고,
@@ -74,6 +74,42 @@ export function lapDue(trialNo, huntNo, memory, selected, view, now = Date.now()
     : null;
 }
 
+// 광장에 있을 때 벌레둥지 시험을 시작할지. 묘지 주 사냥이 켜져 있어도 번호마다 한 번 한다.
+// 거대풍뎅이도 잡으므로 공략의 지능 기준까지 본다.
+const nestEntry = { ...entry("벌레둥지"), 지능: 220 };
+export function nestDue(no, memory, selected, view, now = Date.now()) {
+  return nestView(no, memory, selected, view.stats, now).label === "대기";
+}
+export function nestView(no, memory, selected, stats, now = Date.now()) {
+  const { trial, nest = {} } = memory;
+  const left = nest.holdAt + holdMs - now;
+  const gaps = Object.entries(nestEntry).filter(([name, min]) => !(stats?.[name] >= min));
+  const [label, reason] =
+    trial?.nest && !trial.result
+      ? ["진행 중", "마치면 광장으로 돌아옵니다."]
+      : !no
+        ? ["꺼짐", "NEST_TRIAL 번호를 지정하면 한 번 시험합니다."]
+        : nest.no === no
+          ? ["시험 마침", `${no}번 시험을 마쳤습니다. 다시 하려면 NEST_TRIAL 번호를 바꾸세요.`]
+          : left > 0 && left <= holdMs
+            ? [
+                "보류",
+                `${nest.holdReason ?? "준비를 마치지 못함"} · ${Math.ceil(left / 60_000)}분 뒤 다시 봅니다.`,
+              ]
+            : selected === village || !memory.trail || gaps.length
+              ? [
+                  "조건 미달",
+                  gaps.map(([name, min]) => name + " " + min).join(", ") ||
+                    "산촌 길을 확인한 뒤에 시험합니다.",
+                ]
+              : ["대기", "다음에 광장에 있을 때 한 번 시험합니다."];
+  return { on: !!no, label, reason, result: nest.result ?? null };
+}
+// 묘지 완주 확인과 실패 횟수는 건드리지 않는다.
+export function recordNest(nest, trial) {
+  nest.result = { no: trial.nest, ...trial.result };
+}
+
 // 회차가 끝날 때마다 완주 확인과 실패 횟수를 남긴다.
 export function recordLap(yard, trial, huntNo, now = Date.now()) {
   const { complete, home, returned } = trial.result;
@@ -91,10 +127,12 @@ export function recordLap(yard, trial, huntNo, now = Date.now()) {
   }
 }
 
-export function newTrial(no, gen, stats, hunt = false, now = Date.now()) {
+// nest는 벌레둥지 시험 번호다. 이때도 no에는 묘지 시험 번호를 그대로 둔다.
+export function newTrial(no, gen, stats, hunt = false, now = Date.now(), nest) {
   return {
     no,
     hunt,
+    ...(nest && { nest }),
     gen,
     stage: "survey",
     script: summit,
@@ -155,7 +193,7 @@ export function track(trial, added) {
   }
 }
 
-export function finishTrial(trial, { home, reason, lap, summitRate, now }) {
+export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) {
   const enteredAt = trial.enteredAt;
   const endedAt = trial.endedAt ?? now;
   const minutes = enteredAt ? (endedAt - enteredAt) / 60_000 : null;
@@ -177,6 +215,7 @@ export function finishTrial(trial, { home, reason, lap, summitRate, now }) {
     xpPerHour:
       xp !== null && minutes > 0 ? Math.round((xp * 60) / minutes) : null,
     summitXpPerHour: summitRate ?? null,
+    ...(trial.nest && { yardXpPerHour: yardRate ?? null }),
     kills: trial.kills,
     mobs: Object.keys(trial.mobs),
     damage: count
@@ -195,15 +234,27 @@ export function finishTrial(trial, { home, reason, lap, summitRate, now }) {
 
 export function trialView(trial) {
   if (!trial) return null;
-  const { no, hunt, stage, startedAt, reason, kills, lowHp, lowMp, result } = trial;
-  return { no, hunt: !!hunt, stage, startedAt, reason, kills, lowHp, lowMp, result };
+  const { no, hunt, nest, stage, startedAt, reason, kills, lowHp, lowMp, result } = trial;
+  return {
+    no,
+    hunt: !!hunt,
+    ...(nest && { nest }),
+    stage,
+    startedAt,
+    reason,
+    kills,
+    lowHp,
+    lowMp,
+    result,
+  };
 }
 
 const fmt = (n) => (n == null ? "미확인" : n.toLocaleString("ko-KR"));
 export function trialSummary(trial) {
   if (!trial) return "묘지 시험 기록이 없습니다.";
   const r = trial.result;
-  const name = trial.hunt ? "묘지 회차" : "묘지 시험";
+  const zone = trial.nest ? "벌레둥지" : "묘지";
+  const name = zone + (trial.hunt ? " 회차" : " 시험");
   if (!r)
     return (
       name +
@@ -214,11 +265,15 @@ export function trialSummary(trial) {
       "."
     );
   return [
-    r.complete ? "묘지 한 바퀴 완료" : name + " 중단 · " + r.reason,
+    r.complete ? zone + " 한 바퀴 완료" : name + " 중단 · " + r.reason,
     r.home ? "광장 복귀 확인" : "광장 복귀 못 함 · " + r.returned,
     "사냥 " + (r.minutes == null ? "시작 안 함" : r.minutes.toFixed(1) + "분"),
     "경험치 " + fmt(r.xp),
-    "시간당 " + fmt(r.xpPerHour) + " (산촌 " + fmt(r.summitXpPerHour) + ")",
+    "시간당 " +
+      fmt(r.xpPerHour) +
+      (trial.nest
+        ? " (묘지 " + fmt(r.yardXpPerHour) + ")"
+        : " (산촌 " + fmt(r.summitXpPerHour) + ")"),
     "처치 " + fmt(r.kills) + "마리",
     "몹 " + (r.mobs.join(", ") || "미확인"),
     "멸겁화 " +
@@ -230,5 +285,3 @@ export function trialSummary(trial) {
     ...(r.missed ? ["일부 구간 기록 누락"] : []),
   ].join(" · ");
 }
-
-export const graveyardRooms = zones[graveyard].outward.length;

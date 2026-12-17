@@ -6,12 +6,21 @@ export type LapOptions = {
   trail: string[];
   // 체력이 이보다 낮으면 다음 이동이나 새 공격을 시작하지 않는다.
   minHp: number;
+  // 방목록의 이 번호까지는 몹을 찾지 않고 한 번에 지나간다.
+  travel?: number;
+  // trail에서 이 번호의 방은 싸우지 않는다. 전투로 이동이 막히면 가려던 쪽으로 도망간다.
+  slip?: number[];
 };
 type Room = { dir: string; key: string; at: number };
-export type MoveResult = "arrived" | "blocked";
+// slip은 싸우지 않을 방에서 붙잡힌 것, clear는 도망갈 전투가 이미 끝난 것이다.
+export type MoveResult = "arrived" | "blocked" | "slip" | "clear";
 
 const replyWait = 6500;
-const direction = /^(?:동|서|남|북|나가는길)$/;
+const direction = /^(?:동|서|남|북|나가는길|땅속)$/;
+const flee = " 도망";
+// 실서버 기록에서 도망은 덜미를 잡혀 실패하기도 했다. 1초 간격으로 이만큼 시도한다.
+const slipTries = 20;
+const slipWait = 1000;
 const attack = /^\s*귀신 쳐\s*$/;
 const ansi = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\r/g;
 
@@ -25,17 +34,29 @@ export function roomKey(text: string) {
 }
 
 export function lapOptions(value: unknown): LapOptions {
-  const { trail, minHp } = (value ?? {}) as LapOptions;
+  const { trail, minHp, travel, slip } = (value ?? {}) as LapOptions;
   if (
     !Array.isArray(trail) ||
     trail.length < 2 ||
     trail.length > 100 ||
     trail.some((key) => typeof key !== "string" || !key || key.length > 300) ||
     !Number.isInteger(minHp) ||
-    minHp < 1
+    minHp < 1 ||
+    (travel !== undefined && !(Number.isInteger(travel) && travel > 0 && travel <= 100)) ||
+    (slip !== undefined &&
+      !(
+        Array.isArray(slip) &&
+        slip.length <= 10 &&
+        slip.every((n) => Number.isInteger(n) && n > 0 && n < trail.length)
+      ))
   )
     throw Error("한 바퀴 실행 설정이 올바르지 않습니다.");
-  return { trail: [...trail], minHp };
+  return {
+    trail: [...trail],
+    minHp,
+    ...(travel !== undefined && { travel }),
+    ...(slip && { slip: [...slip] }),
+  };
 }
 
 // 메인 스레드에 두어 혼잣말을 멈춘 뒤에 온 이동 응답도 기록한다.
@@ -65,7 +86,9 @@ export class LapTrail {
     if (attack.test(text)) this.checkHp();
   }
 
-  move(dir: string): Promise<MoveResult> {
+  // text는 방향이거나 "방향 도망"이다.
+  move(text: string): Promise<MoveResult> {
+    const dir = text.endsWith(flee) ? text.slice(0, -flee.length) : text;
     const n = this.rooms.length;
     if (!this.rooms.at(-1)!.key.split(/[ /]/).includes(dir))
       throw Error(`${n}번째 이동 ${dir} 출구 없음 · 중지`);
@@ -108,7 +131,10 @@ export class LapTrail {
           : "arrived",
       );
     }
-    if (text.includes("전투중엔 움직일")) this.settle("blocked");
+    if (text.includes("전투중엔 움직일"))
+      this.settle(this.options.slip?.includes(this.rooms.length - 1) ? "slip" : "blocked");
+    else if (text.includes("덜미를 잡혔")) this.settle("slip");
+    else if (text.includes("무서워서 도망")) this.settle("clear");
     else if (text.includes("그 방향은 없습니다"))
       this.settle(Error(`${this.rooms.length}번째 이동 ${this.pending} 거절 · 중지`));
   }
@@ -122,6 +148,11 @@ export class LapTrail {
 // 워커에서 원본 SCS의 전송을 가로챈다. 원본 파일과 공통 헤더는 그대로 둔다.
 export class SingleLap {
   private rest?: { n: number; moves: string[] };
+  private travel: number;
+
+  constructor(travel = 0) {
+    this.travel = travel;
+  }
 
   async send(
     runtime: Runtime,
@@ -139,15 +170,47 @@ export class SingleLap {
     if (lap > 1 && /^\r\n[^\r\n]/.test(text)) return runtime.stop();
     if (!list[n] || text !== runtime.str(list[n]).replaceAll("|", "\r\n"))
       return transmit(text);
+    const first = n === 0 && this.travel > 0 && !this.rest;
+    if (first && this.travel >= list.length)
+      throw Error("한 바퀴 실행 설정이 혼잣말의 방목록과 맞지 않습니다.");
     // 전투로 막혔던 묶음은 원본처럼 처음부터 다시 보내지 않고 남은 이동만 잇는다.
-    const moves = this.rest?.n === n ? this.rest.moves : text.split("\r\n");
+    const moves =
+      this.rest?.n === n
+        ? this.rest.moves
+        : first
+          ? list
+              .slice(0, this.travel + 1)
+              .flatMap((bundle) => runtime.str(bundle as string).split("|"))
+          : text.split("\r\n");
+    const at = first ? this.travel : n;
+    // 원본은 묶음마다 귀신을 찾아 친다. 이어서 지나간 만큼 방 번호를 옮겨 그 공격을 건너뛴다.
+    if (first) runtime.globals.get("방번호")!.value = at;
     this.rest = undefined;
     if (!moves.every((dir) => direction.test(dir)))
       throw Error("확인할 수 없는 이동 명령 · " + moves.join(" "));
     for (const [i, dir] of moves.entries()) {
-      if ((await move(dir)) === "arrived") continue;
-      this.rest = { n, moves: moves.slice(i) };
+      if ((await this.step(runtime, dir, move)) === "arrived") continue;
+      this.rest = { n: at, moves: moves.slice(i) };
       return;
     }
+  }
+
+  private async step(
+    runtime: Runtime,
+    dir: string,
+    move: (text: string) => Promise<MoveResult>,
+  ) {
+    let result = await move(dir);
+    if (result !== "slip") return result;
+    for (let tries = 0; tries < slipTries; tries++) {
+      result = await move(result === "clear" ? dir : dir + flee);
+      if (result === "arrived") {
+        // 원본은 이 문구가 남아 있으면 이동이 막힌 줄 알고 제자리에서 기술을 쓴다.
+        runtime.buffer = runtime.buffer.replaceAll("전투중엔 움직일", "");
+        return result;
+      }
+      await runtime.sleep(slipWait);
+    }
+    throw Error(dir + " 도망 실패 · 중지");
   }
 }

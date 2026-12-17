@@ -20,7 +20,7 @@ const functions = workerData.program.functions;
 const filename = basename(functions["여기부터"].loc.file);
 const mountain = functions["기술쓰기"] && filename === "(80)산촌_멸겁화.scs";
 const route = mountain || filename === "산촌+by+델피에로.scs" ? new MountainRoute() : undefined;
-const lap = workerData.singleLap ? new SingleLap() : undefined;
+const lap = workerData.singleLap ? new SingleLap(workerData.travel) : undefined;
 const waitsForMana = mountain || !!lap;
 const transmit = (text: string) => request("send", text);
 const move = (dir: string): Promise<MoveResult> => request("move", dir);

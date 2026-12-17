@@ -1,0 +1,65 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { id } from "./growth.mjs";
+import { summit } from "./routes.mjs";
+
+// 에이전트 본체를 별도 프로세스로 실행한다. fixture가 fetch를 바꾸므로
+// 웹 모노로그나 게임 서버에는 요청이 나가지 않는다.
+export function runAgent(scenario, { trial = "1", hunt = "0", nest = "0", memory } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "growth-graveyard-"));
+  const state = path.join(dir, "growth.json");
+  fs.writeFileSync(
+    state,
+    JSON.stringify(
+      memory ?? {
+        id,
+        initialized: true,
+        script: summit,
+        hit: { damage: 9000, samples: 3 },
+        rates: { 산촌: { gained: 2_510_000, elapsedMs: 3_600_000 } },
+        missions: Object.fromEntries(
+          [1, 2, 3, 4, 5].map((n) => ["1-" + n, "완료"]),
+        ),
+      },
+    ),
+  );
+  fs.writeFileSync(path.join(dir, "agent.json"), '{"events":[]}');
+  const env = {
+    ...process.env,
+    ACTIVE: "1",
+    MIN_XP: "50000",
+    MOUNTAIN_TRIAL: "0",
+    STATUS_DIR: dir,
+    GRAVEYARD_SCENARIO: JSON.stringify(scenario),
+    GRAVEYARD_HUNT: hunt,
+    NEST_TRIAL: nest,
+  };
+  if (trial === null) delete env.GRAVEYARD_TRIAL;
+  else env.GRAVEYARD_TRIAL = trial;
+  try {
+    const out = execFileSync(
+      process.execPath,
+      ["--import", "./graveyard.fixture.mjs", "growth.mjs"],
+      {
+        cwd: path.dirname(fileURLToPath(import.meta.url)),
+        encoding: "utf8",
+        timeout: 60000,
+        maxBuffer: 64 * 1024 * 1024,
+        env,
+      },
+    );
+    const memory = JSON.parse(fs.readFileSync(state, "utf8"));
+    return {
+      ...JSON.parse(out.split("RESULT ")[1]),
+      out: out.split("RESULT ")[0],
+      memory,
+      result: memory.trial?.result,
+      snapshot: JSON.parse(fs.readFileSync(path.join(dir, "agent.json"), "utf8")),
+    };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
