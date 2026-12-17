@@ -31,11 +31,13 @@ import {
 import {
   finishTrial,
   graveyardRooms,
+  holdMs,
   huntView,
   idleLimitMs,
   lapDue,
   lapGaps,
   lapLimitMs,
+  maxPrepRetries,
   maxReturns,
   minFullness,
   minMovement,
@@ -205,14 +207,33 @@ export async function moveWithCheck(
 }
 
 export class MissingReply extends Error {
-  constructor(cmd) {
+  constructor(cmd, other = "") {
     super(cmd + " 응답 없음 · 실행 여부 불명");
     this.command = cmd;
+    this.other = other;
   }
 }
 // The server answered, but the command did not do what was asked.
 export class CommandFailed extends Error {}
 const queries = new Set(["봐", "소지품", "수련도", "점수", "경험치"]);
+
+// 실서버는 몇 초 안에 들어온 세 번째 점수에 답하지 않았다. 1분마다 조회하는 웹 모노로그의
+// 점수·경험치도 함께 세어, 같은 조회는 이 시간 안에 두 번까지만 보낸다.
+// 2026-12-17 기록에서 약 6초 안의 세 번째는 빠졌고 약 9초 간격이면 답이 왔다.
+const queryWindowMs = 10_000;
+const asked = { 점수: [], 경험치: [] };
+async function paceQuery(cmd) {
+  if (!asked[cmd]) return;
+  const { character } = await output();
+  const times = [
+    ...asked[cmd],
+    Date.parse(character.gameStatus?.lastCheckedAt ?? ""),
+  ]
+    .filter((at) => Date.now() - at < queryWindowMs)
+    .sort((a, b) => b - a);
+  if (times.length >= 2) await wait(times[1] + queryWindowMs - Date.now());
+  asked[cmd] = [...asked[cmd].slice(-1), Date.now()];
+}
 
 export async function command(
   gen,
@@ -222,11 +243,14 @@ export async function command(
   notify = log,
   scriptToken,
 ) {
+  await paceQuery(cmd);
   try {
     return await sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken);
   } catch (error) {
     if (!(error instanceof MissingReply) || !queries.has(cmd)) throw error;
     notify(cmd + " 응답 없음 · 한 번 재조회");
+    if (error.other) log(cmd, "응답 대신 받은 출력", JSON.stringify(error.other));
+    await paceQuery(cmd);
     return sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken);
   }
 }
@@ -243,7 +267,8 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
   let deadline = Date.now() + 6500,
     blocked = false,
     silent = false,
-    answered = false;
+    answered = false,
+    other = "";
   while (Date.now() < deadline) {
     await wait(350);
     const now = await output();
@@ -262,6 +287,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
       .replace(/\n> (?:점수|경험치)\n/g, "");
     answered = true;
     silent = /^\s*(?:\[\d+,\d+,\d+\])?\s*$/.test(body);
+    other = body.trim().slice(0, 200);
     check(
       !/(?:^|\n)> (?!점수\n|경험치\n)|싸우고 이짜/.test(body),
       cmd + " 중단",
@@ -290,6 +316,10 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     } else if (pattern.test(body)) return body;
   }
   if (silent && !blocked) throw new MissingReply(cmd);
+  // 광장에서는 기다리는 동안 다른 출력이 끼어든다. 조회는 상태를 바꾸지 않으므로
+  // 원하는 답이 없으면 무응답과 똑같이 다시 물어도 된다.
+  if (answered && !blocked && queries.has(cmd))
+    throw new MissingReply(cmd, other);
   if (answered && !blocked) throw new CommandFailed(cmd + " 응답 확인 실패");
   throw Error(cmd + " 응답 확인 실패");
 }
@@ -1046,6 +1076,7 @@ async function main() {
     stoppedSince,
     lastRoom,
     lastActivity = Date.now(),
+    lapMissing = false,
     nextProbe = 0;
   const roomReply =
     /(?:갈수 있는 곳은 [^\n]+ 이다|출구는 [^\n]+ 쪽)[\s\S]*\[\d+,\d+,\d+\]/;
@@ -1058,7 +1089,56 @@ async function main() {
     save(state, memory);
     stoppedSince = Date.now();
   }
+  // 묘지를 주 사냥터로 켰는데 산촌에서 사냥하는 이유.
+  function summitReason() {
+    const hunt = huntView(huntNo, yard);
+    if (hunt.label !== "사용") return hunt.reason;
+    const left = memory.trialHoldAt + holdMs - Date.now();
+    if (left > 0 && left <= holdMs)
+      return (
+        (memory.holdReason ?? "지난 묘지 준비를 마치지 못함") +
+        " · " +
+        Math.ceil(left / 60_000) +
+        "분 뒤부터 다시 묘지로 이동"
+      );
+    return lapMissing
+      ? "웹 모노로그 업데이트 필요"
+      : "묘지 능력치 조건 미충족";
+  }
+  function holdLap(reason) {
+    memory.trialHoldAt = Date.now();
+    memory.holdReason = reason;
+    delete memory.prepTries;
+  }
+  // 광장에서 조회 응답만 놓쳤으면 산촌으로 빠지지 않고 다음 정지 확인 때 다시 준비한다.
+  // 횟수를 넘기면 보류해 산촌에서 사냥한다. 회차 실패로는 세지 않는다.
+  async function prepareLap(run) {
+    try {
+      return await run();
+    } catch (error) {
+      if (trialOpen()) throw error;
+      if (!(error instanceof MissingReply) || !queries.has(error.command)) {
+        if (memory.trialHoldAt) memory.holdReason ??= error.message;
+        throw error;
+      }
+      const tries = (memory.prepTries ?? 0) + 1;
+      nextProbe = Date.now() + 90000;
+      if (tries > maxPrepRetries) {
+        holdLap("묘지 준비 " + tries + "번 실패 · " + error.message);
+        delete memory.lapEnd;
+        throw Error(memory.holdReason);
+      }
+      memory.prepTries = tries;
+      // 이유가 적힌 보류는 준비 전에 이미 정해진 것이므로 유지한다.
+      if (!memory.holdReason) delete memory.trialHoldAt;
+      throw Error(
+        `묘지 준비 재시도 ${tries}/${maxPrepRetries} 대기 · ${error.message}`,
+      );
+    }
+  }
   async function restart(gen, next = huntScript(), lap) {
+    if (huntNo && next === summit)
+      status("묘지 대신 산촌에서 사냥 · " + summitReason());
     // Consume the authorization before issuing run. An ambiguous response
     // or a subsequent manual stop must never send a second run.
     const token = memory.agentStop;
@@ -1220,9 +1300,21 @@ async function main() {
     if (position) observe({ position });
     return position;
   };
-  async function waitUntilReady(send) {
+  // 회차 측정에만 쓰는 값이라 응답이 없으면 비워 두고 계속한다.
+  async function measuredXp(send) {
+    try {
+      return experience(
+        await send("경험치", /당신의 남은 경험치 *: *\d+\s*\n/),
+      );
+    } catch (error) {
+      if (!(error instanceof MissingReply || error instanceof CommandFailed))
+        throw error;
+      return null;
+    }
+  }
+  async function waitUntilReady(send, known) {
     for (let i = 0; ; i++) {
-      const stats = score(await send("점수", fullScore));
+      const stats = (!i && known) || score(await send("점수", fullScore));
       const gaps = stats ? lapGaps(stats) : ["점수 미확인"];
       if (!gaps.length) return { stats };
       // 포만감은 기다려도 오르지 않는다.
@@ -1232,29 +1324,34 @@ async function main() {
     }
   }
   // 중앙광장에 멈춘 상태에서 부른다. 묘지 회차를 시작하지 않고 보류했으면 false다.
-  async function startLap(gen, kind) {
+  // 방금 확인한 점수와 경험치는 다시 묻지 않는다.
+  async function startLap(gen, kind, { stats: known, xp } = {}) {
     const send = trialSend(gen);
     const hunt = kind === "hunt";
     const name = hunt ? "묘지 사냥" : "묘지 시험";
     phase = name + " 준비";
     // 준비하다 멈춰도 곧바로 되풀이하지 않게 먼저 보류로 둔다.
     memory.trialHoldAt = Date.now();
+    delete memory.holdReason;
     save(state, memory);
-    if (score(await send("점수", fullScore))?.fullness < startFullness) {
+    known ??= score(await send("점수", fullScore));
+    if (known?.fullness < startFullness) {
       const eat = (cmd, re, retry) =>
         command(gen, cmd, re, retry, status, memory.agentStop);
       const walk = walker(eat, observe);
       await walk([["봐", square]]);
       await eatAtSquare(eat, walk, observe, startFullness);
+      known = undefined;
       phase = name + " 준비";
     }
-    let { stats, gaps } = await waitUntilReady(send);
+    let { stats, gaps } = await waitUntilReady(send, known);
     if (gaps) {
-      memory.trialHoldAt = Date.now();
+      holdLap("묘지 출발 조건 부족 · " + gaps.join(", "));
       status(name + " 보류 · " + gaps.join(", "));
       return false;
     }
     delete memory.trialHoldAt;
+    delete memory.prepTries;
     // 첫 이동 전에 저장한다. 이후 어디서 끊겨도 같은 번호의 시험을 다시 시작하지 않는다.
     const trial = (memory.trial = newTrial(
       trialNo || memory.trial?.no,
@@ -1264,6 +1361,7 @@ async function main() {
     ));
     save(state, memory);
     if (!hunt || knownTrail(yard).length <= graveyardRooms) {
+      xp = undefined;
       phase = "묘지 경로 확인";
       status("광장에서 묘지 입구까지 왕복 확인 시작");
       let seen;
@@ -1286,15 +1384,13 @@ async function main() {
       }
       ({ gaps } = await waitUntilReady(send));
       if (gaps) {
-        memory.trialHoldAt = Date.now();
+        holdLap("묘지 출발 조건 부족 · " + gaps.join(", "));
         endTrial("사냥 전 회복 실패 · " + gaps.join(", "), true);
         return true;
       }
     }
     const trail = knownTrail(yard);
-    trial.xpStart = experience(
-      await send("경험치", /당신의 남은 경험치 *: *\d+\s*\n/),
-    );
+    trial.xpStart = xp ?? (await measuredXp(send));
     await send("봐", square);
     const token = memory.agentStop;
     const { text } = await output();
@@ -1483,14 +1579,7 @@ async function main() {
       if (trial.script === graveyard && trial.xpEnd === undefined) {
         // 측정만 실패한 것이면 기록을 비워 두고 바로 돌아간다.
         trial.xpEnd = null;
-        try {
-          trial.xpEnd = experience(
-            await send("경험치", /당신의 남은 경험치 *: *\d+\s*\n/),
-          );
-        } catch (error) {
-          if (!(error instanceof MissingReply || error instanceof CommandFailed))
-            throw error;
-        }
+        trial.xpEnd = await measuredXp(send);
       }
       if (clinicRoom) {
         trial.reason ??= "치료소 이동 감지";
@@ -1552,7 +1641,8 @@ async function main() {
       memory.recheckMissions,
     );
   }
-  // 묘지 회차를 마치고 광장에서 자원을 확인한 뒤 부른다. 수련하러 다녀왔으면 true다.
+  // 묘지 회차를 마치고 광장에서 자원을 확인한 뒤 부른다. 수련하러 다녀왔으면 null,
+  // 아니면 방금 확인한 경험치다.
   async function trainAfterLap(c, send, stats) {
     const at = new Date().toISOString();
     const xp = experience(
@@ -1576,11 +1666,14 @@ async function main() {
       await trainFromSquare(send, walk, goal, reportTraining, observe);
     }
     await checkMonument(send, c.name);
-    return !!goal;
+    return goal ? null : xp;
   }
   async function canRunLap() {
     const { scripts: catalog, singleLap } = await api("scripts");
-    return singleLap && catalog.some((x) => x.id === graveyard && !x.error);
+    lapMissing = !(
+      singleLap && catalog.some((x) => x.id === graveyard && !x.error)
+    );
+    return !lapMissing;
   }
   for (;;) {
     try {
@@ -1885,12 +1978,19 @@ async function main() {
               const gaps = resourceGaps(stats);
               if (!gaps.length) {
                 busy = true;
-                if (
-                  (memory.lapEnd && (await trainAfterLap(c, send, stats))) ||
-                  (lapDue(trialNo, huntNo, memory, selected, view) === "hunt" &&
-                    (await canRunLap()) &&
-                    (await startLap(gen, "hunt")))
-                ) {
+                const moved = await prepareLap(async () => {
+                  const xp = memory.lapEnd
+                    ? await trainAfterLap(c, send, stats)
+                    : undefined;
+                  return (
+                    xp === null ||
+                    (lapDue(trialNo, huntNo, memory, selected, view) ===
+                      "hunt" &&
+                      (await canRunLap()) &&
+                      (await startLap(gen, "hunt", { stats, xp })))
+                  );
+                });
+                if (moved) {
                   busy = false;
                   nextProbe = 0;
                   continue;
@@ -1930,7 +2030,7 @@ async function main() {
         check(available(selected), "스크립트 없음");
         const runTrial = trialReady && (await canRunLap());
         if (trialReady && !runTrial) {
-          memory.trialHoldAt = Date.now();
+          holdLap("웹 모노로그 업데이트 필요");
           status("묘지 시험 보류 · 웹 모노로그 업데이트 필요");
           if (!view.ready) continue;
         }
@@ -1968,7 +2068,12 @@ async function main() {
         );
         let next = selected;
         await checkMonument(send, c.name);
-        if (runTrial && (await startLap(gen, due))) {
+        if (
+          runTrial &&
+          (await (due === "hunt"
+            ? prepareLap(() => startLap(gen, due))
+            : startLap(gen, due)))
+        ) {
           busy = false;
           last = null;
           continue;

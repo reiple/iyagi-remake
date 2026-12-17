@@ -423,6 +423,93 @@ test("회차를 마치고 포만감이 31~39여도 광장에서 먹고 바로 �
   assert.doesNotMatch(r.out, /광장 회복 대기 · 포만감/);
 });
 
+// 2026-12-17 실서버 순서: 회차 종료 → 광장 → 점수 → (경험치·수련) → 점수 → 점수.
+// 몇 초 안의 세 번째 점수에 답이 없었고, 웹 모노로그의 조회까지 겹치면 두 번째부터 빠졌다.
+test("회차 사이에 점수를 몰아 묻지 않아 응답을 놓치지 않는다", () => {
+  for (const extra of [
+    {},
+    { world: { needTraining: 1, start: now } },
+    // 광장에서 먹을 때는 식사 전후로 한 번씩 더 묻는다.
+    { slow: 60_000, minutes: 150, world: { start: { fullness: 52 } } },
+  ]) {
+    const r = hunting({
+      minutes: 40,
+      monitor: true,
+      chatter: "행인이 남쪽으로 갑니다.\n",
+      ...extra,
+    });
+    neverSummit(r);
+    assert(laps(r) >= 2, r.out);
+    if (extra.slow) assert(r.sent.includes("불갈비 먹어"), r.out);
+    assert.doesNotMatch(r.out, /응답 없음|응답 확인 실패|확인 필요/, r.out);
+    assert(Number.isFinite(r.memory.trial.xpStart), r.out);
+  }
+});
+
+test("응답 대신 다른 출력만 오면 한 번 다시 묻고 묘지로 간다", () => {
+  for (const cmd of ["점수", "경험치"])
+    for (const chatter of ["", "행인이 남쪽으로 갑니다.\n"]) {
+      const r = hunting({
+        minutes: 20,
+        mute: { cmd, count: 1 },
+        chatter,
+      });
+      neverSummit(r);
+      const label = cmd + chatter + r.out;
+      assert.match(r.out, new RegExp(cmd + " 응답 없음 · 한 번 재조회"), label);
+      assert.equal(/응답 대신 받은 출력/.test(r.out), !!chatter, label);
+      assert.doesNotMatch(r.out, /확인 필요/, label);
+      assert(laps(r) >= 2, label);
+    }
+});
+
+test("묘지 준비에서 재조회까지 실패하면 90초 뒤 다시 준비하고, 세 번이면 산촌으로 간다", () => {
+  const chatter = "행인이 남쪽으로 갑니다.\n";
+  // 한 번 준비할 때 두 번씩 묻는다.
+  const twice = hunting({
+    minutes: 30,
+    mute: { cmd: "경험치", count: 4 },
+    chatter,
+  });
+  neverSummit(twice);
+  assert.match(twice.out, /묘지 준비 재시도 1\/2 대기/);
+  assert.match(twice.out, /묘지 준비 재시도 2\/2 대기/);
+  assert(laps(twice) >= 2, twice.out);
+  assert.equal(twice.memory.prepTries, undefined);
+  const at = (text) =>
+    Date.parse(
+      twice.out.split("\n").find((line) => line.includes(text)).split(" ")[0],
+    );
+  assert(at("재시도 2/2") - at("재시도 1/2") >= 90_000, twice.out);
+
+  const never = hunting({
+    minutes: 30,
+    mute: { cmd: "경험치", count: 999 },
+    chatter,
+  });
+  assert.deepEqual(never.runs.slice(-2), [
+    [graveyard, true],
+    [summit, false],
+  ]);
+  assert.match(
+    never.out,
+    /묘지 대신 산촌에서 사냥 · 묘지 준비 3번 실패 · 경험치 응답 없음/,
+  );
+  assert.equal(never.out.match(/묘지 준비 재시도/g).length, 2, never.out);
+  // 회차를 시작하지 못한 것은 회차 실패로 세지 않는다.
+  assert.equal(never.memory.graveyard.fails ?? 0, 0);
+});
+
+test("산촌에서 묘지로 옮기다 점수를 놓쳐도 산촌으로 돌아가지 않는다", () => {
+  const r = hunting({
+    minutes: 30,
+    mute: { cmd: "점수", count: 2, anywhere: true },
+  });
+  assert.match(r.out, /묘지 준비 재시도 1\/2 대기 · 점수 응답 없음/);
+  neverSummit(r);
+  assert(laps(r) >= 1, r.out);
+});
+
 test("회차가 실패하면 산촌으로 돌아가고, 연달아 두 번이면 다시 가지 않는다", () => {
   const r = hunting({ minutes: hours(4), world: { hurtAt: 5, heal: true } });
   assert.deepEqual(
@@ -434,6 +521,8 @@ test("회차가 실패하면 산촌으로 돌아가고, 연달아 두 번이면 
   assert.equal(yard.fails, 2);
   assert.equal(yard.stopped, 1);
   assert.equal(r.snapshot.graveyard.label, "중지");
+  assert.match(r.out, /묘지 대신 산촌에서 사냥 · 지난 회차 실패/);
+  assert.match(r.out, /묘지 대신 산촌에서 사냥 · 묘지 회차가 2번 연달아 실패해/);
   // 첫 실패 뒤에는 한 시간 동안 산촌에 머문다.
   const at = [...r.out.matchAll(/묘지 사냥 회차 시작/g)];
   assert.equal(at.length, 2);

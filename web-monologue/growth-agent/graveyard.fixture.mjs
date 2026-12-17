@@ -464,7 +464,38 @@ if (process.env.GRAVEYARD_SCENARIO) {
     }
   }
   let visit = 0,
-    missed = false;
+    missed = false,
+    muted = 0,
+    asks = [],
+    lastCheckedAt = null,
+    nextCheck = now() + 1000;
+  // 2026-12-17 실서버처럼 7초 안에 들어온 세 번째 점수에는 답하지 않는다.
+  // 답을 기다리는 동안 광장의 다른 출력이 섞일 수 있다.
+  function ignored(cmd) {
+    if (
+      scenario.mute?.cmd === cmd &&
+      (file === graveyard || scenario.mute.anywhere) &&
+      state.at === "광장" &&
+      muted < scenario.mute.count
+    ) {
+      muted++;
+      return true;
+    }
+    if (!scenario.monitor || cmd !== "점수") return false;
+    asks = [...asks.filter((at) => now() - at < 7000), now()];
+    return asks.length > 2;
+  }
+  // 웹 모노로그가 같은 접속으로 1분마다 보내는 조회.
+  function monitor() {
+    nextCheck = now() + 60_000;
+    lastCheckedAt = new Date(now()).toISOString();
+    for (const cmd of ["점수", "경험치"]) {
+      add(`\n> ${cmd}\n`);
+      const reply = game.reply(cmd);
+      state.sent.pop();
+      if (!ignored(cmd)) add(reply);
+    }
+  }
   let nextSummit = now() + 8000,
     nextMinute = nextSummit,
     nextTick = 0,
@@ -479,6 +510,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
       timer.run();
     }
     skipped = until;
+    if (scenario.monitor && connected && now() >= nextCheck) monitor();
     // 포만감은 실측(40분에 약 6)처럼 줄어든다.
     const hunger = 400_000 / (scenario.hunger ?? 1);
     for (; now() - hungry >= hunger; hungry += hunger)
@@ -536,6 +568,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
     error: error ?? "",
     gameStatus: {
       state: "ok",
+      lastCheckedAt,
       latest: {
         name: "전산학과",
         scriptState: "running",
@@ -601,6 +634,11 @@ if (process.env.GRAVEYARD_SCENARIO) {
     }
     if (action !== "send") throw Error("예상하지 못한 요청 " + url);
     add(`\n> ${body.text}\n`);
+    if (ignored(body.text)) {
+      state.sent.push(body.text);
+      add(scenario.chatter ?? "");
+      return Response.json({ ok: true });
+    }
     const reply = game.reply(body.text);
     // 명령은 실행됐지만 loseVisit번째 수련 방문에서 응답이 한 번 사라진 상황.
     if (body.text === "접수계") visit++;

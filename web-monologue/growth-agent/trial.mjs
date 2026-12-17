@@ -21,6 +21,8 @@ export const holdMs = 30 * 60_000;
 // 묘지 회차가 실패하면 이 시간 동안 산촌에서 사냥하고, 연달아 실패하면 그만둔다.
 export const failHoldMs = 60 * 60_000;
 export const maxFails = 2;
+// 광장에서 조회 응답을 놓쳐 묘지 준비를 마치지 못했을 때 다시 준비하는 횟수.
+export const maxPrepRetries = 2;
 export const maxReturns = 5;
 export const returnWaitMs = 90_000;
 export const minHpOf = (stats) => Math.ceil(stats.hp.max * minHpRatio);
