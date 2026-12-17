@@ -11,9 +11,10 @@ const fields = {
   정확도: "accuracy",
   다리힘: "legStrength",
 };
-const start = { 민첩성: 150, 지능: 150, 정확도: 120, 인내: 100, 다리힘: 90 };
-// 150과 120의 비용은 실측값이고 그 사이와 이후는 증가만 흉내 낸 값이다.
-const cost = (v) => Math.round(359030 * (v / 150) ** 6.2);
+// 직전 최종 목표를 마친 2026-12-17 실서버의 능력치.
+const start = { 민첩성: 180, 지능: 220, 정확도: 150, 인내: 100, 다리힘: 90 };
+// 150, 180, 220의 실측 비용을 잇는 곡선. 한 단계에 약 4.7%씩 늘어난다.
+const cost = (v) => Math.round(359030 * (1432255 / 359030) ** ((v - 150) / 30));
 
 // 명령에 따라 상태가 바뀌는 모의 게임. 방 이동은 기대 응답을 모두 만족시킨다.
 function world({
@@ -120,9 +121,9 @@ function world({
 test("이전 최종 목표를 마쳤어도 새 목표로 바로 복귀한다", () => {
   const { goal, view } = world().assess();
   assert.deepEqual(goal, {
-    민첩성: 180,
+    민첩성: 240,
     지능: 220,
-    정확도: 150,
+    정확도: 180,
     인내: 100,
     다리힘: 90,
   });
@@ -130,26 +131,41 @@ test("이전 최종 목표를 마쳤어도 새 목표로 바로 복귀한다", (
   assert.equal(view.coinWait, false);
 });
 
-test("자원이 충분하면 130회를 네 번에 나눠 마치고 복귀를 끝낸다", async () => {
+test("자원이 충분하면 90회를 세 번에 나눠 마치고 복귀를 끝낸다", async () => {
   const game = world({ coins: 100_000_000, xp: 1_000_000_000 });
-  for (const count of [40, 40, 40, 10]) {
+  for (const count of [40, 40, 10]) {
     assert.ok(game.assess().view.ready);
     assert.equal(await game.visit(), count);
     assert.equal(game.shortAt, undefined);
   }
   assert.deepEqual(game.stats, {
     ...start,
-    민첩성: 180,
-    지능: 220,
-    정확도: 150,
+    민첩성: 240,
+    정확도: 180,
   });
   const { goal, view } = game.assess();
   assert.equal(goal, undefined);
   assert.equal(view.reason, "능력치 목표 달성");
-  // 목표 대비 낮은 순서라 지능이 먼저 오르고, 나머지도 마지막에 몰리지 않는다.
-  assert.equal(game.trained[0], "지능");
-  for (const name of ["지능", "정확도", "민첩성"])
+  // 목표 대비 낮은 순서라 민첩성이 200을 넘은 뒤 정확도와 번갈아 오른다.
+  assert.deepEqual(game.trained.slice(0, 22), [
+    ...Array(21).fill("민첩성"),
+    "정확도",
+  ]);
+  for (const name of ["정확도", "민첩성"])
     assert.ok(game.trained.slice(-10).includes(name), name);
+});
+
+test("경험치 5,700만과 동전 600만으로 민첩성 202, 정확도 158까지 한 번에 오른다", async () => {
+  const game = world({ coins: 6_000_000, xp: 57_000_000 });
+  assert.equal(await game.visit(), 30);
+  // 민첩성의 다음 비용이 모자라면 더 싼 정확도를 올린다.
+  assert.deepEqual(game.trained, [
+    ...Array(21).fill("민첩성"),
+    "정확도",
+    "민첩성",
+    ...Array(7).fill("정확도"),
+  ]);
+  assert.deepEqual(game.stats, { ...start, 민첩성: 202, 정확도: 158 });
 });
 
 test("처음에는 복귀해 영기를 바꾸고, 동전이 모자라면 2시간 쉰 뒤 다시 간다", async () => {
@@ -174,10 +190,9 @@ test("처음에는 복귀해 영기를 바꾸고, 동전이 모자라면 2시간
   assert.ok(game.coins >= 1000);
 });
 
-test("앞선 목표를 마친 상태에서 동전이 조금씩 들어와도 지능만 220까지 오른다", async () => {
-  const before = { 민첩성: 180, 지능: 180, 정확도: 150, 인내: 100, 다리힘: 90 };
+test("앞선 목표를 마친 상태에서 동전이 조금씩 들어와도 민첩성과 정확도만 목표까지 오른다", async () => {
   for (const income of [60_000, 400_000]) {
-    const game = world({ stats: before });
+    const game = world();
     while (game.assess().goal && game.sent.length < 50000) {
       game.spirit = income;
       await game.visit();
@@ -186,8 +201,9 @@ test("앞선 목표를 마친 상태에서 동전이 조금씩 들어와도 지�
       game.shortAt = undefined;
       game.xp = 64_420_000;
     }
-    assert.deepEqual(game.stats, { ...before, 지능: 220 });
-    assert.deepEqual(game.trained, Array(40).fill("지능"));
+    assert.deepEqual(game.stats, { ...start, 민첩성: 240, 정확도: 180 });
+    assert.deepEqual(new Set(game.trained), new Set(["민첩성", "정확도"]));
+    assert.equal(game.trained.length, 90);
     assert.ok(!game.sent.some((x) => /출금|매각|은행/.test(x)));
   }
 });

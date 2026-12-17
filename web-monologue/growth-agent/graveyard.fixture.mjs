@@ -26,7 +26,7 @@ export const lapRoute = [
 //   denMob: 벌레굴 입구에 왕역귀가 있다. tough: { at, casts } 그 번호의 방 몹은 오래 걸린다.
 //   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. heal이면 사냥을 멈춘 동안 회복한다.
 //   absent: { 구루: n } 처음 n번은 안내 NPC가 보이지 않는다. lessonReply: 수련 명령의 응답.
-//   start: 처음 상태에서 바꿀 값. realCost: 지능 수련 비용을 실측값에 맞춘다.
+//   start: 처음 상태에서 바꿀 값. realCost: 수련 비용을 실측값에 맞춘다.
 //   deathAt: 이 이동에서 치료소로 옮겨진다. needTraining: 이 이동부터 지능이 하나 모자라다.
 export function build({ brokenRoad, strangeEnd, endAtGate, oneWay = [] } = {}) {
   const rooms = {
@@ -149,7 +149,7 @@ export function world(options = {}, saved) {
     spirit: 1000,
     coins: 500_000,
     skill: 40,
-    stats: { 민첩성: 180, 지능: 220, 인내: 100, 정확도: 150, 다리힘: 90, ...options.stats },
+    stats: { 민첩성: 240, 지능: 220, 인내: 100, 정확도: 180, 다리힘: 90, ...options.stats },
     fighting: null,
     need: 1,
     cleared: [],
@@ -178,11 +178,12 @@ export function world(options = {}, saved) {
     const left = (state.absent ??= { ...options.absent });
     return left[people[state.at]]-- > 0;
   };
-  // 수련 비용. 지능은 실측값(180에서 경험치 1,432,255와 동전 143,225)에서 조금씩 늘린다.
+  // 수련 비용. 2026-12-17 실서버의 정확도 150(359,030), 민첩성 180(1,432,255),
+  // 지능 220(9,061,620)은 능력치와 관계없이 한 단계에 약 4.7%씩 늘어나는 한 곡선에 놓인다.
   const price = (name, value) => {
     const xp =
-      name === "지능" && options.realCost
-        ? Math.round(1_432_255 * (value / 180) ** 6.2)
+      options.realCost && name !== "오행술"
+        ? Math.round(359_030 * (1_432_255 / 359_030) ** ((value - 150) / 30))
         : 1000;
     return [xp, Math.floor(xp / 10)];
   };
@@ -390,6 +391,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
       sent: state.sent,
       room: state.at,
       runs,
+      timeline,
       saved: {
         game: state,
         file,
@@ -463,6 +465,8 @@ if (process.env.GRAVEYARD_SCENARIO) {
       settleScript("completed");
     }
   }
+  // 보낸 명령과 시각. 전송 간격을 확인할 때 쓴다.
+  const timeline = [];
   let visit = 0,
     missed = false,
     muted = 0,
@@ -633,6 +637,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
       return Response.json({});
     }
     if (action !== "send") throw Error("예상하지 못한 요청 " + url);
+    timeline.push([now(), body.text]);
     add(`\n> ${body.text}\n`);
     if (ignored(body.text)) {
       state.sent.push(body.text);

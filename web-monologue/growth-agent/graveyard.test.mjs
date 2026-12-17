@@ -9,7 +9,7 @@ import { id, roomKey } from "./growth.mjs";
 import { graveyard, summit, zones } from "./routes.mjs";
 import { lapRoute, world } from "./graveyard.fixture.mjs";
 import { den, Homeward, learn, route } from "./graveyard-map.mjs";
-import { huntView, recordLap } from "./trial.mjs";
+import { huntView, lapDue, recordLap } from "./trial.mjs";
 
 // 에이전트 본체를 별도 프로세스로 실행한다. fixture가 fetch를 바꾸므로
 // 웹 모노로그나 게임 서버에는 요청이 나가지 않는다.
@@ -329,9 +329,9 @@ test("동전이 모자라면 가능한 만큼만 올리고 2시간 동안 묘지
     world: { stats: { 지능: 180 }, realCost: true, start: now },
   });
   neverSummit(r);
-  // 묘지로 옮기기 전에 가진 동전으로 10번 올린다.
+  // 묘지로 옮기기 전에 가진 동전으로 9번 올린다.
   const before = r.sent.slice(0, r.sent.indexOf("시작 묘지"));
-  assert.equal(count(before, "지능 수련"), 10, r.out);
+  assert.equal(count(before, "지능 수련"), 9, r.out);
   const visits = between(r).map((sent) => [
     count(sent, "체질개선소"),
     count(sent, "지능 수련"),
@@ -346,6 +346,82 @@ test("동전이 모자라면 가능한 만큼만 올리고 2시간 동안 묘지
     if (went) assert(!visits[i + 1]?.[0], label);
   }
   assert(r.saved.game.coins >= 1000);
+});
+
+// 이전 최종 목표를 마친 2026-12-17 실서버의 능력치. 지금 목표에는 모자라다.
+const reached = { 민첩성: 180, 지능: 220, 정확도: 150 };
+const lessons = (sent) =>
+  sent.filter((cmd) => / 수련$/.test(cmd)).map((cmd) => cmd.slice(0, -3));
+
+test("마지막 목표가 높아져도 묘지 전환 기준은 민첩성 150, 정확도 120이다", () => {
+  const due = (stats) =>
+    lapDue("", "1", proven(), graveyard, { stats: { ...reached, ...stats } });
+  assert.equal(due({}), "hunt");
+  assert.equal(due({ 민첩성: 150, 정확도: 120 }), "hunt");
+  assert.equal(due({ 민첩성: 149 }), null);
+  assert.equal(due({ 정확도: 119 }), null);
+});
+
+test("마지막 목표가 다시 미달이어도 묘지 회차 사이에 수련하고 묘지로 돌아간다", () => {
+  const r = hunting({
+    minutes: 540,
+    slow: 130_000,
+    income: 800_000,
+    world: {
+      stats: reached,
+      realCost: true,
+      start: { xp: 57_000_000, coins: 6_000_000, spirit: 0 },
+    },
+  });
+  neverSummit(r);
+  const first = r.sent.slice(0, r.sent.indexOf("시작 묘지"));
+  assert.equal(lessons(first).length, 30, r.out);
+  const after = between(r).map(lessons);
+  const label = JSON.stringify(after) + r.out;
+  assert(after.length >= 4, label);
+  assert(after.some((x) => x.length), label);
+  assert.deepEqual(
+    new Set([...lessons(first), ...after.flat()]),
+    new Set(["민첩성", "정확도"]),
+  );
+  assert.equal(r.memory.graveyard.fails ?? 0, 0);
+});
+
+test("새 목표의 동전이 모자라면 수련만 미루고 묘지 사냥을 계속한다", () => {
+  const r = hunting({
+    minutes: 100,
+    world: {
+      stats: reached,
+      realCost: true,
+      start: { xp: 57_000_000, coins: 20_000, spirit: 0 },
+    },
+  });
+  neverSummit(r);
+  assert.deepEqual(lessons(r.sent), [], r.out);
+  // 한 번 확인한 뒤 2시간 동안은 수련하러 가지 않는다.
+  assert.equal(count(r.sent, "체질개선소"), 1, r.out);
+  assert(r.memory.coinShortAt > 0, r.out);
+  assert(laps(r) > 10, r.out);
+});
+
+test("한 번에 40단계를 수련해도 답을 확인한 뒤 350ms 이상 간격으로 보낸다", () => {
+  const r = hunting({
+    minutes: 8,
+    world: {
+      stats: reached,
+      realCost: true,
+      start: { xp: 1_000_000_000, coins: 100_000_000, spirit: 0 },
+    },
+  });
+  const from = r.timeline.findIndex(([, cmd]) => cmd === "체질개선소");
+  const to = r.timeline.findIndex(([, cmd], i) => i > from && cmd === "밖");
+  const visit = r.timeline.slice(from + 1, to);
+  // 수련도를 한 번 읽고, 한 단계마다 수련과 수련도를 하나씩 보낸다.
+  assert.equal(visit.length, 81, r.out);
+  assert.equal(lessons(visit.map(([, cmd]) => cmd)).length, 40);
+  for (let i = 1; i < visit.length; i++)
+    assert(visit[i][0] - visit[i - 1][0] >= 350, JSON.stringify(visit[i]));
+  neverSummit(r);
 });
 
 test("경험치가 다음 비용에 닿은 회차 뒤에만 수련하러 간다", () => {
