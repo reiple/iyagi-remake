@@ -74,16 +74,21 @@ export function lapDue(trialNo, huntNo, memory, selected, view, now = Date.now()
     : null;
 }
 
+// 마지막 목표보다 먼저 채우고, 그 뒤에도 유지한다. 벌레둥지 시험도 둘 다 채운 뒤에 한다.
+// 값은 여기서만 바꾼다.
+export const focus = { 다리힘: 130, 오행술: 120 };
 // 광장에 있을 때 벌레둥지 시험을 시작할지. 묘지 주 사냥이 켜져 있어도 번호마다 한 번 한다.
 // 거대풍뎅이도 잡으므로 공략의 지능 기준까지 본다.
-const nestEntry = { ...entry("벌레둥지"), 지능: 220 };
+const nestEntry = { ...entry("벌레둥지"), 지능: 220, ...focus };
 export function nestDue(no, memory, selected, view, now = Date.now()) {
   return nestView(no, memory, selected, view.stats, now).label === "대기";
 }
 export function nestView(no, memory, selected, stats, now = Date.now()) {
   const { trial, nest = {} } = memory;
   const left = nest.holdAt + holdMs - now;
-  const gaps = Object.entries(nestEntry).filter(([name, min]) => !(stats?.[name] >= min));
+  // 오행술은 점수에 나오지 않아 주술학원에서 확인한 값을 쓴다. 확인 전이면 시작하지 않는다.
+  const values = { ...stats, 오행술: memory.prices?.오행술?.value };
+  const gaps = Object.entries(nestEntry).filter(([name, min]) => !(values[name] >= min));
   const [label, reason] =
     trial?.nest && !trial.result
       ? ["진행 중", "마치면 광장으로 돌아옵니다."]
@@ -132,7 +137,14 @@ export function newTrial(no, gen, stats, hunt = false, now = Date.now(), nest) {
   return {
     no,
     hunt,
-    ...(nest && { nest }),
+    ...(nest && {
+      nest,
+      movement: stats.movement.current,
+      maxMovement: stats.movement.max,
+      dodged: 0,
+      strange: [],
+      restMs: 0,
+    }),
     gen,
     stage: "survey",
     script: summit,
@@ -191,6 +203,8 @@ export function track(trial, added) {
     const total = /^당신 : \d+회차 -?\d+\/\d+ .*총\[(\d+)\]마리/.exec(line)?.[1];
     if (total) trial.kills = Math.max(trial.kills, Number(total));
   }
+  // 벌레둥지는 혼잣말 없이 도므로 원본처럼 흡수한 횟수를 처치로 센다.
+  if (trial.nest) trial.kills = trial.downs;
 }
 
 export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) {
@@ -215,7 +229,12 @@ export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) 
     xpPerHour:
       xp !== null && minutes > 0 ? Math.round((xp * 60) / minutes) : null,
     summitXpPerHour: summitRate ?? null,
-    ...(trial.nest && { yardXpPerHour: yardRate ?? null }),
+    ...(trial.nest && {
+      yardXpPerHour: yardRate ?? null,
+      dodged: trial.dodged,
+      strange: trial.strange,
+      restMinutes: trial.restMs / 60_000,
+    }),
     kills: trial.kills,
     mobs: Object.keys(trial.mobs),
     damage: count
@@ -275,6 +294,13 @@ export function trialSummary(trial) {
         ? " (묘지 " + fmt(r.yardXpPerHour) + ")"
         : " (산촌 " + fmt(r.summitXpPerHour) + ")"),
     "처치 " + fmt(r.kills) + "마리",
+    ...(r.dodged == null
+      ? []
+      : [
+          "비켜 간 방 " + fmt(r.dodged) + "곳" + (r.dodged ? "(묘지와 비교할 때 감안)" : ""),
+          "이동력 회복 " + r.restMinutes.toFixed(1) + "분",
+        ]),
+    ...(r.strange?.length ? ["모르는 줄 " + r.strange.map((x) => "“" + x + "”").join(", ")] : []),
     "몹 " + (r.mobs.join(", ") || "미확인"),
     "멸겁화 " +
       (r.damage

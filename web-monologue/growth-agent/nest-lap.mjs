@@ -1,0 +1,117 @@
+// 벌레둥지 한 바퀴에서 방 하나를 판단하고 처리하는 규칙. 이동과 전송은 growth.mjs가 맡는다.
+
+// 실서버 시험에서 확인한 몹. 이 밖의 이름은 공격하지 않고 지나가며 결과에 남긴다.
+export const mobs = ["거대개미", "거대땅벌", "거대나방", "거대사마귀", "거대풍뎅이", "해골귀신"];
+const mob = new RegExp(`^(?:\\d+마리의 +)?(?:[가-힣]+ +)*?(${mobs.join("|")})(?:들)?(?:이|가)? `);
+const vitals = /\[\d+,\d+,\d+\]/;
+// "… 서 있다."와 "나비가 흑룡을 업고 서 있다."는 실서버에서, "공격하고 있다!"는 옛 혼잣말에서
+// 확인했다.
+const standing = /서 있다\.?$|공격하고 있다/;
+const subject = (line) => /^([가-힣A-Za-z0-9]+?)(?:이|가|은|는) /.exec(line)?.[1];
+
+// 줄이 몹이면 true다. 사용자가 몹을 치고 있는 줄처럼 다른 주어가 앞에 있으면 몹으로 보지 않는다.
+function isMob(line) {
+  const found = mob.exec(line);
+  if (!found || /(?:이|가) /.test(line.slice(0, found[0].lastIndexOf(found[1]))))
+    return false;
+  return !/공격하고 있다/.test(line) || line.includes("당신을");
+}
+
+// 방 화면에서 출구 안내와 상태 줄 사이의 사람·몹·물건 줄을 가린다. 물건 줄은 *로 시작한다.
+// users와 strange가 모두 비어 있을 때만 공격해도 된다.
+export function readView(reply) {
+  const block = reply.slice(Math.max(0, reply.lastIndexOf("<<")));
+  // 상태 줄 뒤에는 다음 출력이 줄을 바꾸지 않고 이어지기도 한다.
+  const end = vitals.exec(block)?.index ?? block.length;
+  const lines = block.slice(0, end).split("\n");
+  const last = lines.findLastIndex((line) => /출구는 |갈수 있는 곳은 /.test(line));
+  const view = { users: [], strange: [], mob: false, attacked: false };
+  for (const raw of last < 0 ? [] : lines.slice(last + 1)) {
+    const line = raw.trim();
+    // 출구 옆의 나침반 그림(".|.", "...")처럼 글자가 없는 줄은 건너뛴다.
+    if (!/[가-힣A-Za-z0-9]/.test(line) || line.startsWith("*")) continue;
+    if (isMob(line)) view.mob = true;
+    else if (standing.test(line)) view.users.push(subject(line) ?? line);
+    else view.strange.push(line.slice(0, 120));
+  }
+  // 화면을 그린 뒤 들어온 사용자.
+  for (const raw of block.slice(end).split("\n")) {
+    const line = raw.replace(/\[\d+,\d+,\d+\]/g, "").trim();
+    if (/도착\s*했습니다/.test(line) && !isMob(line)) view.users.push(subject(line) ?? line);
+  }
+  // 먼저 덤빈 몹의 문구는 방 이름보다 앞에 나오기도 한다.
+  view.attacked = attackedBy(reply, view.users);
+  if (view.attacked) view.strange = view.strange.filter((line) => !/당신을 .*공격한다/.test(line));
+  return view;
+}
+export function attackedBy(text, users = []) {
+  return text
+    .split("\n")
+    .some(
+      (line) =>
+        /당신을 [^\n]*공격한다/.test(line) && !users.some((name) => line.includes(name)),
+    );
+}
+
+// 한 방에서 이어서 잡는 횟수. 몹이 계속 다시 나와도 한 방에 머물지 않는다.
+const maxFights = 10;
+// 공격할 때마다 방을 다시 보고, 사용자나 모르는 줄이 있으면 새로 공격하지 않는다.
+// 비켜 간 이유가 된 화면을 돌려주며, 비키지 않았으면 null이다.
+export async function clearRoom({ look, strike, fight, stop }, view) {
+  let unclear = 0;
+  for (let n = 0; n < maxFights && !stop(); n++) {
+    if (view.attacked) await fight();
+    else if (view.users.length || view.strange.length) return view;
+    else if (!view.mob) return null;
+    else {
+      const reply = await strike();
+      if (/귀신이 없습니|공격할수 없습니/.test(reply)) return null;
+      if (reply) await fight();
+      else if (++unclear === 2) return null;
+    }
+    if (stop()) return null;
+    view = readView(await look());
+  }
+  return null;
+}
+
+// 실서버에서 땅속은 한 칸에 이동력 50이 들었다.
+export const stepCost = 50;
+// 이만큼 연달아 사용자를 만나면 같은 방향으로 도는 것으로 보고 일찍 돌아온다.
+export const maxCrowded = 3;
+// 실서버에서 90초에 24→216(최대치의 30%)이었다. 바닥에서 80%까지 약 4분이다.
+export const restLimitMs = 8 * 60_000;
+export const restTotalMs = 40 * 60_000;
+const restTarget = 0.8;
+// 웹 모노로그가 1분마다 조회하므로 보통은 명령 없이 이동력을 알 수 있다. 조회가 없을 때만
+// 이 간격으로 한 번 확인한다.
+const quietMs = 90_000;
+
+// 다음 칸과 땅속 첫 방까지 빠져나올 몫. 먼 방에서도 최대치의 절반이면 떠난다.
+export const movementNeed = (steps, max) =>
+  Math.min(stepCost * (1 + steps), Math.floor(max / 2));
+
+// 이동력이 찰 때까지 같은 방에서 기다린다. read는 새 출력에서 이동력과 공격 여부를 읽는다.
+// 공격받으면 "attacked", 제한 시간을 넘기면 "limit", 다 쉬었으면 "ready"다.
+export async function rest({ read, ask, tell, pause }, trial, limit) {
+  const began = Date.now();
+  const target = Math.floor(trial.maxMovement * restTarget);
+  let heard = began;
+  try {
+    while (trial.movement < target) {
+      if (Date.now() - began >= limit) return "limit";
+      tell(`이동력 회복 대기 · ${trial.movement}/${target}`);
+      await pause(3000);
+      const now = await read();
+      if (now.attacked) return "attacked";
+      if (now.heard) heard = Date.now();
+      else if (Date.now() - heard >= quietMs) {
+        await ask();
+        heard = Date.now();
+      }
+    }
+    return "ready";
+  } finally {
+    trial.restMs = (trial.restMs ?? 0) + Date.now() - began;
+  }
+}

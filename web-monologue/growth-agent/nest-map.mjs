@@ -121,6 +121,15 @@ export function knownTrail(learned) {
   return trail;
 }
 
+// 땅속에서 n번 방부터 벌레굴 입구까지 나가는 칸 수. 되짚는 길을 모르면 원본 길을 잇는다.
+export function exitSteps(learned, n) {
+  const best = new Chart(learned).home();
+  let steps = 0;
+  for (let at = Number(n); at >= gate && steps <= route.length; steps++)
+    at = Number(best[at]?.to ?? at + 1);
+  return steps;
+}
+
 // 벌레둥지 어느 방에서든 땅속 첫 방을 거쳐 광장까지 돌아온다. 지나온 방으로 되짚는 길이
 // 없으면(지도에서 한 방향으로 들어온 8~12번과 19~23번 방) 원본 길을 이어 간다. 도착한
 // 방이 기록과 다르거나 다음 출구가 없으면 다른 길을 찾아보지 않고 멈춘다.
