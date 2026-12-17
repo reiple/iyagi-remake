@@ -5,17 +5,28 @@ import fs from "node:fs";
 import http from "node:http";
 import timers from "node:timers/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { graveyard, summit, zones } from "./routes.mjs";
+import { graveyard, nest, summit, zones } from "./routes.mjs";
 import { Chart, den } from "./graveyard-map.mjs";
 import { rooms as town, moves as townMoves } from "./training.fixture.mjs";
 
 const back = { 북: "남", 남: "북", 서: "동", 동: "서", 나가는길: "광장" };
 const order = ["동", "서", "남", "북"];
-export const lapRoute = [
-  ...fs
-    .readFileSync(new URL("../OLD-UTF8/" + graveyard, import.meta.url), "utf8")
-    .matchAll(/방목록\[\d+\] = "([^"]+)"/g),
-].map((m) => m[1].split("|"));
+const bundles = (script) =>
+  [
+    ...fs
+      .readFileSync(new URL("../OLD-UTF8/" + script, import.meta.url), "utf8")
+      .matchAll(/방목록\[\d+\] = "([^"]+)"/g),
+  ].map((m) => m[1].split("|"));
+export const lapRoute = bundles(graveyard);
+export const nestRoute = bundles(nest);
+// 종합매뉴얼.chm의 벌레둥지 지도. 방 이름 뒤는 방향과 이웃이며 화살표가 있는 길은 한쪽에만
+// 적었다. 5번의 동쪽과 16번의 서쪽은 지도에 방향 이름이 없어 짐작한 것이다.
+const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌레둥지 서2 북4 동13|4 벌레둥지 남3 북5
+5 벌레둥지 남4 서6 동11|6 벌레둥지 동5 북7|7 벌레둥지 남6 북8|8 벌레둥지의숨은방 동9 서19
+9 벌레둥지의숨은방 서8 동10|10 벌레둥지의안 서9 남11|11 벌레둥지 북10 남12|12 벌레둥지의안 북11 남13
+13 벌레둥지의안 서3|14 벌레둥지 동2 북15 서24|15 벌레둥지 남14 북16|16 벌레둥지 남15 동17 서22
+17 벌레둥지 서16 북18|18 벌레둥지 남17 북19|19 벌레둥지의숨은방 동8 서20|20 벌레둥지의숨은방 동19 서21
+21 벌레둥지의안 동20 남22|22 벌레둥지 북21 남23|23 벌레둥지의안 북22 남24|24 벌레둥지의안 동14`;
 
 // options
 //   brokenRoad: 가는 길의 이 칸 다음에 이어지는 출구가 없다.
@@ -24,11 +35,21 @@ export const lapRoute = [
 //   oneWay: 이 번호의 방에는 온 방향으로 돌아가는 출구가 없다.
 //   echo: 같은 응답이 되풀이되면 출력이 똑같아 새로 온 부분을 가릴 수 없다.
 //   denMob: 벌레굴 입구에 왕역귀가 있다. tough: { at, casts } 그 번호의 방 몹은 오래 걸린다.
-//   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. heal이면 사냥을 멈춘 동안 회복한다.
+//     tough의 at 대신 room으로 방 이름을 지정할 수 있다.
+//   fleeFail: 처음 n번의 도망은 덜미를 잡혀 실패한다. fleeDown이 false면 땅속 도망을 모른다.
+//   sealed: "방 방향" 벌레둥지의 이 출구가 보이지 않는다. burrowTitles: { 방: 이름 } 이름을 바꾼다.
+//   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. hurtOnce면 한 번만 낮아진다. heal이면 사냥을 멈춘 동안 회복한다.
 //   absent: { 구루: n } 처음 n번은 안내 NPC가 보이지 않는다. lessonReply: 수련 명령의 응답.
 //   start: 처음 상태에서 바꿀 값. realCost: 수련 비용을 실측값에 맞춘다.
 //   deathAt: 이 이동에서 치료소로 옮겨진다. needTraining: 이 이동부터 지능이 하나 모자라다.
-export function build({ brokenRoad, strangeEnd, endAtGate, oneWay = [] } = {}) {
+export function build({
+  brokenRoad,
+  strangeEnd,
+  endAtGate,
+  oneWay = [],
+  sealed,
+  burrowTitles = {},
+} = {}) {
   const rooms = {
     광장: {
       title: "광 장",
@@ -129,15 +150,33 @@ export function build({ brokenRoad, strangeEnd, endAtGate, oneWay = [] } = {}) {
     }
     rooms[name] = { title, exits, extra: extra ? extra.split(" ") : [] };
   }
+  rooms[den].go = { 땅속: "둥지 1" };
+  for (const line of burrow.split(/[|\n]/)) {
+    const [n, title, ...ways] = line.split(" ");
+    const exits = ways
+      .filter((way) => `${n} ${way[0]}` !== sealed)
+      .map((way) => [way[0], "둥지 " + way.slice(1)]);
+    rooms["둥지 " + n] = {
+      title: burrowTitles[n] ?? title,
+      exits: Object.fromEntries(exits),
+      extra: n === "1" ? ["위"] : [],
+      go: n === "1" ? { 위: den } : undefined,
+    };
+  }
+  const nestRooms = ["광장"];
+  for (const dir of nestRoute.flat()) {
+    const room = rooms[nestRooms.at(-1)];
+    nestRooms.push(room?.go?.[dir] ?? room?.exits[dir]);
+  }
   const route = lapRoute.flat();
   for (const n of oneWay) delete rooms[lapRooms[n]].exits[back[route[n - 1]]];
   if (brokenRoad) delete rooms[graveRoad[brokenRoad]].exits[lapRoute[0][brokenRoad]];
-  return { rooms, summitRoad, graveRoad, lapRooms };
+  return { rooms, summitRoad, graveRoad, lapRooms, nestRooms };
 }
 
 const people = { 체질개선소: "구루", 수련장: "준후" };
 export function world(options = {}, saved) {
-  const { rooms, summitRoad, graveRoad, lapRooms } = build(options);
+  const { rooms, summitRoad, graveRoad, lapRooms, nestRooms } = build(options);
   const state = saved ?? {
     at: "광장",
     hp: 2860,
@@ -187,10 +226,11 @@ export function world(options = {}, saved) {
         : 1000;
     return [xp, Math.floor(xp / 10)];
   };
-  const field = () => /^(?:봉분|외딴)/.test(state.at);
+  const field = () => /^(?:봉분|외딴|둥지)/.test(state.at);
   const mobHere = () => field() && !state.cleared.includes(state.at);
   const toughHere = () =>
-    options.tough && state.at === lapRooms[options.tough.at];
+    options.tough &&
+    state.at === (options.tough.room ?? lapRooms[options.tough.at]);
   const cast = () => {
     const mob = state.fighting;
     const won = --state.need <= 0;
@@ -266,7 +306,13 @@ export function world(options = {}, saved) {
     }
     if (cmd === "귀신 쳐") {
       if (!mobHere()) return "여기에는 귀신이 없습니다.\n";
-      state.fighting = toughHere() ? "왕역귀" : "무덤귀신";
+      state.fighting = toughHere()
+        ? "왕역귀"
+        : /^둥지 (?:10|21)$/.test(state.at)
+          ? "거대풍뎅이"
+          : state.at.startsWith("둥지")
+            ? "시험벌레"
+            : "무덤귀신";
       state.need = toughHere() ? options.tough.casts : 1;
       return "당신은 무덤귀신을 주먹으로 조금 아프게 때렸습니다. [12]\n";
     }
@@ -280,6 +326,19 @@ export function world(options = {}, saved) {
       state.at = cmd;
       return show();
     }
+    let fled = "";
+    if (cmd.endsWith(" 도망")) {
+      if (!state.fighting) return "뭐가 무서워서 도망을 가요?\n";
+      cmd = cmd.slice(0, -3);
+      if (cmd === "땅속" && options.fleeDown === false) return "그 방향은 없습니다.\n";
+      const left = (state.fleeFail ??= options.fleeFail ?? 0);
+      if (left > 0) {
+        state.fleeFail--;
+        return `${state.fighting} : 흐흐~ 가긴 어딜가..\n\n당신은 도망가다가 덜미를 잡혔습니다.\n`;
+      }
+      state.fighting = null;
+      fled = `당신은 ${cmd}쪽으로 도망갑니다!\n`;
+    }
     const clinicStep = { 밖: ["치료소", "치료소 앞"] }[cmd];
     const next =
       clinicStep?.[0] === state.at
@@ -291,7 +350,10 @@ export function world(options = {}, saved) {
     state.at = next;
     if (state.hunting) {
       state.steps++;
-      if (state.steps === options.hurtAt) state.hp = 1200;
+      if (state.steps === options.hurtAt && !(options.hurtOnce && state.hurt)) {
+        state.hp = 1200;
+        state.hurt = true;
+      }
       if (state.steps === options.needTraining) state.stats.지능 = 219;
       if (state.steps === options.deathAt) {
         state.at = "치료소";
@@ -309,6 +371,7 @@ export function world(options = {}, saved) {
       state.need = options.denMob;
     }
     return (
+      fled +
       show() +
       (state.fighting
         ? prompt() + state.fighting + "이 당신을 사정없이 공격한다!\n"
@@ -322,6 +385,7 @@ export function world(options = {}, saved) {
     summitRoad,
     graveRoad,
     lapRooms,
+    nestRooms,
     key: (name) => {
       const at = state.at;
       state.at = name;
@@ -420,31 +484,41 @@ if (process.env.GRAVEYARD_SCENARIO) {
   // 방목록 한 묶음을 옮기고 몹을 잡은 뒤 원본과 같은 방 안내를 남긴다.
   async function huntTick() {
     const ongoing = state.fighting;
-    const n = ongoing ? batch : ++batch;
-    for (const dir of ongoing ? [] : lapRoute[n]) {
-      let result;
-      const current = lap;
-      const fail = (e) => {
-        result = e;
-        if (lap === current && scriptState === "running")
-          settleScript("error", e.message);
-      };
-      try {
-        current.move(dir).then(() => (result = "도착"), fail);
-      } catch (e) {
-        fail(e);
-        return;
+    const inNest = file === nest;
+    const list = inNest ? nestRoute : lapRoute;
+    // 벌레둥지는 실행기처럼 입구까지의 묶음(방목록 0~travel)을 이어서 지나간다.
+    const start = lapOptions.travel ?? 0;
+    const n = ongoing ? batch : (batch = Math.max(batch + 1, start));
+    const dirs = n === start ? list.slice(0, n + 1).flat() : list[n];
+    for (const dir of ongoing ? [] : dirs) {
+      let result = "slip";
+      for (let cmd = dir; result === "slip"; cmd = dir + " 도망") {
+        result = undefined;
+        const current = lap;
+        const fail = (e) => {
+          result = e;
+          if (lap === current && scriptState === "running")
+            settleScript("error", e.message);
+        };
+        try {
+          current
+            .move(cmd)
+            .then((value) => (result = value === "slip" ? value : "도착"), fail);
+        } catch (e) {
+          fail(e);
+          return;
+        }
+        const reply = "\n" + game.reply(cmd);
+        // 이동은 됐지만 응답이 오지 않는 상황.
+        if (scenario.loseReplyAt !== state.steps) add(reply);
+        await new Promise(setImmediate);
       }
-      const reply = "\n" + game.reply(dir);
-      // 이동은 됐지만 응답이 오지 않는 상황.
-      if (scenario.loseReplyAt !== state.steps) add(reply);
-      await new Promise(setImmediate);
-      if (n === 0) state.steps = -1;
+      if (n === start) state.steps = -1;
       // 응답이 없으면 실제 실행기처럼 제한 시간 뒤에 오류로 끝난다.
       if (!result) scenario.frozen = true;
       if (result !== "도착") return;
     }
-    if (n === 0) state.steps = 0;
+    if (n === start) state.steps = 0;
     if (n === scenario.stuckAt) return void (scenario.frozen = true);
     if (state.at !== "치료소") {
       if (!ongoing) {
@@ -458,9 +532,10 @@ if (process.env.GRAVEYARD_SCENARIO) {
       // 오래 걸리는 몹은 다음 차례에도 같은 방에서 계속 싸운다.
       if (state.fighting) return;
     }
-    const kills = state.cleared.filter((x) => /^(?:봉분|외딴)/.test(x)).length;
-    add(`\n당신 : 1회차 ${n}/40 [${kills}]마리 총[${kills}]마리 잡음. `);
-    if (n === 40) {
+    const kills = state.cleared.filter((x) => /^(?:봉분|외딴|둥지)/.test(x)).length;
+    const last = list.length - 1;
+    add(`\n당신 : 1회차 ${n}/${last} [${kills}]마리 총[${kills}]마리 잡음. `);
+    if (n === last) {
       add("\n당신 : 스킬사냥 v1.1 1회차 완료 2회차 시작 \n");
       settleScript("completed");
     }
@@ -478,7 +553,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
   function ignored(cmd) {
     if (
       scenario.mute?.cmd === cmd &&
-      (file === graveyard || scenario.mute.anywhere) &&
+      ([graveyard, nest].includes(file) || scenario.mute.anywhere) &&
       state.at === "광장" &&
       muted < scenario.mute.count
     ) {
@@ -524,7 +599,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
       state.hp = Math.min(2860, state.hp + Math.round(ms / 100));
     if (
       scriptState === "running" &&
-      file === graveyard &&
+      file !== summit &&
       ms >= 1000 &&
       !scenario.frozen &&
       now() >= nextTick
@@ -606,8 +681,9 @@ if (process.env.GRAVEYARD_SCENARIO) {
       });
     if (action === "scripts")
       return Response.json({
-        scripts: [{ id: summit }, { id: graveyard }],
+        scripts: [{ id: summit }, { id: graveyard }, { id: nest }],
         singleLap: scenario.singleLap ?? true,
+        lapTravel: scenario.lapTravel ?? true,
       });
     if (action === "stop") {
       if (scriptState === "running") settleScript("stopped");
@@ -628,7 +704,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
         lap = new LapTrail(body.lap);
         batch = -1;
         state.spirit += scenario.income ?? 0;
-        state.cleared = state.cleared.filter((x) => !/^(?:봉분|외딴|벌레굴)/.test(x));
+        state.cleared = state.cleared.filter((x) => !/^(?:봉분|외딴|벌레굴|둥지)/.test(x));
         state.hunting = true;
       }
       else state.at = game.summitRoad.at(-1);

@@ -138,7 +138,9 @@ function render(s) {
     !mountain ? "판단 대기" : mountain.ready ? "수치 충족" : "준비 중",
   );
   put("mountainReason", mountain?.reason || "");
-  renderTrial(s.trial, s.graveyard);
+  // 벌레둥지 시험은 묘지 회차가 이어져도 지워지지 않게 다른 칸에 남긴다.
+  renderTrial(s.trial?.nest ? null : s.trial, s.graveyard);
+  renderNest(s.nest, s.trial?.nest ? s.trial : null);
   renderMeasurement(measured, s.threshold);
   if (!events.length || events[0]?.at !== s.events?.[0]?.at) {
     events = s.events ?? [];
@@ -165,9 +167,23 @@ function renderTrial(trial, yard) {
     put("trialReason", "");
     return;
   }
+  showLap("trial", trial, ["산촌 시간당 경험치", trial.result?.summitXpPerHour]);
+}
+function renderNest(nest, open) {
+  const trial = open ?? (nest?.result ? { result: nest.result } : null);
+  $("nest").hidden = !trial && !nest?.on;
+  put("nestLabel", nest ? nest.label + " · " + nest.reason : "");
+  if (trial) showLap("nest", trial, ["묘지 시간당 경험치", trial.result?.yardXpPerHour]);
+  else {
+    put("nestState", "기록 없음");
+    $("nestRows").replaceChildren();
+    put("nestReason", "");
+  }
+}
+function showLap(id, trial, [otherName, otherRate]) {
   const r = trial.result;
   put(
-    "trialState",
+    id + "State",
     !r
       ? "진행 중"
       : (r.complete ? "한 바퀴 완료" : "중단") +
@@ -177,7 +193,7 @@ function renderTrial(trial, yard) {
   const rows = r
     ? [
         ["시간당 경험치", num(r.xpPerHour)],
-        ["산촌 시간당 경험치", num(r.summitXpPerHour)],
+        [otherName, num(otherRate)],
         ["사냥 시간", minutes(r.minutes)],
         ["왕복 포함 시간", minutes(r.totalMinutes)],
         ["얻은 경험치", num(r.xp)],
@@ -198,7 +214,7 @@ function renderTrial(trial, yard) {
         ["최저 체력", num(trial.lowHp)],
         ["최저 정신력", num(trial.lowMp)],
       ];
-  $("trialRows").replaceChildren(
+  $(id + "Rows").replaceChildren(
     ...rows.map(([label, value]) => {
       const line = el("div", "");
       line.className = "line measure";
@@ -211,7 +227,7 @@ function renderTrial(trial, yard) {
     r && !r.home && r.returned,
     r?.missed && "일부 구간은 기록하지 못했습니다.",
   ].filter(Boolean);
-  put("trialReason", notes.join(" · "));
+  put(id + "Reason", notes.join(" · "));
 }
 function renderMeasurement(s, threshold) {
   const pending = s.xp == null || !(threshold > 0);

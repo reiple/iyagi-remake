@@ -39,30 +39,22 @@ const seenLinks = [
 // 확인된 다른 길이 이만큼 더 길어도 그쪽으로 돌아간다.
 const denCost = 20;
 
-// learned = { keys: { 방 번호: 이름과 출구 }, links: [[방, 방향, 방]] }
-// 원본 길의 다음 방은 keys에 있으면 확인된 연결이다. 돌아오는 연결은 links에만 있다.
-export class Chart {
-  constructor(learned = {}, overlay = {}) {
-    this.keys = { ...learned.keys, ...seenKeys, ...overlay.keys };
+// 번호를 붙인 방의 이름·출구와, 확인된 방향별 연결.
+export class Links {
+  constructor(keys = {}) {
+    this.keys = keys;
     // 같은 방을 두 번 지나면 번호가 둘이라 한 방향에 이어진 번호도 여럿일 수 있다.
     this.exits = {};
-    const barred = overlay.barred ?? [];
-    const link = (from, dir, to) => {
-      if (barred.includes([from, dir, to].join())) return;
-      const ids = ((this.exits[from] ??= {})[dir] ??= []);
-      if (!ids.includes(String(to))) ids.push(String(to));
-    };
-    for (const [from, dir, to] of learned.links ?? []) link(from, dir, to);
-    for (const [from, dir, to] of seenLinks) link(from, dir, to);
-    for (let n = 0; n < end; n++) {
-      link(n, route[n], n + 1);
-      // 광장과 입구 사이는 왕복을 마쳐야 사냥을 시작한다.
-      if (n < gate) link(n + 1, reverse[route[n]], n);
-    }
-    for (const [from, dir, to] of overlay.walked ?? []) link(from, dir, to);
+  }
+  link(from, dir, to) {
+    const ids = ((this.exits[from] ??= {})[dir] ??= []);
+    if (!ids.includes(String(to))) ids.push(String(to));
   }
   to(id, dir) {
     return (this.exits[id]?.[dir] ?? []).filter((to) => this.keys[to] !== undefined);
+  }
+  cost() {
+    return 1;
   }
   // 확인된 연결만 써서 광장까지 남은 거리와 다음 이동.
   home() {
@@ -73,13 +65,36 @@ export class Chart {
         for (const dir of Object.keys(exits))
           for (const to of this.to(from, dir)) {
             if (!best[to]) continue;
-            const cost = best[to].cost + 1 + (to === den ? denCost : 0);
+            const cost = best[to].cost + this.cost(to);
             if (best[from] && best[from].cost <= cost) continue;
             best[from] = { cost, dir, to };
             changed = true;
           }
     }
     return best;
+  }
+}
+
+// learned = { keys: { 방 번호: 이름과 출구 }, links: [[방, 방향, 방]] }
+// 원본 길의 다음 방은 keys에 있으면 확인된 연결이다. 돌아오는 연결은 links에만 있다.
+export class Chart extends Links {
+  constructor(learned = {}, overlay = {}) {
+    super({ ...learned.keys, ...seenKeys, ...overlay.keys });
+    const barred = overlay.barred ?? [];
+    const link = (from, dir, to) => {
+      if (!barred.includes([from, dir, to].join())) this.link(from, dir, to);
+    };
+    for (const [from, dir, to] of learned.links ?? []) link(from, dir, to);
+    for (const [from, dir, to] of seenLinks) link(from, dir, to);
+    for (let n = 0; n < end; n++) {
+      link(n, route[n], n + 1);
+      // 광장과 입구 사이는 왕복을 마쳐야 사냥을 시작한다.
+      if (n < gate) link(n + 1, reverse[route[n]], n);
+    }
+    for (const [from, dir, to] of overlay.walked ?? []) link(from, dir, to);
+  }
+  cost(to) {
+    return 1 + (to === den ? denCost : 0);
   }
 }
 
@@ -156,8 +171,13 @@ export class Homeward {
         mismatch !== null && !strayed ? "기록과 다른 길 · " + mismatch + "번" : null,
     };
   }
-  chart() {
-    return new Chart(this.learned, this.state);
+  chart(overlay = this.state) {
+    return new Chart(this.learned, overlay);
+  }
+  // 처음 가는 방이라 대조할 기록이 없을 때, 지금 방이 이동한 뒤의 방("there")인지
+  // 이동하기 전의 방("here")인지 가린다. 가릴 수 없으면 null이다.
+  unseen(pending, key, here) {
+    return key === here || !hasExit(key, reverse[pending.dir]) ? null : "there";
   }
   get key() {
     const { strayed, stack, at } = this.state;
@@ -265,12 +285,11 @@ export class Homeward {
     } else {
       const there = pending.kind === "rewind" ? this.behind() : chart.keys[pending.to];
       if (there === undefined) {
-        // 처음 가는 방이라 대조할 기록이 없다. 다른 방이고 돌아갈 출구가 보여야 믿는다.
-        if (key === here || !hasExit(key, reverse[pending.dir])) unclear();
-        return this.arrive(pending, key);
-      }
-      if (key !== here && key !== there) unclear();
-      if (key === there && key === here) {
+        const side = this.unseen(pending, key, here);
+        if (side === "there") return this.arrive(pending, key);
+        if (!side) unclear();
+      } else if (key !== here && key !== there) unclear();
+      else if (key === there && key === here) {
         if (state.anchor) unclear();
         // 두 방의 이름과 출구가 같다. 갈림길이 다르면 다음 이동에서 가려진다.
         state.at = [...state.at, pending.to];
@@ -340,7 +359,7 @@ export class Homeward {
       );
     }
     // 광장까지 모두 맞았을 때만 새로 쓴 연결을 다음 복귀에 남긴다.
-    const { keys } = new Chart(this.learned);
+    const { keys } = this.chart({});
     for (const [from, dir, to] of state.walked) {
       keys[to] ?? (this.learned.keys[to] = state.keys[to]);
       if (Number(to) !== Number(from) + 1) this.learned.links.push([from, dir, to]);

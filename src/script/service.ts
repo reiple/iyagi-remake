@@ -114,7 +114,7 @@ export class ScriptService {
       throw Error("연결 후 비밀 입력을 끈 상태에서 실행하세요.");
     this.stop();
     const worker = new Worker(this.options.workerPath, {
-      workerData: { program: this.compiled, singleLap: !!lap },
+      workerData: { program: this.compiled, singleLap: !!lap, travel: lap?.travel },
       resourceLimits: { maxOldGenerationSizeMb: 64, stackSizeMb: 4 },
     });
     this.worker = worker;

@@ -12,8 +12,8 @@ import { ScriptService } from "../../src/script/service";
 import { LapTrail, lapOptions, roomKey } from "../../src/script/single-lap";
 
 const name = "(150)묘지_멸겁화.scs";
+const nestName = "(180)벌레_풍뎅이포함_멸겁화.scs";
 const dir = path.resolve(__dirname, "../OLD-UTF8/스킬사냥V1.1");
-const source = readFileSync(path.join(dir, name), "utf8");
 const workerPath = path.resolve(__dirname, "../dist/script-worker.cjs");
 const fixture = import("../growth-agent/graveyard.fixture.mjs" as string);
 // 실제로는 한 바퀴에 몇 분이 걸리므로 워커의 시계만 가상으로 돌린다. 혼잣말과 실행기는 그대로다.
@@ -24,19 +24,26 @@ const fastClock = `
   require(${JSON.stringify(workerPath)});
 `;
 
-async function hunt(options: Record<string, unknown> = {}, minHp = 1430) {
+async function hunt(
+  options: Record<string, unknown> = {},
+  minHp = 1430,
+  nest?: { travel?: number; slip?: number[] },
+) {
   const { world } = await fixture;
   const game = world(options);
-  const trail: string[] = game.graveRoad.map((at: string) =>
-    roomKey(game.key(at)),
-  );
-  const lap = new LapTrail(lapOptions({ trail, minHp }));
+  const road = nest ? game.nestRooms.slice(0, 22) : game.graveRoad;
+  const trail: string[] = road.map((at: string) => roomKey(game.key(at)));
+  const settings = lapOptions({ trail, minHp, ...nest });
+  const lap = new LapTrail(settings);
+  const file = nest ? nestName : name;
   const program = compile(
-    preprocess(source, name, (h) => readFileSync(path.join(dir, h), "utf8")),
+    preprocess(readFileSync(path.join(dir, file), "utf8"), file, (h) =>
+      readFileSync(path.join(dir, h), "utf8"),
+    ),
   );
   const worker = new Worker(fastClock, {
     eval: true,
-    workerData: { program, singleLap: true },
+    workerData: { program, singleLap: true, travel: settings.travel },
     resourceLimits: { maxOldGenerationSizeMb: 64, stackSizeMb: 4 },
   });
   let line = "";
@@ -90,7 +97,7 @@ async function hunt(options: Record<string, unknown> = {}, minHp = 1430) {
     await worker.terminate();
   }
 }
-const isMove = (cmd: string) => /^(?:동|서|남|북|나가는길)$/.test(cmd);
+const isMove = (cmd: string) => /^(?:동|서|남|북|나가는길|땅속)$/.test(cmd);
 const huntMoves = (sent: string[]) =>
   sent.slice(sent.lastIndexOf("광장") + 1).filter(isMove);
 
@@ -151,6 +158,67 @@ test(
   },
 );
 
+// 성장 에이전트가 벌레둥지 시험에 쓰는 설정.
+const nestLap = { travel: 2, slip: [20] };
+test(
+  "원본 벌레둥지 혼잣말이 입구까지 싸우지 않고 지나가 한 바퀴를 돈다",
+  { timeout: 60000 },
+  async () => {
+    const { nestRoute } = await fixture;
+    const r = await hunt({}, 1430, nestLap);
+    assert.equal(r.result, "done");
+    assert.deepEqual(huntMoves(r.sent), nestRoute.flat());
+    // 땅속에 들어가기 전에는 공격하지 않는다.
+    const road = r.sent.slice(r.sent.lastIndexOf("광장") + 1, r.sent.indexOf("땅속"));
+    assert.deepEqual(road, ["엑토스탭 봐", ...nestRoute.slice(0, 2).flat()]);
+    assert(r.sent.slice(r.sent.indexOf("땅속")).includes("귀신 쳐"));
+    assert(!r.sent.includes("구휼부"));
+    const talk = r.sent.filter((cmd) => cmd.endsWith(" 말"));
+    assert.match(talk.at(-2)!, /^1회차 23\/23 /);
+    // 한 바퀴 뒤에는 위로 나가는 출구가 있는 땅속 첫 방이다.
+    assert.equal(r.lap.rooms.at(-1)!.key, r.trail.at(-1));
+    assert.equal(r.lap.rooms.length, nestRoute.flat().length + 1);
+  },
+);
+
+test(
+  "벌레굴 입구에서 왕역귀에게 붙잡히면 공격하지 않고 땅속으로 도망간다",
+  { timeout: 60000 },
+  async () => {
+    const { nestRoute } = await fixture;
+    const r = await hunt({ denMob: 35, fleeFail: 4 }, 1430, nestLap);
+    assert.equal(r.result, "done");
+    const road = r.sent.slice(r.sent.lastIndexOf("광장") + 1);
+    const at = road.indexOf("땅속");
+    assert.deepEqual(road.slice(at, at + 6), ["땅속", ...Array(5).fill("땅속 도망")]);
+    // 도망친 뒤에도 원본 길을 벗어나지 않는다.
+    assert.deepEqual(huntMoves(r.sent), nestRoute.flat());
+    assert.deepEqual(
+      r.lap.rooms.slice(1).map((room) => room.dir),
+      nestRoute.flat(),
+    );
+    assert(!road.slice(0, at + 6).some((cmd) => /쳐|멸겁화/.test(cmd)));
+    const stuck = await hunt({ denMob: 35, fleeFail: 99 }, 1430, nestLap);
+    assert.match(stuck.result, /땅속 도망 실패/);
+    assert.equal(stuck.sent.filter((cmd) => cmd === "땅속 도망").length, 20);
+    assert(!stuck.sent.includes("멸겁화"));
+  },
+);
+
+test(
+  "벌레둥지로 가는 길에서 다른 몹에 막히면 잡고 남은 이동을 잇는다",
+  { timeout: 60000 },
+  async () => {
+    const { nestRoute } = await fixture;
+    const r = await hunt({ roadFight: 9 }, 1430, nestLap);
+    assert.equal(r.result, "done");
+    const moves = huntMoves(r.sent);
+    assert.equal(moves[9], moves[10]);
+    moves.splice(10, 1);
+    assert.deepEqual(moves, nestRoute.flat());
+  },
+);
+
 const room = (title: string) =>
   `<< ${title} >>\n출구는 동 서 쪽으로 길게 이어져 있다.\n[100,100,100] `;
 const key = (title: string) => `${title}/동 서/`;
@@ -177,7 +245,15 @@ test("검증한 길과 다르거나 응답을 못 받으면 한 바퀴 실행이
   assert.equal(silent.rooms.length, 1);
   assert.equal(silent.pending, "동");
   assert.equal(silent.lost, true);
-  for (const bad of [null, {}, { trail: ["가"], minHp: 1 }, { trail, minHp: 0 }])
+  for (const bad of [
+    null,
+    {},
+    { trail: ["가"], minHp: 1 },
+    { trail, minHp: 0 },
+    { trail, minHp: 1, travel: 0 },
+    { trail, minHp: 1, slip: [2] },
+    { trail, minHp: 1, slip: 1 },
+  ])
     assert.throws(() => lapOptions(bad), /한 바퀴 실행 설정/);
 });
 
@@ -241,6 +317,7 @@ test("웹 API는 한 바퀴 실행 지원을 알리고 잘못된 설정을 거�
   const base = `http://127.0.0.1:${port}/api/`;
   const catalog = await (await fetch(base + "scripts")).json();
   assert.equal(catalog.singleLap, true);
+  assert.equal(catalog.lapTravel, true);
   const entry = catalog.scripts.find((x: { name: string }) => x.name === name);
   assert.equal(entry.error, undefined);
   const { id } = app.manager.add("시험", "pw-for-test");
