@@ -18,7 +18,7 @@ import {
 } from "./growth.mjs";
 import { game, rooms } from "./training.fixture.mjs";
 
-const goal = { 민첩성: 80, 지능: 80 };
+const goal = { 민첩성: 80, 지능: 80, 오행술: 40 };
 const back = ["밖", "승강기", "1층"];
 
 // 광장 이후의 수련 방문만 확인하려고 폐가촌 복귀 길은 건너뛴다.

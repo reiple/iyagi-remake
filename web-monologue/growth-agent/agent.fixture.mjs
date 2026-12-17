@@ -6,9 +6,12 @@ import { fileURLToPath } from "node:url";
 import { id } from "./growth.mjs";
 import { summit } from "./routes.mjs";
 
+// 묘지와 벌레둥지 시험은 수련 목표를 모두 채운 캐릭터로 시작한다.
+const reached = { 오행술: { value: 120, cost: 1000, coins: 100 } };
+
 // 에이전트 본체를 별도 프로세스로 실행한다. fixture가 fetch를 바꾸므로
 // 웹 모노로그나 게임 서버에는 요청이 나가지 않는다.
-export function runAgent(scenario, { trial = "1", hunt = "0", nest = "0", memory } = {}) {
+export function runAgent(scenario, { trial = "1", hunt = "0", nest = "0", memory, prices = reached } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "growth-graveyard-"));
   const state = path.join(dir, "growth.json");
   fs.writeFileSync(
@@ -19,6 +22,7 @@ export function runAgent(scenario, { trial = "1", hunt = "0", nest = "0", memory
         initialized: true,
         script: summit,
         hit: { damage: 9000, samples: 3 },
+        prices,
         rates: { 산촌: { gained: 2_510_000, elapsedMs: 3_600_000 } },
         missions: Object.fromEntries(
           [1, 2, 3, 4, 5].map((n) => ["1-" + n, "완료"]),

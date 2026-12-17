@@ -253,7 +253,7 @@ function renderMeasurement(s, threshold) {
     ].map(([l, p, c]) => row(l, p?.current, p?.max, c)),
   );
   $("stats").replaceChildren(
-    ...Object.entries(s.stats ?? {})
+    ...Object.entries({ ...s.stats, 오행술: s.skill })
       .filter(([k]) => s.targets?.[k])
       .map(([k, v]) => row(k, v, s.targets?.[k], "#368b87")),
   );

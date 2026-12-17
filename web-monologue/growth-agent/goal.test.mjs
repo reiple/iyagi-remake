@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { assessment, cycle } from "./growth.mjs";
 import { direct } from "./chat.mjs";
+import { runAgent } from "./agent.fixture.mjs";
 
 const hour = 3_600_000;
 const fields = {
@@ -11,10 +12,16 @@ const fields = {
   정확도: "accuracy",
   다리힘: "legStrength",
 };
-// 직전 최종 목표를 마친 2026-12-17 실서버의 능력치.
-const start = { 민첩성: 180, 지능: 220, 정확도: 150, 인내: 100, 다리힘: 90 };
+// 2026-12-17 실서버의 능력치에 먼저 채우는 다리힘과 오행술까지 마친 상태.
+const start = { 민첩성: 180, 지능: 220, 정확도: 150, 인내: 100, 다리힘: 130 };
+// 2026-12-18 실서버의 능력치. 다리힘과 오행술이 모자란다.
+const behind = { 민첩성: 217, 지능: 220, 정확도: 180, 인내: 100, 다리힘: 90 };
 // 150, 180, 220의 실측 비용을 잇는 곡선. 한 단계에 약 4.7%씩 늘어난다.
 const cost = (v) => Math.round(359030 * (1432255 / 359030) ** ((v - 150) / 30));
+// 오행술 40의 실측 비용에서 같은 비율로 늘린 추정값.
+const skillCost = (v) =>
+  Math.round(5064 * (1432255 / 359030) ** ((v - 40) / 30));
+const priceOf = (k, v) => (k === "오행술" ? skillCost(v) : cost(v));
 
 // 명령에 따라 상태가 바뀌는 모의 게임. 방 이동은 기대 응답을 모두 만족시킨다.
 function world({
@@ -22,16 +29,20 @@ function world({
   spirit = 0,
   xp = 64_420_000,
   stats = start,
+  skill = 120,
+  known = true,
 } = {}) {
   const game = {
     stats: { ...stats },
+    skill,
     coins,
     spirit,
     xp,
     trained: [],
     sent: [],
   };
-  const line = (k, v) => `${k} : ${v} ${cost(v)} ${Math.floor(cost(v) / 10)}\n`;
+  const line = (k, v) =>
+    `${k} : ${v} ${priceOf(k, v)} ${Math.floor(priceOf(k, v) / 10)}\n`;
   const rooms =
     "<< 갈림길 >>\n출구는 동 서 남 쪽\n출구는 동 서 북 쪽\n" +
     "초가집 입구 폐가촌 입구 오솔길 갈래길 커다란 나무 아래 경계선 부서진 주택가\n" +
@@ -65,18 +76,19 @@ function world({
         Object.entries(game.stats)
           .map((x) => line(...x))
           .join("") +
-        "오행술 : 40 5000 500\n부적술 : 0 1000 100\n";
+        line("오행술", game.skill) +
+        "부적술 : 0 1000 100\n";
     else if (name !== cmd) {
-      const value = game.stats[name]++;
-      game.xp -= cost(value);
-      game.coins -= Math.floor(cost(value) / 10);
+      const value = name === "오행술" ? game.skill++ : game.stats[name]++;
+      game.xp -= priceOf(name, value);
+      game.coins -= Math.floor(priceOf(name, value) / 10);
       game.trained.push(name);
       reply = `${name}을 수련하였습니다`;
     }
     assert.match(reply, re);
     return reply;
   };
-  let prices = {};
+  let prices = known ? { 오행술: { value: skill } } : {};
   game.assess = (shortAt = game.shortAt, patch = {}) =>
     assessment(
       {
@@ -103,6 +115,7 @@ function world({
     );
   game.visit = async () => {
     const before = game.trained.length;
+    const sent = game.sent.length;
     await cycle(
       send,
       game.assess().goal,
@@ -113,6 +126,7 @@ function world({
           game.shortAt = coinShort ? Date.now() : undefined;
       },
     );
+    game.lastTrip = game.sent.slice(sent);
     return game.trained.length - before;
   };
   return game;
@@ -125,9 +139,11 @@ test("이전 최종 목표를 마쳤어도 새 목표로 바로 복귀한다", (
     지능: 220,
     정확도: 180,
     인내: 100,
-    다리힘: 90,
+    다리힘: 130,
+    오행술: 120,
   });
   assert.equal(view.targets, goal);
+  assert.equal(view.focus, null);
   assert.equal(view.coinWait, false);
 });
 
@@ -145,7 +161,7 @@ test("자원이 충분하면 90회를 세 번에 나눠 마치고 복귀를 끝�
   });
   const { goal, view } = game.assess();
   assert.equal(goal, undefined);
-  assert.equal(view.reason, "능력치 목표 달성");
+  assert.equal(view.reason, "수련 목표 달성");
   // 목표 대비 낮은 순서라 민첩성이 200을 넘은 뒤 정확도와 번갈아 오른다.
   assert.deepEqual(game.trained.slice(0, 22), [
     ...Array(21).fill("민첩성"),
@@ -220,4 +236,119 @@ test("동전 대기 중에도 식사하러 복귀하고 채팅이 이유를 알�
     "왜 아직 수련하러 안가?",
   );
   assert.match(reply, /동전 부족 · 120분 뒤부터 .*복귀합니다/);
+});
+
+const times = (game, name) => game.trained.filter((x) => x === name).length;
+
+test("다리힘과 오행술을 먼저 채우고, 40회 상한 뒤에는 다음 방문에서 잇는다", async () => {
+  const game = world({
+    stats: behind,
+    skill: 40,
+    xp: 1_000_000_000,
+    coins: 100_000_000,
+  });
+  const { goal, view } = game.assess();
+  assert.deepEqual(goal, { 다리힘: 130, 오행술: 120 });
+  assert.equal(view.targets.민첩성, 240);
+  assert.equal(view.targets.오행술, 120);
+  assert.match(view.reason, /다리힘·오행술 먼저/);
+
+  // 경험치와 동전이 남아도 민첩성은 올리지 않는다.
+  assert.equal(await game.visit(), 80);
+  assert.equal(game.stats.다리힘, 130);
+  assert.equal(game.skill, 80);
+  assert.equal(times(game, "민첩성"), 0);
+
+  // 능력치 목표는 찼고 오행술만 모자라도 다시 간다.
+  assert.deepEqual(game.assess().goal, goal);
+  assert.equal(await game.visit(), 40);
+  assert.equal(game.skill, 120);
+  assert.equal(times(game, "오행술"), 80);
+  assert.equal(times(game, "민첩성"), 0);
+
+  // 둘 다 채운 다음 방문부터 민첩성을 올리고 두 목표는 유지한다.
+  assert.equal(game.assess().view.focus, null);
+  assert.equal(await game.visit(), 23);
+  assert.deepEqual(game.stats, { ...behind, 민첩성: 240, 다리힘: 130 });
+  assert.equal(game.skill, 120);
+  assert.equal(game.assess().goal, undefined);
+});
+
+test("묘지 한 바퀴의 경험치로도 오행술까지 올린다", async () => {
+  const game = world({
+    stats: behind,
+    skill: 40,
+    xp: 8_800_000,
+    coins: 11_990_000,
+  });
+  assert.equal(await game.visit(), 80);
+  game.xp += 8_800_000;
+  assert.equal(await game.visit(), 40);
+  assert.deepEqual([game.stats.다리힘, game.skill], [130, 120]);
+  assert.equal(times(game, "민첩성"), 0);
+});
+
+test("오행술을 모르면 민첩성을 보류하고 주술학원에서 확인한다", async () => {
+  for (const skill of [40, 120]) {
+    const game = world({ skill, known: false, coins: 100_000_000 });
+    const { goal, view } = game.assess();
+    assert.deepEqual(goal, { 다리힘: 130, 오행술: 120 });
+    assert.equal(view.skill, undefined);
+    assert.match(view.reason, /오행술 확인 필요/);
+    assert.equal(await game.visit(), skill === 40 ? 40 : 0);
+    assert.ok(game.lastTrip.includes("주술학원"));
+    assert.equal(times(game, "민첩성"), 0);
+    assert.equal(game.assess().view.skill, skill === 40 ? 80 : 120);
+    // 이미 채운 것을 확인했으면 다음 방문부터 민첩성으로 이어 간다.
+    assert.equal(game.assess().goal.민첩성, skill === 40 ? undefined : 240);
+  }
+});
+
+test("오행술 동전만 모자라도 매 회차 가지 않고 2시간 쉰다", async () => {
+  const game = world({ skill: 60, coins: 1200 });
+  assert.ok(game.assess().goal);
+  assert.equal(await game.visit(), 0);
+  assert.ok(Number.isFinite(game.shortAt));
+  assert.equal(game.assess().view.coinWait, true);
+  game.shortAt -= 2 * hour;
+  game.spirit = 10_000_000;
+  assert.equal(await game.visit(), 40);
+  assert.equal(game.shortAt, undefined);
+});
+
+test("채팅이 먼저 올리는 목표와 오행술을 알려준다", () => {
+  const ask = (game, question) =>
+    direct(
+      {
+        ...game.assess().view,
+        at: Date.now(),
+        phase: "사냥 중",
+        active: true,
+        mountain: { damage: 39000, reason: "" },
+      },
+      question,
+    );
+  const game = world({ stats: behind, skill: 40 });
+  assert.match(ask(game, "수련 목표"), /민첩성 217 \/ 240.*다리힘 90 \/ 130 · 오행술 40 \/ 120\n다리힘과 오행술을 먼저/);
+  assert.match(ask(game, "오행술"), /오행술 40 \/ 목표 120/);
+  assert.match(ask(world({ known: false }), "수련 목표"), /오행술 미확인 \/ 120/);
+  assert.doesNotMatch(ask(world(), "수련 목표"), /먼저/);
+});
+
+test("묘지 주 사냥 회차 사이에 다리힘과 오행술만 올린다", () => {
+  const skill = (value) => ({ 오행술: { value, cost: 1000, coins: 100 } });
+  const start = { stats: behind, skill: 40 };
+  for (const prices of [skill(40), {}]) {
+    const r = runAgent(
+      { minutes: 110, world: { start } },
+      { trial: "2", hunt: "1", prices },
+    );
+    const lessons = r.sent.filter((x) => x.endsWith(" 수련"));
+    const first = lessons.slice(0, 80);
+    assert.deepEqual(
+      first,
+      [...Array(40).fill("다리힘 수련"), ...Array(40).fill("오행술 수련")],
+      r.out,
+    );
+  }
 });
