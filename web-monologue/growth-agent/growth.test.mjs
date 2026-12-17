@@ -283,7 +283,7 @@ async function replay(bad = false, silent = false) {
       assert.match(reply, re);
       return reply;
     },
-    { 민첩성: 80, 지능: 80 },
+    { 민첩성: 80, 지능: 80, 오행술: 40 },
     () => {},
   );
   assert.equal(responses.length, 0);

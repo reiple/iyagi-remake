@@ -65,11 +65,14 @@ const base = "http://127.0.0.1:3000/api/";
 const target = "characters/" + id + "/";
 const log = (...args) =>
   console.log(new Date().toISOString(), "전산학과", ...args);
+// 마지막 목표보다 먼저 채우고, 그 뒤에도 유지한다. 값은 여기서만 바꾼다.
+const focus = { 다리힘: 130, 오행술: 120 };
 const stages = [
   { 민첩성: 80, 지능: 80, 인내: 60, 정확도: 60, 오행술: 40 },
-  { 민첩성: 120, 지능: 120, 정확도: 100, 인내: 80, 다리힘: 70 },
-  { 민첩성: 150, 지능: 150, 정확도: 120, 인내: 100, 다리힘: 90 },
-  { 민첩성: 240, 지능: 220, 정확도: 180, 인내: 100, 다리힘: 90 },
+  { 민첩성: 120, 지능: 120, 정확도: 100, 인내: 80, 다리힘: 70, 오행술: 40 },
+  { 민첩성: 150, 지능: 150, 정확도: 120, 인내: 100, 다리힘: 90, 오행술: 40 },
+  focus,
+  { 민첩성: 240, 지능: 220, 정확도: 180, 인내: 100, ...focus },
 ];
 // Starts only after a visit exchanged 영기 and still lacked coins to train.
 const coinWaitMs = 2 * 60 * 60 * 1000;
@@ -813,6 +816,9 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
       return false;
     }
   }
+  // 두 수련장에서 본 수련도. 동전 부족은 모든 목표를 함께 보고 판단한다.
+  const seen = {};
+  const { 오행술, ...abilities } = goal;
   async function train(skill) {
     const read = async () => {
       const t = table(
@@ -830,7 +836,7 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
     let t = await read();
     observe({ rows: t.rows, xp: t.xp, coins });
     for (let i = 0; i < 40; i++) {
-      const k = choose(skill ? { 오행술: 40 } : goal, t, coins);
+      const k = choose(skill ? { 오행술 } : abilities, t, coins);
       if (!k) break;
       const row = t.rows[k];
       try {
@@ -854,10 +860,11 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
       observe({ rows: t.rows, xp: t.xp, coins });
       report(k, t.rows[k].value, "잔여 경험치", t.xp);
     }
-    if (!skill)
-      observe({
-        coinShort: !choose(goal, t, coins) && !!choose(goal, t, Infinity),
-      });
+    Object.assign(seen, t.rows);
+    const all = { xp: t.xp, rows: seen };
+    observe({
+      coinShort: !choose(goal, all, coins) && !!choose(goal, all, Infinity),
+    });
     report(
       skill ? "주술학원" : "체질개선소",
       Object.fromEntries(Object.entries(t.rows).map(([k, r]) => [k, r.value])),
@@ -908,24 +915,28 @@ function canReturn(c) {
   return true;
 }
 
-export function plan(c, threshold) {
+export function plan(c, threshold, skill) {
   const s = c.gameStatus?.latest;
-  if (canReturn(c) && s.experience >= threshold) return stage(s);
+  if (canReturn(c) && s.experience >= threshold) return stage(s, skill);
 }
 
-function stage(s) {
-  return stages.find((goal) =>
-    Object.keys(keys).some((k) => goal[k] > s.stats[keys[k]]),
+// 오행술은 점수에 나오지 않아 모를 수 있다. 모르면 비싼 마지막 목표로 넘어가지 않고
+// focus에 머물러 주술학원에서 확인한다. 앞 단계는 능력치만으로 넘긴다.
+function stage(s, skill) {
+  return stages.find(
+    (goal) =>
+      Object.keys(keys).some((k) => goal[k] > s.stats[keys[k]]) ||
+      (skill === undefined ? goal === focus : goal.오행술 > skill),
   );
 }
 
-export function overview(c, threshold, room, goal) {
+export function overview(c, threshold, skill) {
   const s = c.gameStatus?.latest;
   const valid = s?.name === "전산학과";
+  const next = valid && stage(s, skill);
   return {
     threshold,
-    room,
-    ready: !!goal,
+    skill,
     active: process.env.ACTIVE === "1",
     state: c.gameStatus?.state,
     script: c.fileName,
@@ -941,7 +952,9 @@ export function overview(c, threshold, room, goal) {
       stats: Object.fromEntries(
         Object.entries(keys).map(([k, v]) => [k, s.stats[v]]),
       ),
-      targets: stage(s) ?? stages.at(-1),
+      // focus는 일부 목표뿐이므로 보류 중인 마지막 목표까지 함께 보여 준다.
+      targets: next && next !== focus ? next : stages.at(-1),
+      focus: next === focus ? focus : null,
     }),
   };
 }
@@ -959,11 +972,10 @@ export function recoverPrices(text) {
   return prices;
 }
 export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
-  const base = overview(c, threshold);
   const skill = prices.오행술?.value;
-  const target = { ...base.targets, 오행술: 40 };
+  const base = overview(c, threshold, skill);
   const cost = estimate(
-    target,
+    base.focus ?? base.targets,
     { ...base.stats, 오행술: skill },
     prices,
     threshold,
@@ -972,12 +984,16 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
   const coinWait = waited >= 0 && waited < coinWaitMs;
   const since = Date.now() - trainingAt;
   const trainingWait = since >= 0 && since < trainingRetryMs;
-  const goal = coinWait || trainingWait ? undefined : plan(c, cost.threshold);
+  const goal = coinWait || trainingWait ? undefined : plan(c, cost.threshold, skill);
   const meal = lowFullness(base.fullness) && !!canReturn(c);
   let reason = cost.reason;
+  if (base.focus)
+    reason =
+      "다리힘·오행술 먼저 · " +
+      (skill === undefined ? "오행술 확인 필요" : reason);
   if (c.gameStatus?.state !== "ok") reason = "게임 상태 측정 대기";
   else if (!base.targets) reason = "목표 확인 대기";
-  else if (!stage(c.gameStatus.latest)) reason = "능력치 목표 달성";
+  else if (!stage(c.gameStatus.latest, skill)) reason = "수련 목표 달성";
   else if (coinWait)
     reason =
       "동전 부족 · " +
@@ -1002,7 +1018,6 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
       reason,
       coinWait,
       trainingWait,
-      skill,
     },
   };
 }
@@ -1825,7 +1840,11 @@ async function main() {
         delete memory.agentStop;
         last = null;
         phase = "임무 " + mission;
-        data = { ...overview(c, threshold), ready: false, region: "임무 수행" };
+        data = {
+          ...overview(c, threshold, memory.prices.오행술?.value),
+          ready: false,
+          region: "임무 수행",
+        };
         status(
           c.scriptState === "running"
             ? c.fileName + " 진행 중"
@@ -1851,7 +1870,11 @@ async function main() {
         delete memory.agentStop;
         last = null;
         phase = region + " 수동 사냥";
-        data = { ...overview(c, threshold), ready: false, region };
+        data = {
+          ...overview(c, threshold, memory.prices.오행술?.value),
+          ready: false,
+          region,
+        };
         status(region + " 혼잣말 수동 실행 · 관찰만");
         await wait(2000);
         continue;
