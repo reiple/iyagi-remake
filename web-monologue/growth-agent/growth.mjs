@@ -87,7 +87,9 @@ const stages = [
   { 민첩성: 120, 지능: 120, 정확도: 100, 인내: 80, 다리힘: 70, 오행술: 40 },
   { 민첩성: 150, 지능: 150, 정확도: 120, 인내: 100, 다리힘: 90, 오행술: 40 },
   focus,
-  { 민첩성: 240, 지능: 220, 정확도: 180, 인내: 100, ...focus },
+  // 힘은 레벨 130을 맞추는 몫이다. 레벨은 여섯 능력치 합으로 정해지고, 힘이 가장 싸다.
+  // 십이지신술 31은 임무 1-3·1-4의 광장 귀환 기술 오번을 쓰는 몫이다(주술사기술 도움).
+  { 민첩성: 240, 지능: 220, 정확도: 180, 인내: 100, 힘: 24, 십이지신술: 31, ...focus },
 ];
 // Starts only after a visit exchanged 영기 and still lacked coins to train.
 const coinWaitMs = 2 * 60 * 60 * 1000;
@@ -97,6 +99,7 @@ const trainingRetryMs = 30 * 60 * 1000;
 const teacherChecks = 4;
 const teacherWaitMs = 15000;
 const keys = {
+  힘: "strength",
   민첩성: "agility",
   지능: "intelligence",
   인내: "endurance",
@@ -278,7 +281,8 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     text: cmd,
     scriptToken,
     connectionGeneration: gen,
-    trainingShortcut: cmd.endsWith(" 수련") && cmd !== "오행술 수련",
+    // 체질개선소의 능력치만 지름길로 보낸다. 오행술·십이지신술은 주술학원 수련장에서 한다.
+    trainingShortcut: Object.keys(keys).some((k) => cmd === k + " 수련"),
   });
   let deadline = Date.now() + 6500,
     blocked = false,
@@ -512,6 +516,74 @@ const homeward = {
   "수련장 앞": fromHallway,
   수련장: [["남", /수련장이 보인다/, "수련장 앞"], ...fromHallway],
 };
+// 3층 승강기 앞(서쪽 은행, 동쪽 상점). 성구점은 동쪽 방에서 들어간다고 들었고 실서버로는
+// 확인하지 못했다. 다른 방이 나오면 사지 않고 돌아온다.
+const thirdFloor = /갈수 있는 곳은 승강기 카톨릭학원/;
+const shopHall = /갈수 있는 곳은 [^\n]*성구점/;
+const shopRoom = /성구점[\s\S]*갈수 있는 곳은 밖/;
+homeward["3층"] = toSquare;
+homeward["3층 동쪽"] = [["서", thirdFloor, "3층"], ...toSquare];
+homeward.성구점 = [["밖", shopHall, "3층 동쪽"], ...homeward["3층 동쪽"]];
+
+// 십이지번을 살 때 남겨 둘 소지품 무게와 부피. 십이지번의 무게는 확인하지 못했다.
+export const bannerRoom = 10000;
+// "물품의 무게: 555080/593000"과 다음 줄 "부피: 555400/573000"에서 남은 몫을 읽는다.
+export function bagRoom(text) {
+  const weight = /물품의 무게\s*:\s*(\d+)\s*\/\s*(\d+)/.exec(text);
+  const volume = /부피\s*:\s*(\d+)\s*\/\s*(\d+)/.exec(text);
+  if (!weight || !volume) return null;
+  return { weight: weight[2] - weight[1], volume: volume[2] - volume[1] };
+}
+
+// 오번(십이지신술 31)은 십이지번을 착용해야 쓴다. 광장에서 한 번만 부르며, 사지 못하면
+// 이유를 돌려준다. 끝나면 광장이다.
+export async function equipBanner(send, walk) {
+  // 실서버는 "물품의 무게: 수/수" 다음 줄에 부피가 온다. 그 형식이면 부피 줄까지 기다리고,
+  // 다른 형식이면 무게 줄에서 멈춰 사지 않는다.
+  const bag = () =>
+    send(
+      "소지품",
+      /물품의 무게\s*:\s*\d+\s*\/\s*\d+\s*\n\s*부피\s*:\s*\d+\s*\/\s*\d+|물품의 무게(?!\s*:\s*\d+\s*\/)/,
+    );
+  let items = await bag();
+  if (!items.includes("십이지번")) {
+    const room = bagRoom(items);
+    if (!room) return { state: "보류", reason: "소지품 무게·부피 표시 미확인" };
+    if (room.weight < bannerRoom || room.volume < bannerRoom)
+      return {
+        state: "보류",
+        reason: `소지품 여유 부족 · 무게 ${room.weight}, 부피 ${room.volume} 남음 (각 ${bannerRoom} 필요)`,
+      };
+    const hall = await walk([
+      ["승강기", elevator, "승강기"],
+      ["3층", thirdFloor, "3층"],
+      ["동", /갈수 있는 곳은 /, "3층 동쪽"],
+    ]);
+    // 방 이름 줄이 있으면 마지막 방만 본다.
+    if (!shopHall.test(hall.slice(Math.max(0, hall.lastIndexOf("<<"))))) {
+      await walk(homeward["3층 동쪽"]);
+      return { state: "보류", reason: "3층 동쪽 방에 성구점 출구 없음" };
+    }
+    await walk([["성구점", shopRoom, "성구점"]]);
+    let reply = "";
+    try {
+      reply = await send("십이지번 구입", anyPrompt);
+    } catch (error) {
+      if (!(error instanceof MissingReply)) throw error;
+    }
+    items = await bag();
+    await walk(homeward.성구점);
+    if (!items.includes("십이지번"))
+      return {
+        state: "보류",
+        reason: "십이지번 구입 미확인",
+        reply: reply.slice(-300),
+      };
+  }
+  // 착용 응답 문구는 확인하지 못해 그대로 남긴다. 무기(엑토스탭)는 건드리지 않는다.
+  const worn = await send("십이지번 착용", anyPrompt);
+  return { state: "착용 명령 보냄", reply: worn.slice(-300) };
+}
 const cross = /<<\s*갈림길\s*>>[\s\S]{0,600}출구는 동 서 남 쪽/;
 const home = [
   ["봐", cross],
@@ -880,7 +952,11 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
   }
   // 두 수련장에서 본 수련도. 동전 부족은 모든 목표를 함께 보고 판단한다.
   const seen = {};
-  const { 오행술, ...abilities } = goal;
+  const { 오행술, 십이지신술, ...abilities } = goal;
+  // 주술학원 수련장에서 준후에게 배우는 기술. 십이지신술은 마지막 목표에만 있다.
+  const arts = Object.fromEntries(
+    Object.entries({ 오행술, 십이지신술 }).filter(([, v]) => v !== undefined),
+  );
   async function train(skill) {
     const read = async () => {
       const t = table(
@@ -891,14 +967,14 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
             : /다리힘\s*:\s*\d+\s+\d+\s+\d+\s*\n/,
         ),
       );
-      if (!(skill ? ["오행술"] : Object.keys(keys)).every((k) => t.rows[k]))
+      if (!(skill ? Object.keys(arts) : Object.keys(keys)).every((k) => t.rows[k]))
         throw new CommandFailed("불완전한 수련도");
       return t;
     };
     let t = await read();
     observe({ rows: t.rows, xp: t.xp, coins });
     for (let i = 0; i < 40; i++) {
-      const k = choose(skill ? { 오행술 } : abilities, t, coins);
+      const k = choose(skill ? arts : abilities, t, coins);
       if (!k) break;
       const row = t.rows[k];
       try {
@@ -977,28 +1053,50 @@ function canReturn(c) {
   return true;
 }
 
-export function plan(c, threshold, skill) {
+export function plan(c, threshold, skill, zodiac) {
   const s = c.gameStatus?.latest;
-  if (canReturn(c) && s.experience >= threshold) return stage(s, skill);
+  if (canReturn(c) && s.experience >= threshold) return stage(s, skill, zodiac);
+}
+
+// 초보메뉴얼: 레벨은 여섯 능력치를 합친 값에서 120을 빼고 6으로 나눈 뒤 1을 더한 수다.
+// 하나라도 모르면 계산하지 않는다.
+export function levelOf(stats) {
+  const values = Object.keys(keys).map((k) => stats?.[k]);
+  if (!values.every(Number.isInteger)) return undefined;
+  return Math.floor((values.reduce((a, b) => a + b, 0) - 120) / 6) + 1;
+}
+// 지금 능력치와, 마지막 수련 목표를 모두 채웠을 때의 레벨.
+export function levelPlan(stats) {
+  const goal = stages.at(-1);
+  const done = Object.fromEntries(
+    Object.keys(keys).map((k) => [k, Math.max(stats?.[k], goal[k] ?? 0)]),
+  );
+  return { now: levelOf(stats), goal: levelOf(done) };
 }
 
 // 오행술은 점수에 나오지 않아 모를 수 있다. 모르면 비싼 마지막 목표로 넘어가지 않고
 // focus에 머물러 주술학원에서 확인한다. 앞 단계는 능력치만으로 넘긴다.
-function stage(s, skill) {
+// 십이지신술도 점수에 나오지 않는다. 모르면 아직 못 채운 것으로 보고 수련장에서 읽는다.
+function stage(s, skill, zodiac) {
   return stages.find(
     (goal) =>
       Object.keys(keys).some((k) => goal[k] > s.stats[keys[k]]) ||
-      (skill === undefined ? goal === focus : goal.오행술 > skill),
+      (skill === undefined ? goal === focus : goal.오행술 > skill) ||
+      (goal.십이지신술 !== undefined && !(zodiac >= goal.십이지신술)),
   );
 }
 
-export function overview(c, threshold, skill) {
+export function overview(c, threshold, skill, zodiac) {
   const s = c.gameStatus?.latest;
   const valid = s?.name === "전산학과";
-  const next = valid && stage(s, skill);
+  const next = valid && stage(s, skill, zodiac);
+  const stats =
+    valid &&
+    Object.fromEntries(Object.entries(keys).map(([k, v]) => [k, s.stats[v]]));
   return {
     threshold,
     skill,
+    zodiac,
     active: process.env.ACTIVE === "1",
     state: c.gameStatus?.state,
     script: c.fileName,
@@ -1011,9 +1109,8 @@ export function overview(c, threshold, skill) {
       fullness: s.fullness,
       xp: s.experience,
       observedAt: s.observedAt,
-      stats: Object.fromEntries(
-        Object.entries(keys).map(([k, v]) => [k, s.stats[v]]),
-      ),
+      stats,
+      levels: levelPlan(stats),
       // focus는 일부 목표뿐이므로 보류 중인 마지막 목표까지 함께 보여 준다.
       targets: next && next !== focus ? next : stages.at(-1),
       focus: next === focus ? focus : null,
@@ -1035,10 +1132,11 @@ export function recoverPrices(text) {
 }
 export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
   const skill = prices.오행술?.value;
-  const base = overview(c, threshold, skill);
+  const zodiac = prices.십이지신술?.value;
+  const base = overview(c, threshold, skill, zodiac);
   const cost = estimate(
     base.focus ?? base.targets,
-    { ...base.stats, 오행술: skill },
+    { ...base.stats, 오행술: skill, 십이지신술: zodiac },
     prices,
     threshold,
   );
@@ -1046,7 +1144,8 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
   const coinWait = waited >= 0 && waited < coinWaitMs;
   const since = Date.now() - trainingAt;
   const trainingWait = since >= 0 && since < trainingRetryMs;
-  const goal = coinWait || trainingWait ? undefined : plan(c, cost.threshold, skill);
+  const goal =
+    coinWait || trainingWait ? undefined : plan(c, cost.threshold, skill, zodiac);
   const meal = lowFullness(base.fullness) && !!canReturn(c);
   let reason = cost.reason;
   if (base.focus)
@@ -1055,7 +1154,7 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
       (skill === undefined ? "오행술 확인 필요" : reason);
   if (c.gameStatus?.state !== "ok") reason = "게임 상태 측정 대기";
   else if (!base.targets) reason = "목표 확인 대기";
-  else if (!stage(c.gameStatus.latest, skill)) reason = "수련 목표 달성";
+  else if (!stage(c.gameStatus.latest, skill, zodiac)) reason = "수련 목표 달성";
   else if (coinWait)
     reason =
       "동전 부족 · " +
@@ -1330,6 +1429,7 @@ async function main() {
       completedMissions: Object.keys(memory.missions).filter(
         (key) => memory.missions[key] === "완료",
       ),
+      banner: memory.banner,
       trial: trialView(memory.trial),
       graveyard: huntView(huntNo, yard, at),
       nest: nestHunt
@@ -1386,6 +1486,7 @@ async function main() {
       Object.assign(memory.prices, rows);
       memory.coins = coins;
       data.skill = memory.prices.오행술?.value;
+      data.zodiac = memory.prices.십이지신술?.value;
       data.trainingXp = xp;
     }
     if (coinShort !== undefined)
@@ -2168,6 +2269,23 @@ async function main() {
       await trainFromSquare(send, walk, goal, reportTraining, observe);
     }
     await checkMonument(send, c.name);
+    if (!memory.banner) {
+      // 한 번만 한다. 도중에 멈춰도 다시 사러 가지 않도록 먼저 남긴다.
+      memory.banner = { at: Date.now(), state: "시도 중" };
+      save(state, memory);
+      phase = "십이지번 준비";
+      status("오번에 쓸 십이지번 확인 · 없으면 3층 성구점에서 구입");
+      memory.banner = {
+        at: Date.now(),
+        ...(await equipBanner(send, walker(send, observe))),
+      };
+      save(state, memory);
+      status(
+        "십이지번 " +
+          memory.banner.state +
+          (memory.banner.reason ? " · " + memory.banner.reason : ""),
+      );
+    }
     return goal ? null : xp;
   }
   async function canRunLap() {
@@ -2190,7 +2308,12 @@ async function main() {
         last = null;
         phase = "임무 " + mission;
         data = {
-          ...overview(c, threshold, memory.prices.오행술?.value),
+          ...overview(
+            c,
+            threshold,
+            memory.prices.오행술?.value,
+            memory.prices.십이지신술?.value,
+          ),
           ready: false,
           region: "임무 수행",
         };
@@ -2219,7 +2342,12 @@ async function main() {
         last = null;
         phase = region + " 수동 사냥";
         data = {
-          ...overview(c, threshold, memory.prices.오행술?.value),
+          ...overview(
+            c,
+            threshold,
+            memory.prices.오행술?.value,
+            memory.prices.십이지신술?.value,
+          ),
           ready: false,
           region,
         };
