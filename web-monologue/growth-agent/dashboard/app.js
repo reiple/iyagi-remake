@@ -170,6 +170,9 @@ function renderTrial(trial, yard) {
   showLap("trial", trial, ["산촌 시간당 경험치", trial.result?.summitXpPerHour]);
 }
 function renderNest(nest, open) {
+  put("nestTitle", nest?.hunt ? "벌레둥지 방문" : "벌레둥지 시험");
+  // 정식 방문은 진행 중일 때만 회차 표를, 아니면 묘지와 나란히 비교한 표를 보여 준다.
+  if (nest?.hunt && !open) return renderVisits(nest);
   const trial = open ?? (nest?.result ? { result: nest.result } : null);
   $("nest").hidden = !trial && !nest?.on;
   put("nestLabel", nest ? nest.label + " · " + nest.reason : "");
@@ -179,6 +182,42 @@ function renderNest(nest, open) {
     $("nestRows").replaceChildren();
     put("nestReason", "");
   }
+}
+function renderVisits(nest) {
+  $("nest").hidden = false;
+  put("nestLabel", nest.label + " · " + nest.reason);
+  put("nestState", "방문 " + num(nest.total.visits) + "번");
+  const last = nest.visits[0];
+  const minutes = (x) => (x == null ? "—" : x.toFixed(1) + "분");
+  const rows = [
+    ["둥지 시간당 경험치", num(nest.rate)],
+    ["묘지 시간당 경험치", num(nest.yardRate)],
+    ["둥지 누적", num(nest.total.xp) + " XP · " + minutes(nest.total.minutes)],
+    ...(last
+      ? [
+          ["마지막 방문", last.complete ? "한 바퀴 완료" : "일찍 돌아옴"],
+          ["걸린 시간", minutes(last.minutes)],
+          ["얻은 경험치", num(last.xp)],
+          ["잡은 몹", num(last.kills) + "마리"],
+          ["비켜 간 방", num(last.dodged) + "곳"],
+        ]
+      : []),
+    ["쉬는 묘지 회차", num(nest.skip) + "번"],
+  ];
+  $("nestRows").replaceChildren(
+    ...rows.map(([label, value]) => {
+      const line = el("div", "");
+      line.className = "line measure";
+      line.append(el("span", label), el("b", value));
+      return line;
+    }),
+  );
+  put(
+    "nestReason",
+    [last?.reason, last?.strange?.length && "모르는 줄: " + last.strange.join(" / ")]
+      .filter(Boolean)
+      .join(" · "),
+  );
 }
 function showLap(id, trial, [otherName, otherRate]) {
   const r = trial.result;
