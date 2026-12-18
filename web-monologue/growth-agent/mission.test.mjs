@@ -10,7 +10,11 @@ test("임무 스크립트 실행 중 사냥과 구분하고 1-5 두 파일을 �
   for (const file of ["1-5_측백산장.scs", "1-5_나무뿌리잘라.scs"])
     assert.equal(missionForScript(file), "1-5");
   assert.equal(missionForScript("1-1.scs"), "1-1");
+  for (const n of [1, 2, 3, 4])
+    assert.equal(missionForScript(`1-${n}_멸겁화.scs`), `1-${n}`);
+  assert.equal(missionForScript("1-4_퇴마행이후.scs"), "1-4");
   assert.equal(missionForScript("(80)산촌_멸겁화.scs"), undefined);
+  assert.equal(missionForScript("1-4_멸겁화_복사본.scs"), undefined);
 });
 
 const plaza = "<< 광 장 >>\n갈수 있는 곳은 승강기 게시판 기록실 이다.\n[1,2,3]";

@@ -68,8 +68,9 @@ export function recordMissions(text, name, records) {
   }
 }
 
+// 전산학과용 사본(1-1_멸겁화, 1-4_퇴마행이후 등)도 같은 임무다.
 export function missionForScript(fileName) {
-  return /^(1-[1-4]|1-5_(?:나무뿌리잘라|측백산장))\.scs$/
+  return /^(1-[1-4](?:_(?:멸겁화|퇴마행이후))?|1-5_(?:나무뿌리잘라|측백산장))\.scs$/
     .exec(fileName)?.[1]
     .slice(0, 3);
 }
