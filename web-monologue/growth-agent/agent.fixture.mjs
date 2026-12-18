@@ -7,7 +7,10 @@ import { id } from "./growth.mjs";
 import { summit } from "./routes.mjs";
 
 // 묘지와 벌레둥지 시험은 수련 목표를 모두 채운 캐릭터로 시작한다.
-const reached = { 오행술: { value: 120, cost: 1000, coins: 100 } };
+const reached = {
+  오행술: { value: 120, cost: 1000, coins: 100 },
+  십이지신술: { value: 31, cost: 4100, coins: 410 },
+};
 
 // 에이전트 본체를 별도 프로세스로 실행한다. fixture가 fetch를 바꾸므로
 // 웹 모노로그나 게임 서버에는 요청이 나가지 않는다.
@@ -30,6 +33,8 @@ export function runAgent(
         missions: Object.fromEntries(
           [1, 2, 3, 4, 5].map((n) => ["1-" + n, "완료"]),
         ),
+        // 십이지번은 goal.test에서 따로 시험한다.
+        banner: { at: 0, state: "착용 명령 보냄" },
       },
     ),
   );

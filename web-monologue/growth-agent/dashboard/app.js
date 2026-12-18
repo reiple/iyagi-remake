@@ -63,7 +63,15 @@ function render(s) {
   put(
     "lv",
     measured.level
-      ? ["Lv. " + measured.level, measured.rank].filter(Boolean).join(" · ")
+      ? [
+          "Lv. " + measured.level,
+          measured.rank,
+          // 레벨은 여섯 능력치 합으로 정해진다. 목표를 채우면 오를 레벨을 함께 보인다.
+          s.levels?.goal > measured.level &&
+            "목표 능력치를 채우면 Lv. " + s.levels.goal,
+        ]
+          .filter(Boolean)
+          .join(" · ")
       : "",
   );
   const hunting = ["사냥 중", "복귀 대기"].includes(s.phase);
@@ -300,7 +308,7 @@ function renderMeasurement(s, threshold) {
     ].map(([l, p, c]) => row(l, p?.current, p?.max, c)),
   );
   $("stats").replaceChildren(
-    ...Object.entries({ ...s.stats, 오행술: s.skill })
+    ...Object.entries({ ...s.stats, 오행술: s.skill, 십이지신술: s.zodiac })
       .filter(([k]) => s.targets?.[k])
       .map(([k, v]) => row(k, v, s.targets?.[k], "#368b87")),
   );

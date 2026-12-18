@@ -135,13 +135,28 @@ export function direct(s, question) {
   )
     return (
       "현재 수치와 목표입니다.\n" +
-      Object.entries({ ...s.stats, 오행술: s.skill ?? "미확인" })
+      Object.entries({
+        ...s.stats,
+        오행술: s.skill ?? "미확인",
+        ...(s.targets?.십이지신술 && { 십이지신술: s.zodiac ?? "미확인" }),
+      })
         .map(
           ([k, v]) => k + " " + v + (s.targets[k] ? " / " + s.targets[k] : ""),
         )
         .join(" · ") +
       (s.focus
         ? "\n다리힘과 오행술을 먼저 올립니다. 다른 능력치 수련은 보류 중입니다."
+        : "")
+    );
+  if (/^(지금|현재)?(레벨|렙)(은|는|이|몇|얼마|알려줘|어때)*(이야|야|이에요|예요)?$/.test(q))
+    return (
+      "레벨 " +
+      s.level +
+      "입니다. 레벨은 여섯 능력치 합에서 120을 빼고 6으로 나눈 뒤 1을 더한 값" +
+      (s.levels?.now ? "(지금 계산 " + s.levels.now + ")" : "") +
+      "입니다." +
+      (s.levels?.goal > s.level
+        ? " 수련 목표를 모두 채우면 레벨 " + s.levels.goal + "이 됩니다."
         : "")
     );
   if (/^(최근|오늘)?(활동|기록|활동기록|최근기록)(보여줘|알려줘)?$/.test(q))

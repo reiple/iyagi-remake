@@ -192,7 +192,8 @@ export function world(options = {}, saved) {
     spirit: 1000,
     coins: 500_000,
     skill: 120,
-    stats: { 민첩성: 240, 지능: 220, 인내: 100, 정확도: 180, 다리힘: 130, ...options.stats },
+    zodiac: 31,
+    stats: { 힘: 24, 민첩성: 240, 지능: 220, 인내: 100, 정확도: 180, 다리힘: 130, ...options.stats },
     fighting: null,
     need: 1,
     cleared: [],
@@ -200,6 +201,8 @@ export function world(options = {}, saved) {
     sent: [],
     ...options.start,
   };
+  // 예전 시나리오는 start.stats에 힘을 넣지 않는다. 이미 맞춘 힘 24로 둔다.
+  state.stats.힘 ??= 24;
   const prompt = () => `\n[${state.hp},${state.mp},${state.movement}] `;
   const show = () => {
     const room = rooms[state.at];
@@ -280,7 +283,7 @@ export function world(options = {}, saved) {
       return (
         `[ 전산학과 ]\n당신은 이제 뿌듯한 포만감을 느낍니다.( 포만감 : ${state.fullness} )\n| 체 력 | ${state.hp} / 2860 |\n` +
         `| 정신력 | ${state.mp} / 3950 |\n| 이동력 | ${state.movement} / 640 |\n` +
-        `| 힘 | 20 | 민첩성 | ${state.stats.민첩성} | 인 내 | ${state.stats.인내} |\n` +
+        `| 힘 | ${state.stats.힘} | 민첩성 | ${state.stats.민첩성} | 인 내 | ${state.stats.인내} |\n` +
         `| 지 능 | ${state.stats.지능} | 정확도 | ${state.stats.정확도} | 다리힘 | ${state.stats.다리힘} |\n` +
         "| 레 벨 | 101 | 등 급 | 화전자 |\n"
       );
@@ -307,7 +310,7 @@ export function world(options = {}, saved) {
         `당신이 가진 경험치 : ${state.xp}\n` +
         (people[state.at] === "구루"
           ? Object.entries(state.stats)
-          : [["오행술", state.skill], ["부적술", 0]]
+          : [["오행술", state.skill], ["십이지신술", state.zodiac], ["부적술", 0]]
         )
           .map(([k, v]) => `${k} : ${v} ${price(k, v).join(" ")}\n`)
           .join("")
@@ -317,6 +320,7 @@ export function world(options = {}, saved) {
       if (options.lessonReply) return options.lessonReply;
       const [xp, coins] = price(lesson, state.stats[lesson]);
       if (lesson === "오행술") state.skill++;
+      else if (lesson === "십이지신술") state.zodiac++;
       else state.stats[lesson]++;
       state.xp -= xp;
       state.coins -= coins;
@@ -708,6 +712,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
         mp: { current: 3950, max: 3950 },
         movement: { current: state.movement, max: 640 },
         stats: {
+          strength: state.stats.힘,
           agility: state.stats.민첩성,
           intelligence: state.stats.지능,
           endurance: state.stats.인내,

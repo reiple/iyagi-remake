@@ -69,7 +69,7 @@ const full =
 export function game({ room = "광장", absent = {}, train, combat } = {}) {
   const left = { ...absent };
   const state = { room, sent: [], step: room === "사냥터" ? 0 : -1 };
-  const stats = { 민첩성: 80, 지능: 79, 인내: 60, 정확도: 60, 다리힘: 48 };
+  const stats = { 힘: 20, 민첩성: 80, 지능: 79, 인내: 60, 정확도: 60, 다리힘: 48 };
   let skill = 39,
     xp = 100000,
     spirit = 1200;
@@ -198,6 +198,7 @@ if (process.env.TRAINING_SCENARIO) {
           endurance: 60,
           accuracy: 60,
           legStrength: 48,
+          strength: 20,
         },
       },
     },

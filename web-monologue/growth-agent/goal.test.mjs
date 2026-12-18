@@ -1,11 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assessment, cycle } from "./growth.mjs";
+import {
+  assessment,
+  bagRoom,
+  bannerRoom,
+  cycle,
+  equipBanner,
+  levelOf,
+  levelPlan,
+} from "./growth.mjs";
 import { direct } from "./chat.mjs";
 import { runAgent } from "./agent.fixture.mjs";
 
 const hour = 3_600_000;
 const fields = {
+  힘: "strength",
   민첩성: "agility",
   지능: "intelligence",
   인내: "endurance",
@@ -13,15 +22,23 @@ const fields = {
   다리힘: "legStrength",
 };
 // 2026-12-17 실서버의 능력치에 먼저 채우는 다리힘과 오행술까지 마친 상태.
-const start = { 민첩성: 180, 지능: 220, 정확도: 150, 인내: 100, 다리힘: 130 };
+const start = { 힘: 24, 민첩성: 180, 지능: 220, 정확도: 150, 인내: 100, 다리힘: 130 };
 // 2026-12-18 실서버의 능력치. 다리힘과 오행술이 모자란다.
-const behind = { 민첩성: 217, 지능: 220, 정확도: 180, 인내: 100, 다리힘: 90 };
+const behind = { 힘: 24, 민첩성: 217, 지능: 220, 정확도: 180, 인내: 100, 다리힘: 90 };
 // 150, 180, 220의 실측 비용을 잇는 곡선. 한 단계에 약 4.7%씩 늘어난다.
 const cost = (v) => Math.round(359030 * (1432255 / 359030) ** ((v - 150) / 30));
 // 오행술 40의 실측 비용에서 같은 비율로 늘린 추정값.
 const skillCost = (v) =>
   Math.round(5064 * (1432255 / 359030) ** ((v - 40) / 30));
-const priceOf = (k, v) => (k === "오행술" ? skillCost(v) : cost(v));
+// 힘은 실측 비용(20에서 37), 십이지신술은 실측 시작가(0에서 1000)에서 조금씩 늘린 추정값.
+const priceOf = (k, v) =>
+  k === "오행술"
+    ? skillCost(v)
+    : k === "힘"
+      ? 37 + v
+      : k === "십이지신술"
+        ? 1000 + 100 * v
+        : cost(v);
 
 // 명령에 따라 상태가 바뀌는 모의 게임. 방 이동은 기대 응답을 모두 만족시킨다.
 function world({
@@ -30,11 +47,13 @@ function world({
   xp = 64_420_000,
   stats = start,
   skill = 120,
+  zodiac = 31,
   known = true,
 } = {}) {
   const game = {
     stats: { ...stats },
     skill,
+    zodiac,
     coins,
     spirit,
     xp,
@@ -77,9 +96,15 @@ function world({
           .map((x) => line(...x))
           .join("") +
         line("오행술", game.skill) +
+        line("십이지신술", game.zodiac) +
         "부적술 : 0 1000 100\n";
     else if (name !== cmd) {
-      const value = name === "오행술" ? game.skill++ : game.stats[name]++;
+      const value =
+        name === "오행술"
+          ? game.skill++
+          : name === "십이지신술"
+            ? game.zodiac++
+            : game.stats[name]++;
       game.xp -= priceOf(name, value);
       game.coins -= Math.floor(priceOf(name, value) / 10);
       game.trained.push(name);
@@ -88,7 +113,9 @@ function world({
     assert.match(reply, re);
     return reply;
   };
-  let prices = known ? { 오행술: { value: skill } } : {};
+  let prices = known
+    ? { 오행술: { value: skill }, 십이지신술: { value: zodiac } }
+    : {};
   game.assess = (shortAt = game.shortAt, patch = {}) =>
     assessment(
       {
@@ -139,6 +166,8 @@ test("이전 최종 목표를 마쳤어도 새 목표로 바로 복귀한다", (
     지능: 220,
     정확도: 180,
     인내: 100,
+    힘: 24,
+    십이지신술: 31,
     다리힘: 130,
     오행술: 120,
   });
@@ -329,7 +358,7 @@ test("채팅이 먼저 올리는 목표와 오행술을 알려준다", () => {
       question,
     );
   const game = world({ stats: behind, skill: 40 });
-  assert.match(ask(game, "수련 목표"), /민첩성 217 \/ 240.*다리힘 90 \/ 130 · 오행술 40 \/ 120\n다리힘과 오행술을 먼저/);
+  assert.match(ask(game, "수련 목표"), /민첩성 217 \/ 240.*다리힘 90 \/ 130 · 오행술 40 \/ 120 · 십이지신술 31 \/ 31\n다리힘과 오행술을 먼저/);
   assert.match(ask(game, "오행술"), /오행술 40 \/ 목표 120/);
   assert.match(ask(world({ known: false }), "수련 목표"), /오행술 미확인 \/ 120/);
   assert.doesNotMatch(ask(world(), "수련 목표"), /먼저/);
@@ -351,4 +380,162 @@ test("묘지 주 사냥 회차 사이에 다리힘과 오행술만 올린다", (
       r.out,
     );
   }
+});
+
+// 2026-12-18 실서버: 레벨 129, 힘 20, 십이지신술 0. 나머지 목표는 채웠다.
+const now = { 힘: 20, 민첩성: 240, 지능: 220, 정확도: 180, 인내: 100, 다리힘: 130 };
+
+test("레벨은 여섯 능력치 합으로 계산하고 힘 24를 채우면 130이 된다", () => {
+  assert.equal(levelOf(now), 129);
+  assert.equal(levelOf({ ...now, 힘: 23 }), 129);
+  assert.equal(levelOf({ ...now, 힘: 24 }), 130);
+  assert.equal(levelOf({ ...now, 힘: undefined }), undefined);
+  assert.deepEqual(levelPlan(now), { now: 129, goal: 130 });
+});
+
+test("힘 24와 십이지신술 31을 채우러 가서 체질개선소와 주술학원 수련장에서 올린다", async () => {
+  const game = world({
+    stats: now,
+    zodiac: 0,
+    xp: 1_000_000_000,
+    coins: 100_000_000,
+  });
+  const { goal, view } = game.assess();
+  assert.equal(goal.힘, 24);
+  assert.equal(goal.십이지신술, 31);
+  assert.deepEqual(view.levels, { now: 129, goal: 130 });
+  assert.equal(await game.visit(), 35);
+  assert.equal(game.stats.힘, 24);
+  assert.equal(game.zodiac, 31);
+  assert.deepEqual(game.trained, [
+    ...Array(4).fill("힘"),
+    ...Array(31).fill("십이지신술"),
+  ]);
+  // 힘은 체질개선소 수련도를 본 뒤, 십이지신술은 주술학원 수련도를 본 뒤 올린다.
+  const trip = game.lastTrip;
+  assert.ok(trip.indexOf("힘 수련") > trip.indexOf("체질개선소"));
+  assert.ok(trip.indexOf("십이지신술 수련") > trip.indexOf("주술학원"));
+  const after = game.assess();
+  assert.equal(after.goal, undefined);
+  assert.equal(after.view.reason, "수련 목표 달성");
+  assert.deepEqual(after.view.levels, { now: 130, goal: 130 });
+});
+
+test("십이지신술을 모르면 채우지 못한 것으로 보고 수련장에서 확인한다", () => {
+  const game = world({ stats: { ...now, 힘: 24 } });
+  const prices = { 오행술: { value: 120 } };
+  const view = assessment(
+    {
+      gameStatus: {
+        state: "ok",
+        latest: {
+          name: "전산학과",
+          observedAt: new Date().toISOString(),
+          experience: game.xp,
+          level: 130,
+          fullness: 80,
+          hp: { current: 100, max: 100 },
+          movement: { current: 100 },
+          stats: Object.fromEntries(
+            Object.entries(fields).map(([k, v]) => [v, game.stats[k]]),
+          ),
+        },
+      },
+    },
+    50000,
+    prices,
+  );
+  assert.equal(view.goal.십이지신술, 31);
+  assert.notEqual(view.view.reason, "수련 목표 달성");
+});
+
+test("채팅이 레벨 계산과 목표 레벨, 십이지신술을 알려준다", () => {
+  const game = world({ stats: now, zodiac: 0 });
+  const view = { ...game.assess().view, at: Date.now(), phase: "사냥 중", active: true, level: 129 };
+  assert.match(direct(view, "레벨"), /레벨 129입니다.*지금 계산 129.*레벨 130이 됩니다/);
+  assert.match(direct(view, "수련 목표"), /^현재 수치와 목표입니다\.\n힘 20 \/ 24 · .*십이지신술 0 \/ 31/);
+});
+
+// 십이지번을 사러 가는 모의 게임. 방은 실서버 형식을 흉내 낸 것이고 성구점 배치는 가정이다.
+function shop({ items = "", weight = "555080/593000", volume = "555400/573000", hall = "잡화점 성구점" } = {}) {
+  const sent = [];
+  let bag = items;
+  const rooms = {
+    승강기: "갈수 있는 곳은 2층 5층 3층 지하1층 옥상 1층 6층 4층 지하2층 이다\n",
+    "3층": "갈수 있는 곳은 승강기 카톨릭학원 이다\n",
+    동: `갈수 있는 곳은 ${hall} 이다\n`,
+    성구점: "\t성구점\n갈수 있는 곳은 밖 이다\n",
+    밖: `갈수 있는 곳은 ${hall} 이다\n`,
+    서: "갈수 있는 곳은 승강기 카톨릭학원 이다\n",
+    "1층": "갈수 있는 곳은 승강기 시작점 게시판 이다\n",
+  };
+  const send = async (cmd, re) => {
+    sent.push(cmd);
+    let reply;
+    if (cmd === "소지품")
+      reply = `${bag}\n물품의 무게: ${weight}\n       부피: ${volume}\n`;
+    else if (cmd === "십이지번 구입") {
+      bag += "\n십이지번";
+      reply = "십이지번을 샀습니다.";
+    } else if (cmd === "십이지번 착용") reply = "십이지번을 착용했습니다.";
+    else reply = rooms[cmd] ?? "모르는 명령";
+    reply += "[2860,5800,1180]";
+    assert.match(reply, re, cmd);
+    return reply;
+  };
+  const walk = async (path) => {
+    let reply;
+    for (const [cmd, re] of path) reply = await send(cmd, re);
+    return reply;
+  };
+  return { sent, send, walk };
+}
+
+test("소지품 무게와 부피의 남은 몫을 실서버 형식에서 읽는다", () => {
+  assert.deepEqual(
+    bagRoom("물품의 무게: 555080/593000\n       부피: 555400/573000\n"),
+    { weight: 37920, volume: 17600 },
+  );
+  assert.equal(bagRoom("물품의 무게"), null);
+});
+
+test("십이지번이 없고 여유가 있으면 3층 성구점에서 사서 착용하고 광장으로 돌아온다", async () => {
+  const s = shop();
+  const result = await equipBanner(s.send, s.walk);
+  assert.equal(result.state, "착용 명령 보냄");
+  assert.deepEqual(s.sent, [
+    "소지품",
+    "승강기",
+    "3층",
+    "동",
+    "성구점",
+    "십이지번 구입",
+    "소지품",
+    "밖",
+    "서",
+    "승강기",
+    "1층",
+    "십이지번 착용",
+  ]);
+  assert.ok(!s.sent.some((x) => /엑토스탭/.test(x)));
+});
+
+test("이미 있으면 사지 않고 착용만 한다", async () => {
+  const s = shop({ items: "1개의 십이지번" });
+  assert.equal((await equipBanner(s.send, s.walk)).state, "착용 명령 보냄");
+  assert.deepEqual(s.sent, ["소지품", "십이지번 착용"]);
+});
+
+test("소지품 여유가 모자라거나 성구점이 안 보이면 사지 않고 이유를 남긴다", async () => {
+  const full = shop({ weight: `${593000 - bannerRoom + 1}/593000` });
+  const result = await equipBanner(full.send, full.walk);
+  assert.equal(result.state, "보류");
+  assert.match(result.reason, /소지품 여유 부족 · 무게 9999/);
+  assert.deepEqual(full.sent, ["소지품"]);
+
+  const lost = shop({ hall: "잡화점 꽃집" });
+  const other = await equipBanner(lost.send, lost.walk);
+  assert.equal(other.reason, "3층 동쪽 방에 성구점 출구 없음");
+  assert.ok(!lost.sent.includes("십이지번 구입"));
+  assert.deepEqual(lost.sent.slice(-3), ["서", "승강기", "1층"]);
 });
