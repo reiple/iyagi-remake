@@ -11,6 +11,7 @@ services:
       GRAVEYARD_TRIAL: "${GRAVEYARD_TRIAL:-0}"
       GRAVEYARD_HUNT: "${GRAVEYARD_HUNT:-0}"
       NEST_TRIAL: "${NEST_TRIAL:-0}"
+      NEST_HUNT: "${NEST_HUNT:-0}"
       ACTIVE: "${ACTIVE:-1}"
     restart: unless-stopped
     volumes:

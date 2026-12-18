@@ -44,8 +44,12 @@ import {
   maxReturns,
   minFullness,
   minMovement,
+  lapForNest,
   nestDue,
   nestView,
+  recordVisit,
+  visitDue,
+  visitView,
   newTrial,
   recordLap,
   recordNest,
@@ -1121,7 +1125,9 @@ async function main() {
   const active = process.env.ACTIVE === "1";
   const trialNo = settingNumber("GRAVEYARD_TRIAL", process.env.GRAVEYARD_TRIAL);
   const huntNo = settingNumber("GRAVEYARD_HUNT", process.env.GRAVEYARD_HUNT);
-  const nestNo = settingNumber("NEST_TRIAL", process.env.NEST_TRIAL);
+  // 묘지 회차 사이에 벌레둥지를 들른다. 켜면 NEST_TRIAL 시험은 하지 않는다.
+  const nestHunt = settingNumber("NEST_HUNT", process.env.NEST_HUNT) > 0;
+  const nestNo = nestHunt ? 0 : settingNumber("NEST_TRIAL", process.env.NEST_TRIAL);
   const dir = process.env.STATUS_DIR;
   const file = dir && dir + "/agent.json";
   const state = dir && dir + "/growth.json";
@@ -1225,6 +1231,7 @@ async function main() {
   // 벌레둥지 시험 차례면 시작한다. 시작했으면 true, 차례가 아니면 null, 보류했으면 false다.
   // 시작하지 못해도 묘지 준비 횟수나 묘지 보류에는 남기지 않는다.
   async function tryNest(gen, view, known) {
+    if (nestHunt) return tryVisit(gen, view, known);
     if (!nestDue(nestNo, memory, selected, view)) return null;
     try {
       return await startLap(gen, "nest", known);
@@ -1232,6 +1239,20 @@ async function main() {
       if (trialOpen()) throw error;
       holdNest(error.message);
       throw Error("벌레둥지 시험 보류 · " + error.message);
+    }
+  }
+  // 묘지 회차 사이에 둥지를 들른다. 들르지 못하면 false를 돌려 묘지를 그대로 잇는다.
+  async function tryVisit(gen, view, known) {
+    const yardNext = lapDue(trialNo, huntNo, memory, selected, view) === "hunt";
+    if (!visitDue(nestHunt, memory, yardNext, view.stats)) return null;
+    try {
+      return await startLap(gen, "visit", known);
+    } catch (error) {
+      if (trialOpen()) throw error;
+      delete den.visitDue;
+      save(state, memory);
+      status("벌레둥지 방문 건너뜀 · " + error.message);
+      return false;
     }
   }
   // 광장에서 조회 응답만 놓쳤으면 산촌으로 빠지지 않고 다음 정지 확인 때 다시 준비한다.
@@ -1311,7 +1332,9 @@ async function main() {
       ),
       trial: trialView(memory.trial),
       graveyard: huntView(huntNo, yard, at),
-      nest: nestView(nestNo, memory, selected, data.stats, at),
+      nest: nestHunt
+        ? visitView(memory, data.stats, memory.rates.묘지?.xpPerHour)
+        : nestView(nestNo, memory, selected, data.stats, at),
     };
     snapshot.advisor = adviseRegion(snapshot, at);
     try {
@@ -1381,8 +1404,12 @@ async function main() {
       yardRate: memory.rates.묘지?.xpPerHour,
       now: Date.now(),
     });
-    if (trial.nest) recordNest(den, trial);
-    else recordLap(yard, trial, huntNo);
+    if (trial.nest && trial.hunt) recordVisit(den, trial);
+    else if (trial.nest) recordNest(den, trial);
+    else {
+      recordLap(yard, trial, huntNo);
+      if (nestHunt && trial.hunt && home) lapForNest(den);
+    }
     log(site.name + (trial.hunt ? " 회차 결과" : " 시험 결과"), JSON.stringify(result));
     last = null;
     if (home) {
@@ -1620,7 +1647,7 @@ async function main() {
       c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
     const halt = atClinic(text)
       ? "치료소 이동 감지"
-      : !nestNo
+      : !(trial.hunt ? nestHunt : nestNo)
         ? "시험 설정 꺼짐"
         : Date.now() - trial.huntAt > lapLimitMs
           ? `총 제한 시간 ${lapLimitMs / 60_000}분 초과`
@@ -1739,14 +1766,18 @@ async function main() {
   // 방금 확인한 점수와 경험치는 다시 묻지 않는다.
   async function startLap(gen, kind, { stats: known, xp } = {}) {
     const send = trialSend(gen);
-    const hunt = kind === "hunt";
-    const inNest = kind === "nest";
+    // 벌레둥지 정식 방문은 회차(hunt)이면서 벌레둥지다.
+    const visit = kind === "visit";
+    const hunt = kind === "hunt" || visit;
+    const inNest = kind === "nest" || visit;
     const site = inNest ? nestSite : yardSite;
-    const name = site.name + (hunt ? " 사냥" : " 시험");
-    const hold = (reason) => (inNest ? holdNest(reason) : holdLap(reason));
+    const name = site.name + (visit ? " 방문" : hunt ? " 사냥" : " 시험");
+    const hold = (reason) =>
+      visit ? delete den.visitDue : inNest ? holdNest(reason) : holdLap(reason);
     phase = name + " 준비";
     // 준비하다 멈춰도 곧바로 되풀이하지 않게 먼저 보류로 둔다.
-    if (inNest) holdNest("준비 중 멈춤");
+    if (visit) delete den.visitDue;
+    else if (inNest) holdNest("준비 중 멈춤");
     else {
       memory.trialHoldAt = Date.now();
       delete memory.holdReason;
@@ -1762,13 +1793,18 @@ async function main() {
       known = undefined;
       phase = name + " 준비";
     }
-    let { stats, gaps } = await waitUntilReady(send, known, site.name);
+    // 둥지 방문은 기다리지 않는다. 묘지 출발 기준에 못 미치면 건너뛰고 묘지에서 회복을 기다린다.
+    let { stats, gaps } = visit
+      ? ((stats) => ({ stats, gaps: stats ? lapGaps(stats) : ["점수 미확인"] }))(known)
+      : await waitUntilReady(send, known, site.name);
+    if (gaps && !gaps.length) gaps = undefined;
     if (gaps) {
       hold(site.name + " 출발 조건 부족 · " + gaps.join(", "));
       status(name + " 보류 · " + gaps.join(", "));
       return false;
     }
-    if (inNest) {
+    if (visit);
+    else if (inNest) {
       delete den.holdAt;
       delete den.holdReason;
       den.no = nestNo;
@@ -1783,7 +1819,7 @@ async function main() {
       stats,
       hunt,
       Date.now(),
-      inNest ? nestNo : undefined,
+      visit ? "방문" : inNest ? nestNo : undefined,
     ));
     // 묘지 회차 사이에도 시작하므로 왕복 확인 중에는 지금 지정된 혼잣말을 따른다.
     if (inNest) trial.script = selected;
@@ -1824,7 +1860,9 @@ async function main() {
     }
     const trail = site.knownTrail(site.book);
     trial.xpStart = xp ?? (await measuredXp(send));
-    await send("봐", square);
+    const here = roomKey(await send("봐", square));
+    // 왕복 확인을 건너뛴 둥지 방문은 광장부터 지나온 길을 새로 쓴다.
+    if (inNest) trial.path ??= { rooms: [{ dir: "", key: here }], pending: null };
     const token = memory.agentStop;
     const { text } = await output();
     Object.assign(trial, {
@@ -1840,7 +1878,13 @@ async function main() {
     });
     save(state, memory);
     phase = hunt ? "사냥 중" : name;
-    status(hunt ? "묘지 사냥 회차 시작" : site.name + " 한 바퀴 시험 사냥 시작");
+    status(
+      visit
+        ? "벌레둥지 방문 시작"
+        : hunt
+          ? "묘지 사냥 회차 시작"
+          : site.name + " 한 바퀴 시험 사냥 시작",
+    );
     if (inNest) return true;
     try {
       await restart(gen, site.script, { trail, minHp: trial.minHp });
@@ -1891,7 +1935,9 @@ async function main() {
       mountain: {
         ...memory.hit,
         ready: true,
-        reason: trial.hunt ? "묘지에서 사냥 중" : site.name + " 시험 중",
+        reason: trial.hunt
+          ? site.name + (trial.nest ? " 방문 중" : "에서 사냥 중")
+          : site.name + " 시험 중",
       },
       lastTraining: memory.lastTraining,
     };
@@ -2067,6 +2113,7 @@ async function main() {
   if (trialNo) log("묘지 시험 켜짐 · 번호", trialNo);
   if (huntNo) log("묘지 주 사냥터 켜짐 · 번호", huntNo);
   if (nestNo) log("벌레둥지 시험 켜짐 · 번호", nestNo);
+  if (nestHunt) log("묘지 회차 사이 벌레둥지 방문 켜짐");
   const reportTraining = (label, value, _, xp) => {
     if (typeof value === "number") {
       memory.lastTraining = { at: Date.now(), label, value, xp };
@@ -2109,7 +2156,11 @@ async function main() {
     if (goal) {
       phase = "복귀 중";
       status(
-        (memory.trial?.nest ? "벌레둥지 시험" : "묘지 회차") +
+        (memory.trial?.nest
+          ? memory.trial.hunt
+            ? "벌레둥지 방문"
+            : "벌레둥지 시험"
+          : "묘지 회차") +
           " 종료 · 영기 교환과 수련 시작",
       );
       const walk = walker(send, observe);

@@ -11,7 +11,10 @@ const reached = { 오행술: { value: 120, cost: 1000, coins: 100 } };
 
 // 에이전트 본체를 별도 프로세스로 실행한다. fixture가 fetch를 바꾸므로
 // 웹 모노로그나 게임 서버에는 요청이 나가지 않는다.
-export function runAgent(scenario, { trial = "1", hunt = "0", nest = "0", memory, prices = reached } = {}) {
+export function runAgent(
+  scenario,
+  { trial = "1", hunt = "0", nest = "0", nestHunt = "0", memory, prices = reached } = {},
+) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "growth-graveyard-"));
   const state = path.join(dir, "growth.json");
   fs.writeFileSync(
@@ -40,6 +43,7 @@ export function runAgent(scenario, { trial = "1", hunt = "0", nest = "0", memory
     GRAVEYARD_SCENARIO: JSON.stringify(scenario),
     GRAVEYARD_HUNT: hunt,
     NEST_TRIAL: nest,
+    NEST_HUNT: nestHunt,
   };
   if (trial === null) delete env.GRAVEYARD_TRIAL;
   else env.GRAVEYARD_TRIAL = trial;

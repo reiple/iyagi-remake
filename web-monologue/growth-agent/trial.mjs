@@ -110,6 +110,97 @@ export function nestView(no, memory, selected, stats, now = Date.now()) {
               : ["대기", "다음에 광장에 있을 때 한 번 시험합니다."];
   return { on: !!no, label, reason, result: nest.result ?? null };
 }
+// 벌레둥지 정식 방문(NEST_HUNT=1). 묘지 회차가 끝날 때마다 한 번 들를 차례가 된다.
+// 다른 사용자와 겹쳐 일찍 돌아오면 그다음부터 묘지 회차를 이만큼 연달아 겹친 횟수만큼
+// (최대 maxNestSkip) 둥지 없이 돈다. 그 밖의 이유로 그만둔 방문 뒤에는 한 회차만 쉰다.
+export const maxNestSkip = 4;
+export const crowdedDodges = 5;
+const keepVisits = 20;
+const fits = (memory, stats) => {
+  const values = { ...stats, 오행술: memory.prices?.오행술?.value };
+  return Object.entries(nestEntry).filter(([name, min]) => !(values[name] >= min));
+};
+// 묘지 회차를 광장에서 마쳤을 때 부른다.
+export function lapForNest(nest) {
+  if (nest.skip > 0) nest.skip--;
+  else nest.visitDue = true;
+}
+// 지금 둥지에 들를지. 묘지 회차를 이어 가는 중이고 수련 우선 목표를 채웠을 때만이다.
+export function visitDue(on, memory, yardNext, stats) {
+  return !!(on && memory.nest?.visitDue && yardNext && !fits(memory, stats).length);
+}
+export function recordVisit(nest, trial) {
+  const r = trial.result;
+  const crowded = /겹침/.test(r.reason ?? "") || r.dodged >= crowdedDodges;
+  const visit = {
+    at: r.endedAt,
+    complete: r.complete,
+    home: r.home,
+    reason: r.reason,
+    minutes: r.totalMinutes,
+    xp: r.xp,
+    xpPerHour:
+      r.xp !== null && r.totalMinutes > 0 ? Math.round((r.xp * 60) / r.totalMinutes) : null,
+    kills: r.kills,
+    dodged: r.dodged,
+    restMinutes: r.restMinutes,
+    strange: r.strange,
+  };
+  nest.visits = [visit, ...(nest.visits ?? [])].slice(0, keepVisits);
+  const total = (nest.total ??= { visits: 0, xp: 0, minutes: 0 });
+  total.visits++;
+  if (r.xp !== null) {
+    total.xp += r.xp;
+    total.minutes += r.totalMinutes;
+  }
+  nest.crowded = crowded ? (nest.crowded ?? 0) + 1 : 0;
+  nest.skip = crowded ? Math.min(nest.crowded, maxNestSkip) : r.reason ? 1 : 0;
+  return visit;
+}
+export const visitRate = (nest) =>
+  nest?.total?.minutes > 0 ? Math.round((nest.total.xp * 60) / nest.total.minutes) : null;
+export function visitView(memory, stats, yardRate) {
+  const { trial, nest = {} } = memory;
+  const gaps = fits(memory, stats);
+  const [label, reason] =
+    trial?.nest && trial.hunt && !trial.result
+      ? ["방문 중", "한 바퀴를 마치면 광장으로 돌아와 묘지를 잇습니다."]
+      : gaps.length
+        ? ["조건 미달", gaps.map(([name, min]) => name + " " + min).join(", ")]
+        : nest.visitDue
+          ? ["대기", "다음 묘지 회차 전에 들릅니다."]
+          : nest.skip > 0
+            ? ["쉬는 중", `다른 사용자와 겹치거나 그만둔 방문 뒤라 묘지 회차 ${nest.skip}번을 둥지 없이 돕니다.`]
+            : ["다음 회차 뒤", "묘지 회차를 마치면 들릅니다."];
+  return {
+    on: true,
+    hunt: true,
+    label,
+    reason,
+    rate: visitRate(nest),
+    yardRate: yardRate ?? null,
+    total: nest.total ?? { visits: 0, xp: 0, minutes: 0 },
+    visits: (nest.visits ?? []).slice(0, 5),
+    skip: nest.skip ?? 0,
+    result: nest.result ?? null,
+  };
+}
+const rate = (n) => (n == null ? "미측정" : n.toLocaleString("ko-KR"));
+export function visitSummary(view) {
+  const last = view.visits[0];
+  return [
+    `벌레둥지 방문 · ${view.label}. ${view.reason}`,
+    `시간당 경험치 둥지 ${rate(view.rate)} · 묘지 ${rate(view.yardRate)}`,
+    `방문 ${view.total.visits}번`,
+    ...(last
+      ? [
+          `마지막 방문 ${last.complete ? "한 바퀴 완료" : "일찍 돌아옴 · " + last.reason}` +
+            ` · ${last.minutes.toFixed(1)}분 · 처치 ${last.kills}마리 · 경험치 ${rate(last.xp)}` +
+            ` · 비켜 간 방 ${last.dodged}곳`,
+        ]
+      : []),
+  ].join(" · ");
+}
 // 묘지 완주 확인과 실패 횟수는 건드리지 않는다.
 export function recordNest(nest, trial) {
   nest.result = { no: trial.nest, ...trial.result };
