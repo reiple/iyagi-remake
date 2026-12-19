@@ -54,7 +54,8 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //     서양이동처럼 한 줄뿐). koreaTo: 숲속의 공터에서 한국이동으로
 //     가는 방(기본 광장 서쪽). forestBite: 마녀촌 길의 이 번호 방에 처음 들어가면 흡혈박쥐가 덤빈다.
 //     roadHurtAt: 마녀촌 길의 이 번호 방에 들어가면 체력이 낮다. grabOnLeave { 방: 몹 } 그 방을
-//     처음 떠나려 하면 그 몹이 덤빈다.
+//     처음 떠나려 하면 그 몹이 덤빈다. lampSeller: 이 방에 호롱불장수가 있다. lampPoor면 돈이 모자란다.
+//     darkRoom: 이 방은 호롱불을 켜기 전까지 어둡다. darkAlways면 켜도 어둡다. start.lamp: 호롱불을 갖고 시작한다.
 //   배고픔: starve { at } 둥지 안 이 이동에서 포만감 0, 정신력 100이 되고 먹기 전까지 정신력이
 //     차지 않으며 멸겁화는 "정신력이 모자라"로 거절된다. doubleBag { 음식: 개수 } 더블백에 든 음식.
 //     foodSize: 닭고기·개떡 하나의 포만감(기본 10).
@@ -309,6 +310,9 @@ export function world(options = {}, saved) {
   state.stats.힘 ??= 24;
   const prompt = () => `\n[${state.hp},${state.mp},${state.movement}] `;
   const show = () => {
+    // 어두운 방. 문구는 실서버에서 확인하지 못해 지었다.
+    if (state.at === options.darkRoom && (!state.lit || options.darkAlways))
+      return "너무 어두워서 아무것도 보이지 않습니다.\n";
     const room = rooms[state.at];
     const ways = order.filter((dir) => room.exits[dir]);
     const extra = [
@@ -402,7 +406,7 @@ export function world(options = {}, saved) {
     if (cmd === "경험치") return `당신의 남은 경험치 : ${state.xp}\n`;
     if (cmd === "엑토스탭 봐") return "완전한 상태\n";
     if (cmd === "소지품")
-      return `${state.bag ? "1개의 불갈비\n" : ""}${state.ownBanner ? "1개의 십이지번\n" : ""}${Object.entries(
+      return `${state.bag ? "1개의 불갈비\n" : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.ownBanner ? "1개의 십이지번\n" : ""}${Object.entries(
         state.food ?? {},
       )
         .filter(([, n]) => n)
@@ -416,6 +420,28 @@ export function world(options = {}, saved) {
               .map(([name, n]) => `${n - (state.taken?.[name] ?? 0)}개의 ${name}\n`)
               .join("")
         : "더블백이 없습니다.\n";
+    // 호롱불 켜기와 버렸다 다시 줍기. 응답 문구는 지었다.
+    if (cmd === "호롱불켜") {
+      if (!state.lamp) return "그런 물건이 없습니다.\n";
+      state.lit = true;
+      return "호롱불을 켰습니다.\n";
+    }
+    if (cmd === "호롱불 버려" && state.lamp) {
+      state.lamp = false;
+      return "호롱불을 버렸습니다.\n";
+    }
+    if (cmd === "호롱불 가져" && !state.lamp) {
+      state.lamp = true;
+      return "호롱불을 가졌습니다.\n";
+    }
+    // 호롱불장수. 응답 문구는 실서버에서 확인하지 못해 지었다.
+    if (cmd === "호롱불 사") {
+      state.lampTries = (state.lampTries ?? 0) + 1;
+      if (state.at !== options.lampSeller) return "그런 물건을 파는 사람이 없습니다.\n";
+      if (options.lampPoor) return "호롱불장수 : 돈이 모자라는구려.\n";
+      state.lamp = true;
+      return "호롱불장수에게서 호롱불을 샀습니다.\n";
+    }
     const take = /^더블백 (\S+) (\d+) 꺼내$/.exec(cmd);
     if (take && options.doubleBag?.[take[1]]) {
       const [, name, n] = take;
@@ -605,10 +631,15 @@ export function world(options = {}, saved) {
       state.fighting = "왕역귀";
       state.need = options.denMob;
     }
+    const seller =
+      next === options.lampSeller
+        ? "호롱불장수 : 어두운 밤에도 다닐 수 있는 호롱불 안사시려우?\n"
+        : "";
     return (
       fled +
       said +
       pang +
+      seller +
       (quiet
         ? ""
         : (ambush

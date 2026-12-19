@@ -291,8 +291,9 @@ test("시험: 서양이동으로 가서 118방을 돌고 오번으로 광장에 
   assert.equal(count(trip(r), "멸겁화"), 0);
   assert.equal(count(r.sent, "전산학과 오번"), 1);
   // 십이지번을 소지품에서 확인하고 입은 뒤 떠났다.
+  // 소지품에 먹을 것이 없어 더블백도 확인했다(이 캐릭터는 더블백이 없다).
   const start = r.sent.indexOf("십이지번 착용");
-  assert.equal(r.sent[start - 1], "소지품");
+  assert.deepEqual(r.sent.slice(start - 2, start), ["소지품", "더블백 속봐"]);
   assert(r.sent.indexOf("서양이동") > start);
   // 시험 기록과 주 사냥에 쓸 완주 확인.
   const book = r.memory.witch;
@@ -357,12 +358,10 @@ test("모르는 몹, 하급악마, 숙요마장은 치지 않고 지나가며, W
   assert.equal(result.complete, true, skip.out);
   assert.equal(result.kills, 115);
   assert.equal(result.dodged, 3);
-  // 방에서 본 모르는 줄과 공격 금지 표시를 모두 남긴다.
+  // 방에서 본 모르는 줄과 공격 금지 표시를 남긴다. 공격 금지 이름의 방 줄은 이미 알아 뺀다.
   assert.deepEqual(result.strange, [
     "마녀가 있다.",
-    "하급악마가 있다.",
     "하급악마 · 공격 금지",
-    "숙요마장가 있다.",
     "숙요마장 · 공격 금지",
   ]);
   // WITCH_MOBS에 넣어도 하급악마와 숙요마장에게는 공격 명령을 보내지 않는다.
@@ -370,12 +369,7 @@ test("모르는 몹, 하급악마, 숙요마장은 치지 않고 지나가며, W
   const more = added.memory.trial.result;
   assert.equal(more.kills, 116, added.out);
   assert.equal(more.dodged, 2);
-  assert.deepEqual(more.strange, [
-    "하급악마가 있다.",
-    "하급악마 · 공격 금지",
-    "숙요마장가 있다.",
-    "숙요마장 · 공격 금지",
-  ]);
+  assert.deepEqual(more.strange, ["하급악마 · 공격 금지", "숙요마장 · 공격 금지"]);
   assert(count(trip(added), "멸겁화") >= 1);
   for (const r of [skip, added]) {
     const struck = r.saved.game.struck;
@@ -569,7 +563,7 @@ test("마녀촌 몹 찾는 방에 모르는 몹이 잇달아 있어도 사용자
 
 test("마녀촌에서도 다른 사용자와 세 곳 연속 겹치면 일찍 돌아온다", () => {
   const visitors = {};
-  for (const room of stopRooms(3)) visitors[room] = "순돌이가 서 있다.";
+  for (const room of stopRooms(3)) visitors[room] = "철수가 서 있다.";
   const r = go({ world: { visitors } });
   const result = r.memory.trial.result;
   assert.equal(result.reason, "다른 사용자와 3곳 연속 겹침", r.out);
@@ -620,4 +614,93 @@ test("사용자로 본 방을 떠나다 그 대상이 덤비면 겹침에서 빼
   assert.deepEqual(result.users, rooms.map((_, i) => `괴물${i}이 서 있다.`));
   // 덤비지 않은 사용자는 지금처럼 세지만 한 곳뿐이다.
   assert.equal(r.memory.witch.result.users.length, 4);
+});
+
+test("시험 5번의 몹을 공격하고, 띄어 쓴 몹 이름과 몹 설명 문장은 사용자로 세지 않는다", () => {
+  for (const name of ["흡혈늑대", "염소뮤탄트", "양뮤탄트", "뱀뮤탄트", "두꺼비뮤탄트", "헤드리스", "오크", "좀비"])
+    assert(map.mobs.includes(name), name);
+  for (const name of ["흑이무기", "흑마녀", "왕두꺼비", "순돌이", "파랑새", "하급악마", "숙요마장"])
+    assert(!map.mobs.includes(name), name);
+  const head = "<<  마녀촌 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n";
+  const look = (line, after = "") => readView(head + line + "\n[1,2,3]\n" + after, map.mobList(""), map.passBy);
+  const goat = look("검은 염소가 음산한 모습으로 서 있다.", "검은 염소가 도착 했습니다.");
+  assert.deepEqual([goat.found, goat.users], [["검은염소"], []]);
+  for (const line of [
+    "동양인이면서 초빙되어 온 듯한 흑주술사가 서 있다.",
+    "흑마녀가 서 있다.",
+    "하얀 늑대가 서 있다.",
+  ]) {
+    const view = look(line);
+    assert.deepEqual([view.users, view.strange], [[], [line]], line);
+  }
+  // 아는 몹도 띄어 쓰면 맞춘다. 사용자는 이름으로 시작하는 줄이다.
+  assert.deepEqual(map.shunned("마계의 대장군 숙요 마장이 서 있다."), ["숙요마장"]);
+  assert.deepEqual(look("나비가 서 있다.", "철수가 도착 했습니다.").users, ["나비", "철수"]);
+  assert.deepEqual(readView(head + "[1,2,3]\n검은 염소가 도착 했습니다.", ["좀비"], ["검은염소"]).users, []);
+});
+
+test("마녀촌에 떠나기 전 소지품에 먹을 것이 없으면 더블백에서 꺼내 간다", () => {
+  const r = go({ minutes: 20, world: { doubleBag: { 닭고기: 30 } } });
+  const start = r.sent.indexOf("십이지번 착용");
+  assert(start > 0, r.out);
+  assert(r.sent.slice(0, start).includes("더블백 닭고기 10 꺼내"), r.out);
+});
+
+test("마녀촌은 광장에서 정신력이 90% 찬 뒤에 떠난다", () => {
+  const r = go({ minutes: 20, world: { start: { mp: 2800 } } });
+  assert.match(r.out, /마녀촌 출발 전 광장에서 회복 대기 · 정신력 90%/, r.out);
+  const start = r.sent.indexOf("서양이동");
+  assert(start > 0, r.out);
+});
+
+test("가는 길에서 호롱불장수를 보면 소지품과 더블백에 호롱불이 없을 때 한 번 사고 결과를 남긴다", () => {
+  const { witchRooms } = build({});
+  const lampSeller = witchRooms[map.gate + 3];
+  const r = go({ world: { lampSeller } });
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+  assert.equal(count(r.sent, "호롱불 사"), 1, r.out);
+  assert.equal(r.memory.lamp.has, true);
+  assert.equal(r.memory.lamp.last.ok, true);
+  assert.match(r.out, /호롱불장수에게서 호롱불 구입/);
+  // 사기 전에 소지품과 더블백을 확인했다.
+  const at = r.sent.indexOf("호롱불 사");
+  assert.deepEqual(r.sent.slice(at - 2, at), ["소지품", "더블백 속봐"]);
+  // 실패하면 응답 원문을 남기고, 같은 회차에 곧바로 되풀이하지 않는다.
+  const poor = go({ world: { lampSeller, lampPoor: true } });
+  assert.equal(count(poor.sent, "호롱불 사"), 1, poor.out);
+  assert.equal(poor.memory.lamp.last.ok, false);
+  assert.match(poor.memory.lamp.last.reply, /돈이 모자라는구려/);
+  assert.match(poor.out, /호롱불 구입 실패 · [\s\S]*돈이 모자라는구려/);
+  // 호롱불장수는 사용자도 몹도 아니다.
+  assert.equal(poor.memory.trial.result.complete, true, poor.out);
+  assert(map.passBy.includes("호롱불장수"));
+});
+
+test("호롱불이 있으면 떠날 때 켜고, 어두운 방에서는 켜고 다시 보며, 켜도 어두우면 한 번만 더 해 보고 돌아온다", () => {
+  const { witchRooms } = build({});
+  // 떠날 때 옛 혼잣말과 같은 묶음으로 켠다.
+  const lit = go({ minutes: 20, world: { start: { lamp: true, ownBanner: true } } });
+  const wear = lit.sent.indexOf("십이지번 착용");
+  assert.deepEqual(lit.sent.slice(wear + 1, wear + 4), ["호롱불켜", "호롱불 버려", "호롱불 가져"], lit.out);
+  assert(lit.sent.indexOf("서양이동") > wear + 3);
+  // 호롱불 없이 떠나 가는 길에서 사고, 그 뒤 어두운 방에서 켠다.
+  const lampSeller = witchRooms[map.gate + 2];
+  const darkRoom = witchRooms[map.gate + 6];
+  const r = go({ world: { lampSeller, darkRoom } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.equal(count(r.sent, "호롱불켜"), 1, r.out);
+  assert(r.sent.indexOf("호롱불켜") > r.sent.indexOf("호롱불 사"));
+  assert(result.strange.includes("어두운 방 · 너무 어두워서 아무것도 보이지 않습니다."), result.strange.join("\n"));
+  // 켜도 어두우면 두 번까지만 켜고 돌아온다.
+  const blind = go({ world: { start: { lamp: true, ownBanner: true }, darkRoom, darkAlways: true } });
+  const stop = blind.memory.trial.result;
+  assert.equal(stop.reason, "호롱불을 켜도 어두운 방", blind.out);
+  assert.equal(stop.home, true);
+  // 떠날 때 한 번, 어두운 방에서 두 번.
+  assert.equal(count(blind.sent, "호롱불켜"), 3);
+  // 호롱불이 없으면 바로 돌아온다.
+  const none = go({ world: { darkRoom } });
+  assert.equal(none.memory.trial.result.reason, "어두운 방 · 호롱불 없음", none.out);
+  assert.equal(count(none.sent, "호롱불켜"), 0);
 });

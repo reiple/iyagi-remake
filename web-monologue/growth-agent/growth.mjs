@@ -1793,6 +1793,8 @@ async function main() {
         throw new StayedPut(cmd + " 뒤에도 같은 방 · " + reply.trim().slice(-80));
       reply = look;
     }
+    if (trial.witch && !keyOf(reply) && witchMap.dark.test(reply))
+      reply = await seeInDark(send, reply, keyOf);
     readVitals(reply);
     roomReplied = reply;
     const position = keyOf(reply);
@@ -1819,6 +1821,7 @@ async function main() {
         trial.hungry = true;
         trial.hungerSeen = (trial.hungerSeen ?? 0) + 1;
       }
+      if (lampSeller.test(added)) trial.lampSeen = true;
     } catch {
       trial.missed = true;
     }
@@ -1832,6 +1835,81 @@ async function main() {
   // 정신력이 차지 않아 거대풍뎅이에게 "정신력이 모자라"만 되풀이했다. 먹을 것은 더블백에 있었다.
   // 그래서 이 문구가 보이거나 포만감이 낮으면 바로 먹고, 소지품에 없으면 더블백에서 꺼낸다.
   const hungerSign = /배가\s*너무\s*고파서/;
+  // 호롱불장수. 돌아다니는 NPC로, 옛 혼잣말(백금사냥_주술사 test.scs)에 "호롱불장수 : 어두운
+  // 밤에도 다닐 수 있는 호롱불 안사시려우?"로 나온다. 소유자 지시(2026-12-19): 만나면 호롱불을
+  // 산다. 사용자도 몹도 아니다(witchMap.passBy). 켜는 것은 아직 하지 않는다.
+  const lampSeller = /호롱불\s*장수/;
+  // 실패한 뒤 같은 장수를 다시 보더라도 이만큼은 다시 사지 않는다.
+  const lampRetryMs = 5 * 60_000;
+  const hasLamp = (text) => /호롱불/.test(text.replace(/호롱불\s*장수/g, ""));
+  // 호롱불을 켠다. 옛 혼잣말(혼잣말/2-1.scs 등)은 서양이동 뒤 "호롱불켜|호롱불 버려|호롱불 가져"를
+  // 보낸다. 소유자: 켰다가 버리고 다시 주워 켜면 계속 켤 수 있었다. 호롱불이 없으면 false다.
+  async function lightLamp(send) {
+    const book = (memory.lamp ??= { tries: 0 });
+    if (!book.has && !hasLamp(await send("소지품", /물품의 무게/))) return false;
+    book.has = true;
+    const replies = [];
+    for (const cmd of ["호롱불켜", "호롱불 버려", "호롱불 가져"])
+      replies.push((await send(cmd, anyPrompt)).trim().slice(-120));
+    book.lit = { at: Date.now(), replies };
+    // 다시 주웠는지 확인한다. 못 주웠으면 다음에 소지품을 다시 본다.
+    if (!hasLamp(await send("소지품", /물품의 무게/))) {
+      book.has = false;
+      status("호롱불을 다시 줍지 못함 · " + replies.at(-1));
+    } else status("호롱불 켬");
+    save(state, memory);
+    return true;
+  }
+  // 이동 응답이 어두운 방이면 호롱불을 켜고 다시 본다. 켜도 어두우면 한 번만 더 켜 보고, 그래도
+  // 어두우면 회차를 멈추도록 오류를 던진다. 원문은 모르는 줄에 남긴다.
+  async function seeInDark(send, reply, keyOf) {
+    const { trial } = memory;
+    // 어두운 문구가 든 줄만 남긴다. 없으면 상태 줄을 뺀 끝부분이다.
+    const note = (text) => {
+      const plain = text.replace(/\[\d+,\d+,\d+\]/g, "");
+      const line =
+        plain.split("\n").find((x) => witchMap.dark.test(x)) ?? plain.trim().slice(-160);
+      noteStrange(trial, ["어두운 방 · " + line.trim().slice(0, 160)]);
+    };
+    note(reply);
+    // 켜도 어두웠던 회차에서는(돌아오는 길 등) 다시 켜지 않는다.
+    if (trial.darkFailed) throw Error(trial.darkFailed);
+    status("어두운 방 · 호롱불 켜기");
+    for (let i = 0; i < 2; i++) {
+      if (!(await lightLamp(send))) throw Error((trial.darkFailed = "어두운 방 · 호롱불 없음"));
+      const look = await send("봐", witchMap.arrival);
+      if (keyOf(look)) return look;
+      note(look);
+    }
+    throw Error((trial.darkFailed = "호롱불을 켜도 어두운 방"));
+  }
+  // 호롱불장수를 봤을 때 부른다. 소지품과 더블백에 호롱불이 없으면 "호롱불 사"를 한 번 보내고
+  // 결과를 memory.lamp와 상태에 남긴다.
+  async function buyLamp(send) {
+    const book = (memory.lamp ??= { tries: 0 });
+    if (Date.now() - (book.triedAt ?? 0) < lampRetryMs) return;
+    book.triedAt = Date.now();
+    try {
+      const bag = await send("소지품", /물품의 무게/);
+      if (hasLamp(bag)) return void (book.has = true);
+      const kept = await send("더블백 속봐", anyPrompt);
+      if (hasLamp(kept)) return void (book.has = true);
+      book.tries++;
+      const reply = (await send("호롱불 사", anyPrompt)).trim().slice(-300);
+      const ok = hasLamp(await send("소지품", /물품의 무게/));
+      book.last = { at: Date.now(), ok, reply };
+      if (ok) book.has = true;
+      const line = ok ? "호롱불장수에게서 호롱불 구입" : "호롱불 구입 실패 · " + reply.slice(-120);
+      log(line);
+      status(line);
+    } catch (error) {
+      if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+      book.last = { at: Date.now(), ok: false, reply: "응답 확인 실패 · " + error.message };
+      status("호롱불 구입 확인 실패 · " + error.message);
+    } finally {
+      save(state, memory);
+    }
+  }
   const foods = ["불갈비", "닭고기", "개떡"];
   const fedEnough = 50;
   const feedGapMs = 60_000;
@@ -1843,6 +1921,15 @@ async function main() {
         new RegExp(food + "\\s*(\\d+)\\s*개").exec(text)?.[1] ??
         0,
     );
+  // 소지품에 먹을 것이 없으면 더블백에서 10개 꺼낸다. 다시 본 소지품을 돌려준다.
+  async function unpackFood(send, bag) {
+    status("소지품에 먹을 것 없음 · 더블백 확인");
+    const kept = await send("더블백 속봐", anyPrompt);
+    const food = foods.find((name) => countOf(kept, name));
+    if (!food) return bag;
+    await send(`더블백 ${food} 10 꺼내`, anyPrompt);
+    return send("소지품", /물품의 무게/);
+  }
   // 먹고 나서 포만감을 trial.fullness에 남긴다. 먹을 것이 없으면 trial.noFood를 세운다.
   async function feed(send) {
     const { trial } = memory;
@@ -1860,14 +1947,9 @@ async function main() {
       let bag = await send("소지품", /물품의 무게/);
       let food = foods.find((name) => countOf(bag, name));
       if (!food) {
-        status("소지품에 먹을 것 없음 · 더블백 확인");
-        const kept = await send("더블백 속봐", anyPrompt);
-        food = foods.find((name) => countOf(kept, name));
-        if (food) {
-          await send(`더블백 ${food} 10 꺼내`, anyPrompt);
-          bag = await send("소지품", /물품의 무게/);
-        }
-        if (!food || !countOf(bag, food)) {
+        bag = await unpackFood(send, bag);
+        food = foods.find((name) => countOf(bag, name));
+        if (!food) {
           trial.noFood = true;
           return status("먹을 것 없음 · 소지품과 더블백 모두 확인");
         }
@@ -1954,10 +2036,15 @@ async function main() {
   const witchRoom = (reply) => {
     const { trial } = memory;
     const view = {
-      ...readView(reply, witchMobs, Object.keys(trial?.mobs ?? {})),
+      ...readView(reply, witchMobs, [...Object.keys(trial?.mobs ?? {}), ...witchMap.passBy]),
       shunned: witchMap.shunned(reply),
     };
-    noteStrange(trial, view.strange);
+    // 이미 아는 이름(지나갈 몹, NPC, 공격 금지)의 줄은 새 몹 이름 수집에 남기지 않는다.
+    const known = [...witchMap.passBy, ...witchMap.avoid];
+    noteStrange(
+      trial,
+      view.strange.filter((line) => !known.some((name) => line.replace(/\s+/g, "").includes(name))),
+    );
     return view;
   };
   async function witchFight(send, view) {
@@ -2007,6 +2094,10 @@ async function main() {
     if (halt) return turnBack(halt);
     const hungry = await keepFed(send, s, measured);
     if (hungry) return turnBack(hungry);
+    if (trial.lampSeen) {
+      trial.lampSeen = false;
+      await buyLamp(send);
+    }
     try {
       if (watchedLap !== trial) {
         if (path.pending) return turnBack("에이전트 중단");
@@ -2210,6 +2301,10 @@ async function main() {
     if (halt) return turnBack(halt);
     const hungry = await keepFed(send, s, measured);
     if (hungry) return turnBack(hungry);
+    if (trial.lampSeen) {
+      trial.lampSeen = false;
+      await buyLamp(send);
+    }
     try {
       if (watchedLap !== trial) {
         // 다시 시작했으면 마지막 이동이 끝났는지 알 수 없을 때만 돌아가고, 아니면 잇는다.
@@ -2292,13 +2387,14 @@ async function main() {
       return null;
     }
   }
-  async function waitUntilReady(send, known, place) {
+  // full이면 마녀촌처럼 정신력이 더 찬 뒤 떠나고, 그만큼 오래(30분) 기다린다.
+  async function waitUntilReady(send, known, place, full = false) {
     for (let i = 0; ; i++) {
       const stats = (!i && known) || score(await send("점수", fullScore));
-      const gaps = stats ? lapGaps(stats) : ["점수 미확인"];
+      const gaps = stats ? lapGaps(stats, full) : ["점수 미확인"];
       if (!gaps.length) return { stats };
       // 포만감은 기다려도 오르지 않는다.
-      if (i >= 30 || stats?.fullness < startFullness) return { gaps };
+      if (i >= (full ? 90 : 30) || stats?.fullness < startFullness) return { gaps };
       status(place + " 출발 전 광장에서 회복 대기 · " + gaps.join(", "));
       await wait(20000);
     }
@@ -2347,7 +2443,7 @@ async function main() {
     // 둥지 방문은 기다리지 않는다. 묘지 출발 기준에 못 미치면 건너뛰고 묘지에서 회복을 기다린다.
     let { stats, gaps } = visit
       ? ((stats) => ({ stats, gaps: stats ? lapGaps(stats) : ["점수 미확인"] }))(known)
-      : await waitUntilReady(send, known, site.name);
+      : await waitUntilReady(send, known, site.name, inWitch);
     if (gaps && !gaps.length) gaps = undefined;
     if (gaps) {
       hold(site.name + " 출발 조건 부족 · " + gaps.join(", "));
@@ -2357,7 +2453,9 @@ async function main() {
     if (inWitch) {
       // 오번은 십이지번을 입어야 쓴다. 다시 접속하면 풀리므로 떠날 때마다 소지품에서 확인하고
       // 다시 입는다. 입었는지 알려 주는 응답 문구는 확인하지 못해 남겨 둔다.
-      const bag = await send("소지품", /물품의 무게/);
+      let bag = await send("소지품", /물품의 무게/);
+      // 배고프면 정신력이 차지 않으므로 먹을 것을 더블백에만 두지 않고 소지품에 꺼내 간다.
+      if (!foods.some((food) => countOf(bag, food))) bag = await unpackFood(send, bag);
       if (!bag.includes("십이지번")) {
         // 다음에 광장에서 다시 사거나 확인하도록 준비 기록을 보류로 바꾼다.
         memory.banner = { at: Date.now(), state: "보류", reason: "떠날 때 소지품에 십이지번 없음" };
@@ -2366,6 +2464,12 @@ async function main() {
         return false;
       }
       coven.banner = (await send("십이지번 착용", anyRoom)).trim().slice(-200);
+      // 옛 혼잣말처럼 떠날 때 호롱불을 한 번 켠다.
+      if (hasLamp(bag)) {
+        memory.lamp ??= { tries: 0 };
+        memory.lamp.has = true;
+        await lightLamp(send);
+      }
       memory.banner = { at: Date.now(), state: "착용 명령 보냄", reply: coven.banner };
       delete coven.holdAt;
       delete coven.holdReason;
@@ -2969,11 +3073,15 @@ async function main() {
       };
       const arrived = running ? roomKey(added) : null;
       const witchTurn = witchNext(view);
+      // 소유자 규칙(2026-12-19): 마녀촌 주 사냥(WITCH_HUNT)을 켜면 묘지·둥지 회차를 돌지 않고
+      // 마녀촌 회차만 돈다. 마녀촌이 보류된 동안은 산촌에서 기다린다.
       const due =
         witchTurn ??
-        (nestDue(nestNo, memory, selected, view)
-          ? "nest"
-          : lapDue(trialNo, huntNo, memory, selected, view));
+        (witchHunt
+          ? null
+          : nestDue(nestNo, memory, selected, view)
+            ? "nest"
+            : lapDue(trialNo, huntNo, memory, selected, view));
       const away = due === "nest" || !!witchTurn;
       const trialReady = active && !!due && !!canReturn(c);
       // 산촌 혼잣말은 시작 신호로만 쓴다. 묘지·마녀촌 등 다음 사냥터가 차례면 산촌 회차를 돌지
@@ -3145,12 +3253,13 @@ async function main() {
                   // 마녀촌, 벌레둥지 순으로 차례인지 본다. 준비에 시간을 썼으면 점수를 다시
                   // 확인한다.
                   let known = { stats, xp };
-                  for (const away of [tryWitch, tryNest]) {
+                  for (const away of witchHunt ? [tryWitch] : [tryWitch, tryNest]) {
                     const started = await away(gen, view, known);
                     if (started) return true;
                     if (started === false) known = {};
                   }
                   return (
+                    !witchHunt &&
                     lapDue(trialNo, huntNo, memory, selected, view) ===
                       "hunt" &&
                     (await canRunLap()) &&

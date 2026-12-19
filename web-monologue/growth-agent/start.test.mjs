@@ -62,16 +62,19 @@ test("마녀촌 주 사냥을 켜면 산촌에서 바로 마녀촌으로 가고 
   assert.equal(runs(r, summit), 0);
 });
 
-test("마녀촌 회차가 실패하면 묘지로 물러나되, 마녀촌 주 사냥이 켜져 있으면 벌레둥지는 들르지 않는다", () => {
+// 소유자 규칙(2026-12-19, 시험 5번 뒤): WITCH_HUNT를 켜면 묘지·둥지 회차 대신 마녀촌 회차만 돈다.
+test("마녀촌 주 사냥을 켜면 마녀촌 회차가 실패해도 묘지나 벌레둥지로 가지 않는다", () => {
   const settings = { trial: "1", hunt: "1", nestHunt: "1", witch: "1" };
   const scenario = { minutes: 150, world: { witchHurtAt: 30, heal: true, ...banner } };
   const r = runAgent(scenario, { ...settings, witchHunt: "1", memory: witchProven() });
   const first = r.memory.witch.runs.findLast((run) => run.hunt);
   assert.equal(first.hunt, true, r.out);
   assert.match(first.reason, /^체력 저하/);
-  assert(runs(r, graveyard) >= 1, r.out);
+  assert.equal(runs(r, graveyard), 0, r.out);
   assert(!r.sent.includes("땅속"), r.out);
   assert.equal(r.memory.nest.visits, undefined);
+  // 실패 보류가 끝나면 다시 마녀촌으로 간다.
+  assert(r.memory.witch.runs.filter((run) => run.hunt).length >= 2, r.out);
   // 마녀촌 주 사냥을 끄면 지금처럼 묘지 회차 사이에 둥지를 들른다.
   const off = runAgent(
     { minutes: 150 },

@@ -2,21 +2,32 @@
 
 // 실서버 시험에서 확인한 몹. 이 밖의 이름은 공격하지 않고 지나가며 결과에 남긴다.
 export const mobs = ["거대개미", "거대땅벌", "거대나방", "거대사마귀", "거대풍뎅이", "해골귀신"];
+// 이름은 띄어쓰기를 무시하고 맞춘다. 실서버 마녀촌은 "검은 염소가 음산한 모습으로 서 있다."처럼
+// 몹 이름 가운데를 띄우기도 한다(시험 5번).
+const squeeze = (name) => name.replace(/\s+/g, "");
+const loose = (name) =>
+  [...squeeze(name)].map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(" *");
 const pattern = (names) =>
-  new RegExp(`^(?:\\d+마리의 +)?(?:[가-힣]+ +)*?(${names.join("|")})(?:들)?(?:이|가)? `);
+  new RegExp(`^(?:\\d+마리의 +)?(?:[가-힣]+ +)*?(${names.map(loose).join("|")})(?:들)?(?:이|가)? `);
 const nestMob = pattern(mobs);
 const vitals = /\[\d+,\d+,\d+\]/;
 // "… 서 있다."와 "나비가 흑룡을 업고 서 있다."는 실서버에서, "공격하고 있다!"는 옛 혼잣말에서
 // 확인했다.
 const standing = /서 있다\.?$|공격하고 있다/;
 const subject = (line) => /^([가-힣A-Za-z0-9]+?)(?:이|가|은|는) /.exec(line)?.[1];
+// 사용자 줄은 이름으로 시작한다("나비가 서 있다."). "동양인이면서 초빙되어 온 듯한 흑주술사가 서
+// 있다."나 "검은 염소가 …"처럼 꾸미는 말 뒤에 주어가 오는 줄은 몹 설명이라 이름이 없다.
+const nameOf = (line) => {
+  const who = subject(line);
+  return who && !/^\S+ \S+(?:이|가) /.test(line) ? who : null;
+};
 
 // 줄이 몹이면 그 이름이다. 사용자가 몹을 치고 있는 줄처럼 다른 주어가 앞에 있으면 몹으로 보지 않는다.
 function mobOf(line, mob = nestMob) {
   const found = mob.exec(line);
   if (!found || /(?:이|가) /.test(line.slice(0, found[0].lastIndexOf(found[1]))))
     return null;
-  return !/공격하고 있다/.test(line) || line.includes("당신을") ? found[1] : null;
+  return !/공격하고 있다/.test(line) || line.includes("당신을") ? squeeze(found[1]) : null;
 }
 
 // 방 화면에서 출구 안내와 상태 줄 사이의 사람·몹·물건 줄을 가린다. 물건 줄은 *로 시작한다.
@@ -29,10 +40,14 @@ export function readView(reply, names, known = []) {
   const isMob = (line) => !!mobOf(line, mob);
   const roster = [...(names ?? mobs), ...known];
   const byMob = (line) =>
-    roster.some((name) => new RegExp(`(?:^| )${name}(?:들)?(?:이|가) `).test(line));
+    roster.some((name) => new RegExp(`(?:^| )${loose(name)}(?:들)?(?:이|가) `).test(line));
+  // 이름으로 시작하는 줄만 사용자로 센다. 그렇지 않으면 false다.
   const user = (line) => {
-    view.users.push(subject(line) ?? line);
+    const who = nameOf(line);
+    if (!who) return false;
+    view.users.push(who);
     view.userLines.push(line.slice(0, 120));
+    return true;
   };
   // 화면은 마지막 제목(<<)부터다. 마녀촌 가는 숲 방처럼 제목이 없으면 마지막 출구 줄 앞의
   // 상태 줄 뒤부터 본다.
@@ -67,8 +82,7 @@ export function readView(reply, names, known = []) {
     if (name) {
       view.mob = true;
       if (view.found && !view.found.includes(name)) view.found.push(name);
-    } else if (standing.test(line) && !line.includes("당신을") && !byMob(line)) user(line);
-    else {
+    } else if (!(standing.test(line) && !line.includes("당신을") && !byMob(line) && user(line))) {
       // "…이 당신을 공격하고 있다"는 사용자가 아니라 먼저 덤빈 모르는 몹이다.
       if (/당신을 [^\n]*공격하고 있다/.test(line)) view.attacked = true;
       view.strange.push(line.slice(0, 120));
@@ -80,7 +94,7 @@ export function readView(reply, names, known = []) {
     if (!/도착\s*했습니다/.test(line) || isMob(line)) continue;
     // 방 화면에 몹 설명으로 나온 모르는 이름이 다시 들어온 것이면 사용자로 세지 않는다.
     const who = subject(line);
-    if (who && view.strange.some((seen) => new RegExp(`(?:^| )${who}(?:이|가) `).test(seen)))
+    if (who && view.strange.some((seen) => new RegExp(`(?:^| )${loose(who)}(?:이|가) `).test(seen)))
       continue;
     // 돌아다니는 몹이 들어온 줄도 사용자가 아니다.
     if (byMob(line)) continue;
