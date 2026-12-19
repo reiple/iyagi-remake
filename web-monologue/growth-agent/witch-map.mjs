@@ -40,6 +40,9 @@ export const skillFor = (found = []) =>
 // 서양의 숲 방에는 << >> 제목 줄이 없고 설명 한 줄 뒤에 출구가 나온다(2026-12-19 실서버).
 // 그래서 마지막 출구 줄에서 위로 올라가며 제목이 있으면 제목을, 없으면 출구 바로 위의 설명
 // 줄을 이름으로 쓴다. 상태 줄([체력,정신력,이동력])을 만나면 그 앞은 이전 화면이라 멈춘다.
+// 실서버의 광장 서쪽 방 제목은 "광"과 "장" 사이가 탭이다(<< 광\t장 >>). 방 이름의 공백과 탭은
+// 이어진 것까지 공백 하나로 맞춘다.
+export const tidy = (key) => (typeof key === "string" ? key.replace(/[ \t]+/g, " ").trim() : key);
 export const arrival = /출구는 [가-힣 ]+ 쪽[\s\S]*?\[\d+,\d+,\d+\]/;
 export function roomKeyOf(text = "") {
   const exits = [...text.matchAll(/출구는 ([가-힣 ]+) 쪽/g)].at(-1);
@@ -58,7 +61,7 @@ export function roomKeyOf(text = "") {
   }
   const rest = text.slice(exits.index).split(/\[\d+,\d+,\d+\]/)[0];
   const extra = /갈수 있는 곳은 ([가-힣0-9 ]+) 이다/.exec(rest)?.[1];
-  return title ? [title, exits[1], extra].join("/") : null;
+  return title ? [tidy(title), exits[1], extra].join("/") : null;
 }
 
 // 2026-12-19 실서버에서 광장부터 마녀촌 안 첫 방(25번)까지 걸어 본 방. 방 번호 → 확인한 값.
@@ -81,7 +84,7 @@ export const seen = {
 export function matchesSeen(n, key) {
   const known = seen[n];
   if (!known) return true;
-  const [title, exits, extra = ""] = key.split("/");
+  const [title, exits, extra = ""] = tidy(key).split("/");
   return (
     exits === known.exits &&
     (known.title === undefined || title === known.title) &&
@@ -193,7 +196,8 @@ export class Homeward extends YardHomeward {
   }
   // 한국이동의 도착 방은 확인하지 못했다. 광장이 보이면 광장에 온 것으로 본다.
   arrive(plan, key) {
-    if (plan.dir === "한국이동" && isSquare(key)) {
+    // 광장으로 가는 이동은 광장이 보이면 도착으로 본다. 광장 제목은 시각과 공백에 따라 다를 수 있다.
+    if ((plan.dir === "한국이동" || plan.to === "0") && isSquare(key)) {
       Object.assign(this.state, { pending: null, at: ["0"] });
       this.state.moves++;
       return this.save();
