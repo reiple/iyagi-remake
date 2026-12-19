@@ -45,7 +45,18 @@ function historyList() {
 }
 $("filter").onchange = historyList;
 let lastMeasurement, lastFailure;
+// 캐릭터 이름은 에이전트 상태에서 받는다(CHARACTER_NAME). 받기 전에는 전산학과로 둔다.
+let who = "전산학과";
+function showName(name) {
+  if (!name || name === who) return;
+  who = name;
+  document.title = name + " · 성장 모니터";
+  $("who").textContent = name + " ";
+  $("question").placeholder = name + "에 대해 물어보세요";
+  $("thread").setAttribute("aria-label", name + " 에이전트와의 대화");
+}
 function render(s) {
+  showName(s.name);
   const stopped = s.phase === "확인 필요";
   const { metrics, mountain } = s;
   if (s.observedAt) lastMeasurement = s;
@@ -58,7 +69,13 @@ function render(s) {
   put("sync", "최근 응답 " + time(s.at));
   put(
     "mode",
-    s.active == null ? "" : s.active ? "자동 수련 켜짐" : "관찰 전용",
+    s.active == null
+      ? ""
+      : !s.active
+        ? "관찰 전용"
+        : s.training === false
+          ? "자동 사냥 켜짐 · 수련 꺼짐"
+          : "자동 수련 켜짐",
   );
   put(
     "lv",
@@ -179,7 +196,7 @@ function renderTrial(trial, yard) {
   showLap("trial", trial, ["산촌 시간당 경험치", trial.result?.summitXpPerHour]);
 }
 function renderNest(nest, open) {
-  put("nestTitle", nest?.hunt ? "벌레둥지 방문" : "벌레둥지 시험");
+  put("nestTitle", nest?.main ? "벌레둥지 사냥" : nest?.hunt ? "벌레둥지 방문" : "벌레둥지 시험");
   // 정식 방문은 진행 중일 때만 회차 표를, 아니면 묘지와 나란히 비교한 표를 보여 준다.
   if (nest?.hunt && !open) return renderVisits(nest);
   const trial = open ?? (nest?.result ? { result: nest.result } : null);
@@ -448,7 +465,7 @@ function clearChat() {
   thread.replaceChildren();
   bubble(
     "assistant",
-    "전산학과",
+    who,
     "현재 사냥 상황과 다음 수련 계획을 알려드릴게요. 무엇이 궁금하세요?",
   );
 }
@@ -469,7 +486,7 @@ ask.onsubmit = async (e) => {
   buttons.forEach((b) => (b.disabled = true));
   question.value = "";
   bubble("user", "나", q);
-  const pending = bubble("assistant", "전산학과", "확인 중…");
+  const pending = bubble("assistant", who, "확인 중…");
   try {
     const r = await fetch("/api/chat", {
       method: "POST",

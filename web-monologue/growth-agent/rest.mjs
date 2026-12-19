@@ -1,3 +1,5 @@
+import { characterName } from "./character.mjs";
+
 export function observedSkill(text) {
   const i = text.lastIndexOf("\n> 기술\n");
   if (i < 0) return;
@@ -11,8 +13,8 @@ export function observedSkill(text) {
 
 // Only use complete score tables following our own fresh echo. Missing
 // measurements never inherit the timestamp of the recovery query.
-export function score(body) {
-  const start = body.indexOf("[ 전산학과 ]");
+export function score(body, name = characterName) {
+  const start = body.indexOf("[ " + name + " ]");
   if (start < 0) return;
   const text = body.slice(start).split("\n> ")[0];
   const fields = {};
@@ -26,7 +28,7 @@ export function score(body) {
       fields[parts[i].replaceAll(" ", "")] = parts[i + 1];
     if (fields.등급) break;
   }
-  const result = { name: "전산학과", rank: fields.등급, stats: {} };
+  const result = { name, rank: fields.등급, stats: {} };
   if (!result.rank || !/^\d+$/.test(fields.레벨)) return;
   result.level = Number(fields.레벨);
   for (const [k, label] of Object.entries({

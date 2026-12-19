@@ -2,6 +2,7 @@
 import { writeFileSync, renameSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { startChat } from "./chat.mjs";
+import { characterId, characterName } from "./character.mjs";
 import { observedSkill, score, experience } from "./rest.mjs";
 import { estimate } from "./costs.mjs";
 import { measure } from "./metrics.mjs";
@@ -48,6 +49,9 @@ import {
   lapForNest,
   nestDue,
   nestView,
+  nestMainDue,
+  nestMainView,
+  recordNestMain,
   recordVisit,
   visitDue,
   visitView,
@@ -81,13 +85,18 @@ import {
   stepCost,
 } from "./nest-lap.mjs";
 
-export const id = "2a0974e5-28c8-4d74-8ea1-e1e4f9ab8729";
+export const id = characterId;
+export const name = characterName;
+// 자동 수련(AUTO_TRAINING=0이면 끔). 끄면 수련 목표로 수련장에 가지 않고, 마녀촌·둥지 조건에 쓰는
+// 오행술·십이지신술 수련도만 모를 때 한 번 읽으러 간다(peekGoal).
+export const autoTraining = process.env.AUTO_TRAINING !== "0";
+export const peekGoal = { 오행술: 0, 십이지신술: 0 };
 export const script = village;
 let selected = village;
 const base = "http://127.0.0.1:3000/api/";
 const target = "characters/" + id + "/";
 const log = (...args) =>
-  console.log(new Date().toISOString(), "전산학과", ...args);
+  console.log(new Date().toISOString(), name, ...args);
 const stages = [
   { 민첩성: 80, 지능: 80, 인내: 60, 정확도: 60, 오행술: 40 },
   { 민첩성: 120, 지능: 120, 정확도: 100, 인내: 80, 다리힘: 70, 오행술: 40 },
@@ -99,6 +108,8 @@ const stages = [
 ];
 // Starts only after a visit exchanged 영기 and still lacked coins to train.
 const coinWaitMs = 2 * 60 * 60 * 1000;
+// NEST_MAIN에서 끝나지 않은 임무 1-4를 기념비에서 다시 보는 간격.
+const missionRecheckMs = 60 * 60_000;
 // A trip marks its start and clears the mark only after both lessons, so a
 // skipped, failed or interrupted trip always waits before the next one.
 const trainingRetryMs = 30 * 60 * 1000;
@@ -124,7 +135,7 @@ function check(ok, message) {
 }
 
 export function guard(c, generation, state, expected = selected) {
-  check(c?.id === id && c.name === "전산학과", "대상 불일치");
+  check(c?.id === id && c.name === name, "대상 불일치");
   check(
     c.connected &&
       c.loginState === "ready" &&
@@ -173,7 +184,21 @@ export function choose(goal, { xp, rows }, coins) {
     .sort((a, b) => rows[a].value / goal[a] - rows[b].value / goal[b])[0];
 }
 
+// 실서버는 빠른 명령에 끊긴다. 게임 명령을 보낸 뒤 다음 명령까지 명령 개수 × 0.15초를 쉬고,
+// 한 번에 묶어 보내는 명령은 최대 10개다. 에이전트는 명령을 하나씩 보내고 응답을 기다린다.
+export const commandGapMs = 150;
+export const maxBundle = 10;
+let nextSendAt = 0;
+export function commandCount(text) {
+  return String(text).split(/[\n;]/).filter((x) => x.trim()).length || 1;
+}
 async function api(path, data) {
+  if (path.endsWith("/send")) {
+    const count = commandCount(data.text);
+    check(count <= maxBundle, "한 번에 보내는 명령은 " + maxBundle + "개까지");
+    if (nextSendAt > Date.now()) await wait(nextSendAt - Date.now());
+    nextSendAt = Date.now() + count * commandGapMs;
+  }
   const r = await fetch(base + path, {
     signal: AbortSignal.timeout(4000),
     redirect: "error",
@@ -1073,7 +1098,7 @@ function canReturn(c) {
   const age = Date.now() - Date.parse(s?.observedAt);
   if (
     c.gameStatus?.state !== "ok" ||
-    s?.name !== "전산학과" ||
+    s?.name !== name ||
     !(age >= -5000 && age < 120000) ||
     !(
       s.level >= 10 &&
@@ -1120,7 +1145,7 @@ function stage(s, skill, zodiac) {
 
 export function overview(c, threshold, skill, zodiac) {
   const s = c.gameStatus?.latest;
-  const valid = s?.name === "전산학과";
+  const valid = s?.name === name;
   const next = valid && stage(s, skill, zodiac);
   const stats =
     valid &&
@@ -1142,10 +1167,19 @@ export function overview(c, threshold, skill, zodiac) {
       xp: s.experience,
       observedAt: s.observedAt,
       stats,
-      levels: levelPlan(stats),
-      // focus는 일부 목표뿐이므로 보류 중인 마지막 목표까지 함께 보여 준다.
-      targets: next && next !== focus ? next : stages.at(-1),
-      focus: next === focus ? focus : null,
+      // 자동 수련을 끄면 전산학과 수련 목표를 보여 주지도, 쓰지도 않는다.
+      ...(autoTraining
+        ? {
+            levels: levelPlan(stats),
+            // focus는 일부 목표뿐이므로 보류 중인 마지막 목표까지 함께 보여 준다.
+            targets: next && next !== focus ? next : stages.at(-1),
+            focus: next === focus ? focus : null,
+          }
+        : {
+            levels: { now: levelOf(stats), goal: levelOf(stats) },
+            targets: {},
+            focus: null,
+          }),
     }),
   };
 }
@@ -1176,8 +1210,16 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
   const coinWait = waited >= 0 && waited < coinWaitMs;
   const since = Date.now() - trainingAt;
   const trainingWait = since >= 0 && since < trainingRetryMs;
+  // 자동 수련을 끄면 수련하지 않는다. 오행술·십이지신술을 모를 때만 수련도를 읽으러 간다.
+  const peek = !autoTraining && (skill === undefined || zodiac === undefined);
   const goal =
-    coinWait || trainingWait ? undefined : plan(c, cost.threshold, skill, zodiac);
+    coinWait || trainingWait
+      ? undefined
+      : autoTraining
+        ? plan(c, cost.threshold, skill, zodiac)
+        : peek && canReturn(c)
+          ? peekGoal
+          : undefined;
   const meal = lowFullness(base.fullness) && !!canReturn(c);
   let reason = cost.reason;
   if (base.focus)
@@ -1200,6 +1242,14 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
   else if (!goal && base.xp >= cost.threshold)
     reason = "복귀 보류 · 측정 시각, 레벨, 체력, 이동력 확인";
   else if (goal) reason = "회차 완료 대기 · " + reason;
+  if (!autoTraining && c.gameStatus?.state === "ok")
+    reason = peek
+      ? trainingWait
+        ? "자동 수련 꺼짐 · 지난 수련도 확인을 마치지 못함 · " +
+          Math.ceil((trainingRetryMs - since) / 60000) +
+          "분 뒤 다시 확인"
+        : "자동 수련 꺼짐 · 오행술·십이지신술 수련도만 확인"
+      : "자동 수련 꺼짐";
   if (meal) reason = "회차 완료 후 식사" + (goal ? " 및 수련" : "");
   return {
     goal,
@@ -1251,6 +1301,7 @@ async function refreshAtRest(gen, deadline) {
   };
 }
 async function main() {
+  check(id, "CHARACTER_ID 설정 필요 · " + name + "의 웹 모노로그 캐릭터 ID");
   const threshold = Number(process.env.MIN_XP ?? 50000);
   check(Number.isSafeInteger(threshold) && threshold > 0, "MIN_XP 설정 오류");
   const active = process.env.ACTIVE === "1";
@@ -1264,6 +1315,12 @@ async function main() {
   const witchNo = settingNumber("WITCH_TRIAL", process.env.WITCH_TRIAL);
   const witchHunt = settingNumber("WITCH_HUNT", process.env.WITCH_HUNT);
   const witchMobs = witchMap.mobList(process.env.WITCH_MOBS ?? "");
+  // 강한 캐릭터용(NEST_MAIN=1). 산촌·묘지 없이 마녀촌 완주를 확인하기 전까지 벌레둥지를 주
+  // 사냥터로 돈다. 혼잣말은 실행하지 않고, 지정해 둔 벌레둥지 혼잣말은 대상 확인에만 쓴다.
+  const nestMain = settingNumber("NEST_MAIN", process.env.NEST_MAIN) > 0;
+  // AUTO_RESUME=1이면 에이전트를 켜거나 다시 접속했을 때 멈춰 있는 사냥을 넘겨받는다.
+  const autoResume = process.env.AUTO_RESUME === "1";
+  if (nestMain) selected = nest;
   const dir = process.env.STATUS_DIR;
   const file = dir && dir + "/agent.json";
   const state = dir && dir + "/growth.json";
@@ -1331,11 +1388,16 @@ async function main() {
   const witchStats = (view) => view?.stats && { ...view.stats, 레벨: levelOf(view.stats) };
   const witchNext = (view) => witchDue(witchNo, witchHunt, memory, selected, witchStats(view));
   const trialOpen = () => !!memory.trial && memory.trial.stage !== "done";
-  if (memory.trail && [summit, graveyard, nest].includes(memory.script))
+  if (!nestMain && memory.trail && [summit, graveyard, nest].includes(memory.script))
     selected = summit;
   if (trialOpen()) selected = memory.trial.script;
   // 묘지 회차와 벌레둥지 시험은 startLap으로만 시작한다. 그 밖에 사냥을 재개할 때는 산촌으로 간다.
   const huntScript = () => ([graveyard, nest].includes(selected) ? summit : selected);
+  // NEST_MAIN에서 갈 곳이 없을 때 광장에서 다시 보기까지의 시간.
+  const squareWaitMs = 5 * 60_000;
+  // AUTO_RESUME: 이 접속에서 아직 아무 혼잣말도 실행하지 않았으면 정지를 넘겨받을 수 있다.
+  let adoptGen,
+    adoptable = false;
   let watchedGen,
     stoppedSince,
     lastRoom,
@@ -1393,6 +1455,31 @@ async function main() {
       holdNest(error.message);
       throw Error("벌레둥지 시험 보류 · " + error.message);
     }
+  }
+  function holdNestMain(reason) {
+    den.mainHoldUntil = Date.now() + holdMs;
+    den.mainHoldReason = reason;
+    save(state, memory);
+  }
+  // 벌레둥지 주 사냥(NEST_MAIN) 차례면 광장에서 바로 떠난다. 시작했으면 true, 차례가 아니면 null,
+  // 보류했으면 false다.
+  async function tryNestMain(gen, view, known) {
+    if (!nestMainDue(nestMain, memory, view.stats)) return null;
+    try {
+      return await startLap(gen, "nestMain", known);
+    } catch (error) {
+      if (trialOpen()) throw error;
+      holdNestMain(error.message);
+      status("벌레둥지 사냥 보류 · " + error.message);
+      return false;
+    }
+  }
+  // NEST_MAIN에서 아무 데도 가지 않고 광장에 머무는 이유.
+  function squareReason(view) {
+    const { label, reason } = coven.proof
+      ? witchView(witchNo, witchHunt, memory, selected, witchStats(view))
+      : nestMainView(nestMain, memory, view.stats);
+    return (coven.proof ? "마녀촌 " : "벌레둥지 ") + label + " · " + reason;
   }
   function holdWitch(reason) {
     coven.holdAt = Date.now();
@@ -1500,6 +1587,8 @@ async function main() {
     }
     snapshot = {
       ...data,
+      name,
+      training: autoTraining,
       at,
       phase,
       msg,
@@ -1512,7 +1601,9 @@ async function main() {
       trial: trialView(memory.trial),
       graveyard: huntView(huntNo, yard, at),
       witch: witchView(witchNo, witchHunt, memory, selected, witchStats(data), at),
-      nest: nestHunt
+      nest: nestMain
+        ? nestMainView(nestMain, memory, data.stats, at)
+        : nestHunt
         ? visitView(memory, data.stats, memory.rates.묘지?.xpPerHour)
         : nestView(nestNo, memory, selected, data.stats, at),
     };
@@ -1590,7 +1681,15 @@ async function main() {
       // 광장에 돌아오지 못했으면 다음 정지 확인 때 십이지번을 다시 입고 오번으로 돌아온다.
       if (home) delete coven.stranded;
       else coven.stranded = true;
-    } else if (trial.nest && trial.hunt) recordVisit(den, trial);
+    } else if (trial.nest && trial.hunt) {
+      recordVisit(den, trial);
+      if (trial.main) {
+        recordNestMain(den, trial);
+        // 다시 접속하는 등으로 둥지에서 돌아오지 못했으면 다음 정지 확인 때 오번으로 돌아온다.
+        if (home) delete den.stranded;
+        else den.stranded = true;
+      }
+    }
     else if (trial.nest) recordNest(den, trial);
     else {
       recordLap(yard, trial, huntNo);
@@ -2270,7 +2369,7 @@ async function main() {
     const again = (trial.recalls ?? 0) > 0;
     trial.recalls = (trial.recalls ?? 0) + 1;
     save(state, memory);
-    return recallHome(send, "전산학과", again);
+    return recallHome(send, name, again);
   }
   // 다음 방으로 바로 이어 가도 되면 true다.
   async function stepNest(c, text) {
@@ -2281,7 +2380,7 @@ async function main() {
       c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
     const halt = atClinic(text)
       ? "치료소 이동 감지"
-      : !(trial.hunt ? nestHunt : nestNo)
+      : !(trial.main ? nestMain : trial.hunt ? nestHunt : nestNo)
         ? "시험 설정 꺼짐"
         : Date.now() - trial.huntAt > lapLimitMs
           ? `총 제한 시간 ${lapLimitMs / 60_000}분 초과`
@@ -2403,19 +2502,23 @@ async function main() {
   // 방금 확인한 점수와 경험치는 다시 묻지 않는다.
   async function startLap(gen, kind, { stats: known, xp } = {}) {
     const send = trialSend(gen);
-    // 벌레둥지 정식 방문은 회차(hunt)이면서 벌레둥지다.
-    const visit = kind === "visit";
+    // 벌레둥지 정식 방문은 회차(hunt)이면서 벌레둥지다. 주 사냥(NEST_MAIN)도 방문처럼 돌되
+    // 광장에서 회복을 기다렸다 떠나고, 보류하면 정해진 시간 동안 광장에 머문다.
+    const main = kind === "nestMain";
+    const visit = kind === "visit" || main;
     const inWitch = kind === "witch" || kind === "witchHunt";
     const hunt = kind === "hunt" || visit || kind === "witchHunt";
     const inNest = kind === "nest" || visit;
     // 혼잣말 없이 에이전트가 방마다 직접 도는 곳.
     const driven = inNest || inWitch;
     const site = inWitch ? witchSite : inNest ? nestSite : yardSite;
-    const name = site.name + (visit ? " 방문" : hunt ? " 사냥" : " 시험");
+    const name = site.name + (visit && !main ? " 방문" : hunt ? " 사냥" : " 시험");
     const hold = (reason) =>
       inWitch
         ? holdWitch(reason)
-        : visit
+        : main
+          ? holdNestMain(reason)
+          : visit
           ? delete den.visitDue
           : inNest
             ? holdNest(reason)
@@ -2423,6 +2526,7 @@ async function main() {
     phase = name + " 준비";
     // 준비하다 멈춰도 곧바로 되풀이하지 않게 먼저 보류로 둔다.
     if (inWitch) holdWitch("준비 중 멈춤");
+    else if (main) holdNestMain("준비 중 멈춤");
     else if (visit) delete den.visitDue;
     else if (inNest) holdNest("준비 중 멈춤");
     else {
@@ -2441,7 +2545,7 @@ async function main() {
       phase = name + " 준비";
     }
     // 둥지 방문은 기다리지 않는다. 묘지 출발 기준에 못 미치면 건너뛰고 묘지에서 회복을 기다린다.
-    let { stats, gaps } = visit
+    let { stats, gaps } = visit && !main
       ? ((stats) => ({ stats, gaps: stats ? lapGaps(stats) : ["점수 미확인"] }))(known)
       : await waitUntilReady(send, known, site.name, inWitch);
     if (gaps && !gaps.length) gaps = undefined;
@@ -2474,6 +2578,9 @@ async function main() {
       delete coven.holdAt;
       delete coven.holdReason;
       if (kind === "witch") coven.no = witchNo;
+    } else if (main) {
+      delete den.mainHoldUntil;
+      delete den.mainHoldReason;
     } else if (visit);
     else if (inNest) {
       delete den.holdAt;
@@ -2494,6 +2601,7 @@ async function main() {
       visit ? "방문" : inNest ? nestNo : undefined,
       inWitch ? (hunt ? "회차" : witchNo) : undefined,
     ));
+    if (main) trial.main = true;
     // 묘지 회차 사이에도 시작하므로 왕복 확인 중에는 지금 지정된 혼잣말을 따른다.
     if (driven) trial.script = selected;
     save(state, memory);
@@ -2554,7 +2662,9 @@ async function main() {
     save(state, memory);
     phase = hunt ? "사냥 중" : name;
     status(
-      visit
+      main
+        ? "벌레둥지 사냥 회차 시작"
+        : visit
         ? "벌레둥지 방문 시작"
         : hunt
           ? site.name + " 사냥 회차 시작"
@@ -2797,6 +2907,9 @@ async function main() {
   if (nestHunt) log("묘지 회차 사이 벌레둥지 방문 켜짐");
   if (witchNo) log("마녀촌 시험 켜짐 · 번호", witchNo);
   if (witchHunt) log("마녀촌 주 사냥터 켜짐 · 번호", witchHunt);
+  if (nestMain) log("벌레둥지 주 사냥 켜짐 · 마녀촌 완주 전까지");
+  if (autoResume) log("켜거나 다시 접속한 뒤 멈춘 사냥 넘겨받기 켜짐");
+  if (!autoTraining) log("자동 수련 꺼짐");
   const reportTraining = (label, value, _, xp) => {
     if (typeof value === "number") {
       memory.lastTraining = { at: Date.now(), label, value, xp };
@@ -2818,6 +2931,8 @@ async function main() {
       () => save(state, memory),
       memory.recheckMissions,
     );
+    memory.monumentAt = Date.now();
+    save(state, memory);
   }
   // 묘지 회차를 마치고 광장에서 자원을 확인한 뒤 부른다. 수련하러 다녀왔으면 null,
   // 아니면 방금 확인한 경험치다.
@@ -2836,7 +2951,13 @@ async function main() {
     );
     delete memory.lapEnd;
     save(state, memory);
-    if (goal) {
+    if (goal === peekGoal) {
+      phase = "복귀 중";
+      status("자동 수련 꺼짐 · 오행술·십이지신술 수련도만 확인하러 이동");
+      const walk = walker(send, observe);
+      await walk([["봐", square]]);
+      await trainFromSquare(send, walk, goal, reportTraining, observe);
+    } else if (goal) {
       phase = "복귀 중";
       status(
         (memory.trial?.witch
@@ -2852,6 +2973,14 @@ async function main() {
       await walk([["봐", square]]);
       await trainFromSquare(send, walk, goal, reportTraining, observe);
     }
+    // 벌레둥지 주 사냥 중에는 임무 1-4를 마쳤는지 한 시간마다 다시 본다(마녀촌 조건).
+    if (
+      nestMain &&
+      memory.missions["1-4"] &&
+      memory.missions["1-4"] !== "완료" &&
+      !(Date.now() - memory.monumentAt < missionRecheckMs)
+    )
+      memory.recheckMissions["1-4"] = true;
     await checkMonument(send, c.name);
     await refreshBanner(send);
     return goal ? null : xp;
@@ -2894,8 +3023,12 @@ async function main() {
     try {
       const current = await output();
       const { character: c, text } = current;
-      check(c.id === id && c.name === "전산학과", "대상 불일치");
+      check(c.id === id && c.name === name, "대상 불일치");
       const gen = c.connectionGeneration;
+      if (adoptGen !== gen) {
+        adoptGen = gen;
+        adoptable = c.scriptState === "stopped";
+      } else if (c.scriptState === "running") adoptable = false;
       const mission = missionForScript(c.fileName);
       if (mission && c.connected && c.loginState === "ready") {
         memory.recheckMissions[mission] = true;
@@ -2927,12 +3060,14 @@ async function main() {
         continue;
       }
       // 시험 뒤에는 실제로 지정된 혼잣말을 따른다. 묘지를 직접 실행하면 조작하지 않는다.
-      if (memory.trial && memory.trail && selected !== village)
+      if (!nestMain && memory.trial && memory.trail && selected !== village)
         selected =
           [summit, graveyard, nest].find((name) => fileOf(name) === c.fileName) ??
           selected;
       if ([graveyard, nest].includes(selected) && c.scriptState === "running") {
-        const region = zone(selected);
+        // NEST_MAIN은 혼잣말을 실행하지 않는다. 누가 무엇을 실행하든 끝날 때까지 지켜보기만 한다.
+        const region =
+          nestMain && c.fileName !== fileOf(nest) ? c.fileName : zone(selected);
         delete memory.agentStop;
         last = null;
         phase = region + " 수동 사냥";
@@ -3198,11 +3333,26 @@ async function main() {
           nextProbe,
           Date.now(),
         );
-        phase = "복구 대기";
+        phase = snapshot.phase === "광장 대기" ? "광장 대기" : "복구 대기";
         last = null;
-        if (action === "manual") {
+        if (
+          action === "manual" &&
+          autoResume &&
+          adoptable &&
+          Date.now() - stoppedSince >= 90000
+        ) {
+          // 켜거나 다시 접속한 뒤 아직 아무도 실행하지 않은 정지다. 넘겨받고 바로 위치를 본다.
+          await stopForAgent(c);
+          adoptable = false;
+          stoppedSince = Date.now() - 90000;
+          nextProbe = 0;
+          status("멈춘 사냥 넘겨받음 · 현재 위치 확인");
+        } else if (action === "manual") {
           phase = "사냥 정지";
-          status("수동 또는 출처 미확인 정지 · 실행 대기");
+          status(
+            "수동 또는 출처 미확인 정지 · 실행 대기" +
+              (autoResume && adoptable ? " · 90초 뒤 넘겨받음" : ""),
+          );
         } else {
           if (action === "inspect") {
             nextProbe = Date.now() + 90000;
@@ -3218,12 +3368,21 @@ async function main() {
             }
             // 마녀촌에서 광장에 돌아오지 못하고 끝났다(접속이 바뀌는 등). 아는 곳이 아니면
             // 다시 접속하며 풀린 십이지번을 입고 오번으로 돌아온다.
-            if (coven.stranded && !from && !clinic.test(reply)) {
-              status("마녀촌 쪽에서 멈춤 · 십이지번을 다시 입고 오번으로 복귀");
+            // 벌레둥지 주 사냥도 십이지번을 마련했으면 같은 방법으로 돌아온다.
+            const nestStranded =
+              nestMain && den.stranded && memory.banner?.state === "착용 명령 보냄";
+            if ((coven.stranded || nestStranded) && !from && !clinic.test(reply)) {
+              status(
+                (coven.stranded ? "마녀촌" : "벌레둥지") +
+                  " 쪽에서 멈춤 · 십이지번을 다시 입고 오번으로 복귀",
+              );
               await recallHome(send, c.name, true);
               reply = await send("봐", roomReply);
             }
-            if (square.test(reply)) delete coven.stranded;
+            if (square.test(reply)) {
+              delete coven.stranded;
+              delete den.stranded;
+            }
             reply = await returnToSquare(
               send,
               observe,
@@ -3246,20 +3405,27 @@ async function main() {
               if (!gaps.length) {
                 busy = true;
                 const moved = await prepareLap(async () => {
-                  const xp = memory.lapEnd
-                    ? await trainAfterLap(c, send, stats)
-                    : undefined;
+                  // 벌레둥지 주 사냥은 광장에 올 때마다 임무·십이지번·수련도를 본다.
+                  const xp =
+                    memory.lapEnd || nestMain
+                      ? await trainAfterLap(c, send, stats)
+                      : undefined;
                   if (xp === null) return true;
                   // 마녀촌, 벌레둥지 순으로 차례인지 본다. 준비에 시간을 썼으면 점수를 다시
                   // 확인한다.
                   let known = { stats, xp };
-                  for (const away of witchHunt ? [tryWitch] : [tryWitch, tryNest]) {
+                  for (const away of nestMain
+                    ? [tryWitch, tryNestMain]
+                    : witchHunt
+                      ? [tryWitch]
+                      : [tryWitch, tryNest]) {
                     const started = await away(gen, view, known);
                     if (started) return true;
                     if (started === false) known = {};
                   }
                   return (
                     !witchHunt &&
+                    !nestMain &&
                     lapDue(trialNo, huntNo, memory, selected, view) ===
                       "hunt" &&
                     (await canRunLap()) &&
@@ -3272,6 +3438,14 @@ async function main() {
                   continue;
                 }
                 busy = false;
+                if (nestMain) {
+                  // 혼잣말(폐가촌·산촌)로 돌아가지 않고 광장에서 다음 차례를 기다린다.
+                  nextProbe = Date.now() + squareWaitMs;
+                  phase = "광장 대기";
+                  status("광장 대기 · " + squareReason(view));
+                  await wait(2000);
+                  continue;
+                }
                 await send("봐", square);
                 phase = "사냥 재개 확인";
                 status("중앙광장·자원 확인 · 이동 또는 전투 응답 대기");

@@ -1,0 +1,72 @@
+# 캐릭터마다 성장 에이전트를 하나씩 띄운다. 기존 compose.yaml(전산학과)과 따로 쓴다.
+#   docker compose -p iyagi-growth-psychology --env-file characters/psychology.env -f compose.character.yaml up -d --build
+# 프로젝트 이름(-p)마다 컨테이너, 상태 볼륨(<프로젝트>_status), 대시보드 포트가 나뉜다.
+# 웹 모노로그는 같은 서버(iyagi-monologue)를 함께 쓴다.
+services:
+  growth:
+    container_name: "iyagi-growth-${CHARACTER_SLUG:?CHARACTER_SLUG 필요}"
+    build: .
+    network_mode: "container:iyagi-monologue"
+    environment:
+      STATUS_DIR: /state
+      CHARACTER_NAME: "${CHARACTER_NAME:?CHARACTER_NAME 필요}"
+      CHARACTER_ID: "${CHARACTER_ID:?CHARACTER_ID 필요}"
+      MIN_XP: "${MIN_XP:-50000}"
+      AUTO_TRAINING: "${AUTO_TRAINING:-0}"
+      AUTO_RESUME: "${AUTO_RESUME:-1}"
+      NEST_MAIN: "${NEST_MAIN:-1}"
+      MOUNTAIN_TRIAL: "${MOUNTAIN_TRIAL:-0}"
+      GRAVEYARD_TRIAL: "${GRAVEYARD_TRIAL:-0}"
+      GRAVEYARD_HUNT: "${GRAVEYARD_HUNT:-0}"
+      NEST_TRIAL: "${NEST_TRIAL:-0}"
+      NEST_HUNT: "${NEST_HUNT:-0}"
+      WITCH_TRIAL: "${WITCH_TRIAL:-1}"
+      WITCH_HUNT: "${WITCH_HUNT:-1}"
+      WITCH_MOBS: "${WITCH_MOBS:-}"
+      ACTIVE: "${ACTIVE:-1}"
+    restart: unless-stopped
+    volumes:
+      - status:/state
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=require('/tmp/status.json');console.log(s.message);process.exit(Date.now()-s.at<180000 && !s.message.startsWith('대기')?0:1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+  dashboard:
+    image: iyagi-growth-dashboard:local
+    container_name: "iyagi-growth-${CHARACTER_SLUG}-dashboard"
+    build: ./dashboard
+    depends_on: [growth]
+    environment:
+      DASHBOARD_PORT: "${DASHBOARD_PORT:?DASHBOARD_PORT 필요}"
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT}:8080"
+    volumes:
+      - type: volume
+        source: status
+        target: /state
+        read_only: true
+        volume:
+          nocopy: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/').then(r=>process.exit(r.ok?0:1))"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+volumes:
+  status:

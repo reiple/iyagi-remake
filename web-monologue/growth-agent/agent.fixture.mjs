@@ -26,6 +26,7 @@ export function runAgent(
     witchMobs,
     memory,
     prices = reached,
+    env: extraEnv,
   } = {},
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "growth-graveyard-"));
@@ -62,6 +63,7 @@ export function runAgent(
     WITCH_TRIAL: witch,
     WITCH_HUNT: witchHunt,
     ...(witchMobs && { WITCH_MOBS: witchMobs }),
+    ...extraEnv,
   };
   if (trial === null) delete env.GRAVEYARD_TRIAL;
   else env.GRAVEYARD_TRIAL = trial;
