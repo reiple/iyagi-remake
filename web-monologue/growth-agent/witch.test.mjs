@@ -704,3 +704,21 @@ test("호롱불이 있으면 떠날 때 켜고, 어두운 방에서는 켜고 �
   assert.equal(none.memory.trial.result.reason, "어두운 방 · 호롱불 없음", none.out);
   assert.equal(count(none.sent, "호롱불켜"), 0);
 });
+
+test("앞서 읽은 점수와 달리 떠나기 직전 정신력이 낮으면 광장에서 90%까지 기다린 뒤 떠난다", () => {
+  const r = go({ minutes: 30, world: { wearDrain: 1220 } });
+  const wear = r.sent.indexOf("십이지번 착용");
+  const west = r.sent.indexOf("서양이동");
+  assert(wear > 0 && west > wear, r.out);
+  assert(r.sent.slice(wear, west).includes("점수"), r.out);
+  assert.match(r.out, /마녀촌 출발 전 광장에서 회복 대기 · 정신력 90%/);
+});
+
+test("떠나기 직전 정신력이 30분 안에 차지 않으면 떠나지 않고 시험 번호를 남긴 채 보류한다", () => {
+  const r = go({ minutes: 45, world: { wearDrain: 1220, wearStarve: true } });
+  assert(!r.sent.includes("서양이동"), r.out);
+  assert.match(r.out, /출발 전 회복 실패 · 정신력 90%/);
+  assert.equal(r.memory.witch.no, undefined);
+  assert.match(r.memory.witch.holdReason, /출발 전 회복 실패/);
+  assert.equal(r.memory.witch.proof, undefined);
+});
