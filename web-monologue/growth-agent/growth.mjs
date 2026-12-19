@@ -64,6 +64,7 @@ import {
   recordWitch,
   witchDue,
   witchView,
+  bannerWait,
 } from "./trial.mjs";
 import * as yardMap from "./graveyard-map.mjs";
 import * as nestMap from "./nest-map.mjs";
@@ -1299,6 +1300,8 @@ async function main() {
   // 마녀촌에서 확인한 방과 연결, 시험 번호, 완주 확인, 실패 횟수, 회차 기록.
   const coven = (memory.witch ??= {});
   coven.keys ??= {};
+  // 공백과 탭을 맞추기 전에 남긴 방 이름도 같은 모양으로 바꾼다.
+  for (const n of Object.keys(coven.keys)) coven.keys[n] = witchMap.tidy(coven.keys[n]);
   coven.links ??= [];
   if (witchHunt && coven.stopped && coven.stopped !== witchHunt) {
     delete coven.stopped;
@@ -1395,6 +1398,12 @@ async function main() {
     const due = witchNext(view);
     if (!due) return null;
     try {
+      // 보류된 십이지번은 떠나기 전 광장에서 다시 본다. 걸었으면 점수를 다시 확인한다.
+      const send = (cmd, re, retry) => command(gen, cmd, re, retry, status, memory.agentStop);
+      if (await refreshBanner(send)) {
+        known = {};
+        if (memory.banner.state !== "착용 명령 보냄") throw Error("십이지번 " + memory.banner.state + " · " + (memory.banner.reason ?? ""));
+      }
       return await startLap(gen, due, known);
     } catch (error) {
       if (trialOpen()) throw error;
@@ -2312,11 +2321,14 @@ async function main() {
       // 다시 입는다. 입었는지 알려 주는 응답 문구는 확인하지 못해 남겨 둔다.
       const bag = await send("소지품", /물품의 무게/);
       if (!bag.includes("십이지번")) {
+        // 다음에 광장에서 다시 사거나 확인하도록 준비 기록을 보류로 바꾼다.
+        memory.banner = { at: Date.now(), state: "보류", reason: "떠날 때 소지품에 십이지번 없음" };
         hold("십이지번 없음");
         status(name + " 보류 · 소지품에 십이지번 없음");
         return false;
       }
       coven.banner = (await send("십이지번 착용", anyRoom)).trim().slice(-200);
+      memory.banner = { at: Date.now(), state: "착용 명령 보냄", reply: coven.banner };
       delete coven.holdAt;
       delete coven.holdReason;
       if (kind === "witch") coven.no = witchNo;
@@ -2381,7 +2393,7 @@ async function main() {
     }
     const trail = inWitch ? null : site.knownTrail(site.book);
     trial.xpStart = xp ?? (await measuredXp(send));
-    const here = roomKey(await send("봐", square));
+    const here = (inWitch ? witchMap.roomKeyOf : roomKey)(await send("봐", square));
     // 왕복 확인을 건너뛴 둥지 방문과 마녀촌은 광장부터 지나온 길을 새로 쓴다.
     if (driven) trial.path ??= { rooms: [{ dir: "", key: here }], pending: null };
     const token = memory.agentStop;
@@ -2699,24 +2711,35 @@ async function main() {
       await trainFromSquare(send, walk, goal, reportTraining, observe);
     }
     await checkMonument(send, c.name);
-    if (!memory.banner) {
-      // 한 번만 한다. 도중에 멈춰도 다시 사러 가지 않도록 먼저 남긴다.
-      memory.banner = { at: Date.now(), state: "시도 중" };
-      save(state, memory);
-      phase = "십이지번 준비";
-      status("오번에 쓸 십이지번 확인 · 없으면 3층 성구점에서 구입");
-      memory.banner = {
-        at: Date.now(),
-        ...(await equipBanner(send, walker(send, observe))),
-      };
-      save(state, memory);
-      status(
-        "십이지번 " +
-          memory.banner.state +
-          (memory.banner.reason ? " · " + memory.banner.reason : ""),
-      );
-    }
+    await refreshBanner(send);
     return goal ? null : xp;
+  }
+  // 오번에 쓸 십이지번. 처음 한 번 준비하고, 보류(소지품이 가득 참 등)나 도중에 멈춘 "시도 중"이면
+  // 마녀촌을 켰을 때 광장에서 다시 본다(trial.mjs의 bannerWait). 소지품에 있으면 사지 않고
+  // 착용만 보낸다. 다시 접속하면 착용이 풀리므로 마녀촌으로 떠날 때마다 따로 다시 입는다(startLap).
+  function bannerDue(now = Date.now()) {
+    const b = memory.banner;
+    if (!b) return true;
+    if (b.state === "착용 명령 보냄" || !(witchNo || witchHunt)) return false;
+    return bannerWait(b, now) === 0;
+  }
+  async function refreshBanner(send) {
+    if (!bannerDue()) return false;
+    const tries = memory.banner ? (memory.banner.tries ?? 0) + 1 : 0;
+    // 도중에 멈춰도 곧바로 다시 사러 가지 않도록 먼저 남긴다.
+    memory.banner = { at: Date.now(), state: "시도 중", ...(tries && { tries }) };
+    save(state, memory);
+    phase = "십이지번 준비";
+    status("오번에 쓸 십이지번 확인 · 소지품에 있으면 착용, 없으면 3층 성구점에서 구입");
+    const result = await equipBanner(send, walker(send, observe));
+    memory.banner = { at: Date.now(), ...result, ...(result.state !== "착용 명령 보냄" && tries && { tries }) };
+    save(state, memory);
+    status(
+      "십이지번 " +
+        memory.banner.state +
+        (memory.banner.reason ? " · " + memory.banner.reason : ""),
+    );
+    return true;
   }
   async function canRunLap() {
     const { scripts: catalog, singleLap } = await api("scripts");

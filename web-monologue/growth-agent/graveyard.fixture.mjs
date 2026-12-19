@@ -176,7 +176,8 @@ export function build({
     바위언덕: "나지막한 동산 같은 바위언덕이다.",
     숲속: "울창하게 우거져 햇빛마저 들어오지 않는 숲 속이다.",
   };
-  rooms["광장 서쪽"] = { title: "광 장", exits: {}, extra: ["치료소"], note: "*서양전송기\n" };
+  // 실서버 제목은 "광"과 "장" 사이가 탭이다.
+  rooms["광장 서쪽"] = { title: "광\t장", exits: {}, extra: ["치료소"], note: "*서양전송기\n" };
   join("광장", "서", "광장 서쪽");
   const witchRooms = ["광장", "광장 서쪽"];
   const { outward: westward, loop: witchLoop } = zones[witch];

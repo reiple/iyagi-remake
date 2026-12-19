@@ -227,14 +227,23 @@ export function recordLap(yard, trial, huntNo, now = Date.now()) {
 // 광장으로 돌아오는 오번에 쓰는 십이지신술 31, 십이지번을 확인한다. stats.레벨은 부르는 쪽이
 // 여섯 능력치로 계산해 넣는다.
 const witchEntry = { ...entry("마녀촌"), 십이지신술: 31 };
-export function witchGaps(memory, stats = {}) {
+export function witchGaps(memory, stats = {}, now = Date.now()) {
   const values = { ...stats, 십이지신술: memory.prices?.십이지신술?.value };
   const gaps = Object.entries(witchEntry)
     .filter(([name, min]) => !(values[name] >= min))
     .map(([name, min]) => name + " " + min);
   if (memory.missions?.["1-4"] !== "완료") gaps.push("임무 1-4");
-  if (memory.banner?.state !== "착용 명령 보냄") gaps.push("십이지번");
+  const wait = bannerWait(memory.banner, now);
+  if (wait > 0) gaps.push(`십이지번(${memory.banner.state} · ${Math.ceil(wait / 60_000)}분 뒤 다시 확인)`);
   return gaps;
+}
+// 십이지번 준비가 보류나 "시도 중"으로 남았으면 30분부터 실패할 때마다 두 배(최대 4시간) 뒤
+// 광장에서 다시 본다. 다시 볼 때가 되면 조건 미달로 보지 않아 에이전트가 광장으로 돌아온다.
+export const bannerRetryMs = (tries = 0) => Math.min(holdMs * 2 ** tries, 4 * 60 * 60_000);
+// 다시 보기까지 남은 시간. 준비됐거나 다시 볼 때가 되었으면 0이다.
+export function bannerWait(banner, now = Date.now()) {
+  if (!banner || banner.state === "착용 명령 보냄") return 0;
+  return Math.max(0, banner.at + bannerRetryMs(banner.tries) - now) || 0;
 }
 export const witchRate = (book) =>
   book?.total?.minutes > 0 ? Math.round((book.total.xp * 60) / book.total.minutes) : null;
@@ -242,7 +251,7 @@ export const witchRate = (book) =>
 // 확인한 뒤에만 쓰고, 묘지처럼 연달아 maxFails번 실패하면 번호를 바꿀 때까지 쓰지 않는다.
 export function witchView(no, hunt, memory, selected, stats, now = Date.now()) {
   const { trial, witch: book = {} } = memory;
-  const gaps = witchGaps(memory, stats);
+  const gaps = witchGaps(memory, stats, now);
   const held = book.holdAt + holdMs - now;
   const failed = book.failedAt + failHoldMs - now;
   const [label, reason] =

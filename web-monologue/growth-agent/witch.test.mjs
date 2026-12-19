@@ -96,6 +96,12 @@ test("숲 방은 제목 줄이 없어 출구 바로 위의 설명 줄로 구분�
   assert(map.matchesSeen(23, map.roomKeyOf(gate)));
   assert.deepEqual(map.shunned(gate), ["숙요마장"]);
   assert.equal(map.roomKeyOf("출구 없는 화면\n[1,2,3]"), null);
+  // 실서버 광장 서쪽 방의 제목은 "광"과 "장" 사이가 탭이다. 공백과 탭은 하나로 맞춘다.
+  const west = "<<  광\t장 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n... 갈수 있는 곳은 치료소 이다.\n[1,2,3]";
+  assert.equal(map.roomKeyOf(west), keys[1]);
+  assert(map.matchesSeen(1, "광\t장/동 서/치료소"));
+  assert(map.matchesSeen(1, "광  \t 장/동 서/치료소"));
+  assert(!map.matchesSeen(1, "광장/동 서/치료소"));
   // 제목 없는 방에서도 먼저 덤빈 몹과 물건을 가린다.
   const bite = readView(
     forest + "북\n당신을 보자, 흡혈박쥐가 갑자기 당신을 사정없이 공격한다!\n" + wood.숲속 +
@@ -185,7 +191,13 @@ test("마녀촌은 진입 조건과 오번 준비를 확인하고, 시험은 번
   assert.equal(view(1, 0, ready, { ...stats, 레벨: 129 }).reason, "레벨 130");
   assert.equal(view(1, 0, ready, { ...stats, 민첩성: 239 }).reason, "민첩성 240");
   assert.match(view(1, 0, { ...ready, missions: {} }).reason, /임무 1-4/);
-  assert.match(view(1, 0, { ...ready, banner: { state: "보류" } }).reason, /십이지번/);
+  // 십이지번 준비가 보류면 30분(실패마다 두 배, 최대 4시간) 동안 미루고, 그 뒤에는 광장에서 다시 본다.
+  const shelf = (tries) => ({ ...ready, banner: { at: 0, state: "보류", tries } });
+  assert.match(view(1, 0, shelf(), stats, 29 * 60_000).reason, /십이지번\(보류 · 1분 뒤 다시 확인\)/);
+  assert.equal(view(1, 0, shelf(), stats, 30 * 60_000).label, "대기");
+  assert.equal(view(1, 0, shelf(2), stats, 119 * 60_000).label, "조건 미달");
+  assert.equal(view(1, 0, shelf(9), stats, 4 * 60 * 60_000).label, "대기");
+  assert.equal(view(1, 0, { ...ready, banner: undefined }).label, "대기");
   assert.match(view(1, 0, { ...ready, prices: {} }).reason, /십이지신술 31/);
   assert.equal(witchView(1, 0, ready, village, stats).label, "조건 미달");
   const done = { ...ready, witch: { no: 1 } };
@@ -415,6 +427,26 @@ test("숲 방에서 멈추면 숲을 되짚고 숲속의 공터에서 한국이�
     assert.deepEqual(back, [...there, "한국이동", ...(koreaTo ? [] : ["동"])]);
     assert.equal(r.room, "광장");
   }
+});
+
+// 십이지번 준비가 보류로 남은 상태. 12/18 실서버에서 소지품이 가득 차 사지 못한 뒤 다시 보지 않았다.
+function shelved(at) {
+  const memory = structuredClone(proven().memory);
+  memory.banner = { at, state: "보류", reason: "소지품 여유 부족 · 무게 0, 부피 0 남음 (각 10000 필요)" };
+  return memory;
+}
+test("십이지번이 보류로 남아 있으면 30분 뒤 광장에서 다시 보고, 소지품에 있으면 착용만 하고 시험한다", () => {
+  const r = go({}, { witch: "2", memory: shelved(0) });
+  assert.equal(r.memory.banner.state, "착용 명령 보냄", r.out);
+  assert.match(r.out, /소지품에 있으면 착용/);
+  assert(!r.sent.includes("십이지번 구입"));
+  assert.equal(r.memory.witch.no, 2);
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+  // 방금 보류했으면 30분 동안은 다시 보지 않는다.
+  const soon = go({ minutes: 20 }, { witch: "2", memory: shelved(Date.now()) });
+  assert.equal(soon.memory.banner.state, "보류", soon.out);
+  assert(!soon.sent.includes("서양이동"));
+  assert.match(soon.snapshot.witch.reason, /십이지번/);
 });
 
 test("오번이 듣지 않으면 십이지번을 다시 입고 다시 부르며, 삼매신수를 모르면 멸겁화로 잡는다", () => {
