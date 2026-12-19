@@ -48,6 +48,7 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   absent: { 구루: n } 처음 n번은 안내 NPC가 보이지 않는다. lessonReply: 수련 명령의 응답.
 //   start: 처음 상태에서 바꿀 값. realCost: 수련 비용을 실측값에 맞춘다.
 //   wearDrain: 처음 십이지번을 입을 때 정신력이 이 값이 된다. wearStarve면 그 뒤 정신력이 차지 않는다.
+//   master: 주술학원 수련도에 기술이 "마스터"로 나온다. skillList: 기술 명령에 기술 수련도를 보인다.
 //   respawn: 광장에 돌아오면 둥지 몹이 다시 난다(혼잣말 없이 둥지만 도는 NEST_MAIN 시험).
 //   deathAt: 이 이동에서 치료소로 옮겨진다. needTraining: 이 이동부터 지능이 하나 모자라다.
 //   마녀촌: witchMobs { 방: 몹 } 그 방의 몹을 바꾼다(기본은 좀비와 흑마법사가 번갈아). noAssist면
@@ -511,6 +512,20 @@ export function world(options = {}, saved) {
       state.spirit = 0;
       return "동전으로 보상\n";
     }
+    // master: 주술학원 수련도가 실서버(2026-12-19 영문학과)처럼 기술을 "마스터"로 보인다.
+    if (cmd === "수련도" && people[state.at] === "준후" && options.master)
+      return (
+        `당신이 가진 경험치: ${state.xp}\n------------------------------------------\n` +
+        "  특성치    수련도  필요경험치  필요동전수\n------------------------------------------\n" +
+        " 오  행  술 : 마스터\n 십이지신술 : 마스터\n 부  적  술 : 마스터\n"
+      );
+    // skillList: 기술 명령에 주술사 기술 수련도를 보인다(master면 마스터로).
+    if (cmd === "기술" && options.skillList)
+      return (
+        "당신의 직업은 주술사 입니다.\n===\n사용할 수 있는 기술들\n---\n" +
+        `  오  행  술 : ${options.master ? "마스터" : state.skill}\n` +
+        ` 십이지신술 : ${options.master ? "마스터" : state.zodiac}\n`
+      );
     if (cmd === "수련도" && people[state.at])
       return (
         `당신이 가진 경험치 : ${state.xp}\n` +

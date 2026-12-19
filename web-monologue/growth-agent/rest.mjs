@@ -1,14 +1,32 @@
 import { characterName } from "./character.mjs";
 
-export function observedSkill(text) {
-  const i = text.lastIndexOf("\n> 기술\n");
-  if (i < 0) return;
+// 수련도 표와 기술 응답은 다 배운 기술을 숫자 대신 "마스터"로 보인다(2026-12-19 영문학과: 오행술 200,
+// 십이지신술 100). 그 기술의 최고 수련도로 읽는다. 최고값을 모르는 능력치는 비교에서 언제나 넘도록
+// 큰 수를 쓴다. JSON에 남겨야 해서 Infinity는 쓰지 않는다.
+export const masterValue = { 오행술: 200, 십이지신술: 100 };
+export const masterOf = (name) => masterValue[name] ?? 999;
+// 숫자가 아닌 수련도 표기(마스터 등). 한 낱말이고 숫자가 없을 때만 인정한다.
+export const masterMark = /^[^\d\s:|]+$/;
+
+// 주술사 기술 응답("기술" 또는 "능력")의 기술 수련도. 숫자나 마스터를 읽는다.
+export function observedSkills(text) {
+  const i = Math.max(text.lastIndexOf("\n> 기술\n"), text.lastIndexOf("\n> 능력\n"));
+  if (i < 0) return {};
   const body = text.slice(i).split("\n> ")[1];
-  const match =
-    /당신의 직업은 주술사 입니다\.[\s\S]{1,180}\n *오 *행 *술 *: *(\d+) *\n/.exec(
-      body,
-    );
-  if (match) return Number(match[1]);
+  const start = body.indexOf("당신의 직업은 주술사 입니다.");
+  if (start < 0) return {};
+  const skills = {};
+  for (const line of body.slice(start).split("\n")) {
+    const m = /^\s*([가-힣][가-힣 ]*?)\s*:\s*(\S+)\s*$/.exec(line);
+    if (!m) continue;
+    const name = m[1].replaceAll(" ", "");
+    if (/^\d+$/.test(m[2])) skills[name] = Number(m[2]);
+    else if (masterMark.test(m[2])) skills[name] = masterOf(name);
+  }
+  return skills;
+}
+export function observedSkill(text) {
+  return observedSkills(text).오행술;
 }
 
 // Only use complete score tables following our own fresh echo. Missing
