@@ -214,6 +214,7 @@ export async function moveWithCheck(
   pattern,
   origin,
   onWait = () => {},
+  keyOf = roomKey,
 ) {
   for (let attempt = 0; attempt <= 2; attempt++) {
     const result = await send(cmd, pattern, !!origin);
@@ -226,7 +227,7 @@ export async function moveWithCheck(
       /출구는 [가-힣 ]+ 쪽[\s\S]*\[\d+,\d+,\d+\]/,
       false,
     );
-    check(roomKey(room) === origin, cmd + " 재시도 전 위치 불일치");
+    check(keyOf(room) === origin, cmd + " 재시도 전 위치 불일치");
   }
 }
 
@@ -364,7 +365,8 @@ function refused(cmd, body) {
 // 물어 그 답을 기다린다. 서버는 순서대로 답하므로 그때까지 온 출력에 앞 명령의 결과가 있다.
 // 이렇게 하면 늦은 응답이 다음 이동의 응답으로 잘못 읽히지도 않는다. 확인하지 못하면 null이다.
 const lateWaitMs = 3 * 60_000;
-const roomCommand = /^(?:봐|동|서|남|북|나가는길|광장|땅속|위|서양이동|샛길|마녀촌)(?: 도망)?$/;
+const roomCommand =
+  /^(?:봐|동|서|남|북|나가는길|광장|땅속|위|서양이동|샛길|마녀촌|한국이동|숲)(?: 도망)?$/;
 async function lateReply(gen, cmd, pattern, canRetry, before, notify, scriptToken) {
   const waiting = () => notify(cmd + " 응답 지연 · 다시 보내지 않고 결과 확인");
   waiting();
@@ -685,20 +687,26 @@ async function leaveClinic(send, stats) {
 // stop은 그만 싸워야 할 응답인지 판단한다. spell은 마녀촌의 보조기술 삼매신수처럼 다른 기술을
 // 쓸 때 넘긴다. 삼매신수의 문구("건히 물로", "가 뻗어 나갔")는 원본 USE_SKILL.H의 대기문구다.
 // 그 기술을 모른다는 응답("모르는 명령")이면 같은 기술을 되풀이하지 않고 오류를 던진다.
+// 2026-12-19 실서버의 삼매신수는 "…를 적시듯이 찌릅니다. [피해]"로 끝났다.
+// "정신력이 모자라"가 연달아 오면 같은 기술을 계속 보내지 않고 onShort(먹기·기다리기)를 부른다.
+// 배가 고파 정신력이 차지 않을 때 같은 기술만 되풀이하던 일(벌레둥지 22/28) 때문이다.
+const shortRun = 3;
 export async function fightOff(
   send,
   pause = wait,
   limit = stallLimitMs,
   stop = () => false,
   spell = "멸겁화",
+  onShort,
 ) {
   const until = Date.now() + limit;
+  let short = 0;
   for (let silent = 0; silent < 20 && Date.now() < until; silent++) {
     let reply = "";
     try {
       reply = await send(
         spell,
-        /심호흡|따뜻하게\s*해|당신을\s*궁금하|건히\s*물로|뻗어\s*나갔|공격하나요|정신력이\s*모자라|싸움이 끝났습니다/,
+        /심호흡|따뜻하게\s*해|당신을\s*궁금하|건히\s*물로|뻗어\s*나갔|적시듯이|공격하나요|정신력이\s*모자라|싸움이 끝났습니다/,
       );
     } catch (error) {
       if (!(error instanceof MissingReply || error instanceof CommandFailed))
@@ -707,7 +715,12 @@ export async function fightOff(
     }
     if (reply) silent = -1;
     if (/공격하나요|싸움이 끝났습니다/.test(reply) || stop(reply)) return;
-    await pause(/모자라/.test(reply) ? 4000 : 1000);
+    short = /모자라/.test(reply) ? short + 1 : 0;
+    if (short >= shortRun && onShort) {
+      short = 0;
+      await onShort();
+      if (stop()) return;
+    } else await pause(short ? 4000 : 1000);
   }
 }
 
@@ -1637,7 +1650,7 @@ async function main() {
       !(trial.walkHp < trial.minHp)
     ) {
       status(cmd + " 이동 중 전투 · 멸겁화로 대응");
-      await fightOff(send, wait, nestFightMs);
+      await brawl(send, nestFightMs);
       const room = await send("봐", prompt);
       check(roomKey(room) === from, cmd + " 재시도 전 위치 불일치");
       reply = await send(cmd, re, true);
@@ -1657,7 +1670,7 @@ async function main() {
     // 들어가는 길이면 시험을 그만두고 돌아간다. 나오는 길이면 잡아야만 지나갈 수 있다.
     if (trial.stage !== "return") throw new StayedPut(cmd + "쪽으로 도망 실패");
     status("도망 실패 · 멸겁화로 끝까지 대응");
-    return moveWithCheck(send, cmd, re, from, () => fightOff(send));
+    return moveWithCheck(send, cmd, re, from, () => brawl(send));
   }
   function readVitals(text) {
     const { trial } = memory;
@@ -1707,7 +1720,7 @@ async function main() {
       if (result === "attacked" && !fleeing) {
         trial.fights++;
         status("쉬는 중 전투 · 멸겁화로 대응");
-        await fightOff(send, wait, nestFightMs, lapStop);
+        await brawl(send, nestFightMs, lapStop);
         ({ text: seen } = await output());
         if (trial.walkHp < trial.minHp) return;
         continue;
@@ -1721,6 +1734,9 @@ async function main() {
   // 묘지로 오가는 길. 방마다 이름과 출구를 확인하고, 전투가 걸리면 끝낸 뒤 같은 방에서 잇는다.
   const trialMover = (send) => async (cmd, re, from) => {
     const { trial } = memory;
+    // 마녀촌 가는 숲 방에는 제목 줄이 없어 출구와 상태 줄로 도착을 확인한다.
+    const keyOf = trial.witch ? witchMap.roomKeyOf : roomKey;
+    if (trial.witch && re === prompt) re = witchMap.arrival;
     if (
       trial.stage !== "return" &&
       trial.path?.pending?.kind === "go" &&
@@ -1729,14 +1745,21 @@ async function main() {
       throw new StayedPut("체력 저하 · " + trial.walkHp + " < " + trial.minHp);
     const reply = trial.nest
       ? await nestStep(send, cmd, re, from)
-      : await moveWithCheck(send, cmd, re, from, async (dir, n) => {
-          trial.fights++;
-          status(dir + " 이동 중 전투 · 멸겁화로 대응 " + n);
-          await fightOff(send);
-        });
+      : await moveWithCheck(
+          send,
+          cmd,
+          re,
+          from,
+          async (dir, n) => {
+            trial.fights++;
+            status(dir + " 이동 중 전투 · 멸겁화로 대응 " + n);
+            await brawl(send);
+          },
+          keyOf,
+        );
     readVitals(reply);
     roomReplied = reply;
-    const position = roomKey(reply);
+    const position = keyOf(reply);
     if (position) observe({ position });
     return position;
   };
@@ -1754,7 +1777,12 @@ async function main() {
     const body = text.slice(0, text.lastIndexOf("\n") + 1);
     const kills = trial.kills;
     try {
-      track(trial, delta(trial.tail, body));
+      const added = delta(trial.tail, body);
+      track(trial, added);
+      if (hungerSign.test(added)) {
+        trial.hungry = true;
+        trial.hungerSeen = (trial.hungerSeen ?? 0) + 1;
+      }
     } catch {
       trial.missed = true;
     }
@@ -1764,6 +1792,88 @@ async function main() {
     trial.dead = atClinic(text);
   }
   const stalled = (trial) => Date.now() - trial.progressAt > stallLimitMs;
+  // 배고픔. 2026-12-19 실서버의 벌레둥지 22/28에서 "배가 너무 고파서 현기증이 납니다."가 나온 뒤
+  // 정신력이 차지 않아 거대풍뎅이에게 "정신력이 모자라"만 되풀이했다. 먹을 것은 더블백에 있었다.
+  // 그래서 이 문구가 보이거나 포만감이 낮으면 바로 먹고, 소지품에 없으면 더블백에서 꺼낸다.
+  const hungerSign = /배가\s*너무\s*고파서/;
+  const foods = ["불갈비", "닭고기", "개떡"];
+  const fedEnough = 50;
+  const feedGapMs = 60_000;
+  const fullnessSign = /포만감\s*:\s*(\d+)/;
+  // "1300개의 닭고기"와 "닭고기 1300개" 모두 센다. 더블백 속봐의 모양은 확인하지 못했다.
+  const countOf = (text, food) =>
+    Number(
+      new RegExp("(\\d+)\\s*개의\\s*" + food).exec(text)?.[1] ??
+        new RegExp(food + "\\s*(\\d+)\\s*개").exec(text)?.[1] ??
+        0,
+    );
+  // 먹고 나서 포만감을 trial.fullness에 남긴다. 먹을 것이 없으면 trial.noFood를 세운다.
+  async function feed(send) {
+    const { trial } = memory;
+    if (!trial.hungry && Date.now() - (trial.fedAt ?? 0) < feedGapMs) return;
+    trial.fedAt = Date.now();
+    trial.hungry = false;
+    // 실서버는 7초 안의 세 번째 점수에 답하지 않아 점수 사이를 띄운다.
+    const fullness = async (gap) => {
+      if (gap) await wait(4000);
+      return Number(fullnessSign.exec(await send("점수", fullnessSign))?.[1]);
+    };
+    try {
+      let now = await fullness(false);
+      if (now >= fedEnough) return void Object.assign(trial, { fullness: now, fullAt: Date.now() });
+      let bag = await send("소지품", /물품의 무게/);
+      let food = foods.find((name) => countOf(bag, name));
+      if (!food) {
+        status("소지품에 먹을 것 없음 · 더블백 확인");
+        const kept = await send("더블백 속봐", anyPrompt);
+        food = foods.find((name) => countOf(kept, name));
+        if (food) {
+          await send(`더블백 ${food} 10 꺼내`, anyPrompt);
+          bag = await send("소지품", /물품의 무게/);
+        }
+        if (!food || !countOf(bag, food)) {
+          trial.noFood = true;
+          return status("먹을 것 없음 · 소지품과 더블백 모두 확인");
+        }
+      }
+      let left = countOf(bag, food);
+      for (let round = 0; round < 4 && now < fedEnough && left > 0; round++) {
+        for (let n = 0; n < 3 && left > 0; n++, left--) {
+          await send(food + " 먹어", anyPrompt);
+          trial.meals = (trial.meals ?? 0) + 1;
+        }
+        now = await fullness(true);
+      }
+      Object.assign(trial, { fullness: now, fullAt: Date.now() });
+      status(`${food} 식사 · 포만감 ${now}`);
+    } catch (error) {
+      if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+      status("식사 확인 실패 · " + error.message);
+    }
+  }
+  // 사냥 중 포만감을 확인한다. 먹었으면 그 값을, 아니면 웹 모노로그가 잰 값을 쓴다.
+  // 멈춰야 하면 그 까닭을 돌려준다.
+  async function keepFed(send, s, measured) {
+    const { trial } = memory;
+    const at = measured ? Date.parse(s.observedAt) : 0;
+    const known = () =>
+      trial.fullAt > at ? trial.fullness : measured && s.fullness !== null ? s.fullness : null;
+    const low = () => known() !== null && known() < minFullness;
+    if (trial.hungry || low()) await feed(send);
+    if (trial.noFood) return "먹을 것 없음 · 포만감 " + (known() ?? "미확인");
+    return low() ? "포만감 부족 · " + known() : null;
+  }
+  // 정신력이 모자라 기술이 연달아 거절되면 먹고 기다린다.
+  async function shortOfMp(send) {
+    const { trial } = memory;
+    trial.shortRuns = (trial.shortRuns ?? 0) + 1;
+    status("정신력 모자람 반복 · 같은 기술을 멈추고 식사 확인 뒤 대기");
+    await feed(send);
+    await wait(15_000);
+  }
+  // 사냥 중의 전투. 정신력이 모자라면 shortOfMp로 넘긴다.
+  const brawl = (send, limit = stallLimitMs, stop = () => false, spell = "멸겁화") =>
+    fightOff(send, wait, limit, stop, spell, memory.trial && (() => shortOfMp(send)));
   // 치료소로 옮겨졌거나 체력이 낮거나 오래 못 잡으면 멈춘다. 대상이 이미 없어 주문이 허공에
   // 나갔으면 방을 다시 본다.
   function lapStop(reply = "") {
@@ -1803,18 +1913,23 @@ async function main() {
   const witchLimitMs = 240 * 60_000;
   // 마녀촌에서 먼저 덤비거나 길을 막은 몹과 싸운다. 좀비·흑마법사가 보이면 원본처럼 삼매신수를
   // 쓰고, 삼매신수를 모른다는 응답이면 이번 회차는 멸겁화만 쓴다.
+  // 마녀촌 방 화면. 공격하지 않을 숙요마장·하급악마가 보이면 shunned에 남긴다.
+  const witchRoom = (reply) => ({
+    ...readView(reply, witchMobs),
+    shunned: witchMap.shunned(reply),
+  });
   async function witchFight(send, view) {
     const { trial } = memory;
     trial.fights++;
     const spell = trial.noAssist ? "멸겁화" : witchMap.skillFor(view?.found);
     if (spell !== "멸겁화") trial.assists++;
     try {
-      await fightOff(send, wait, stallLimitMs, lapStop, spell);
+      await brawl(send, stallLimitMs, lapStop, spell);
     } catch (error) {
       if (!error.unknown || spell === "멸겁화") throw error;
       trial.noAssist = true;
       status(spell + " 사용 불가 · 멸겁화로 대응");
-      await fightOff(send, wait, stallLimitMs, lapStop);
+      await brawl(send, stallLimitMs, lapStop);
     }
   }
   // 마녀촌 한 바퀴. 벌레둥지처럼 에이전트가 방마다 기록과 대조하며 직접 이동하고, 원본처럼
@@ -1838,10 +1953,7 @@ async function main() {
               ? `체력 저하 · ${trial.walkHp} < ${trial.minHp}`
               : trial.movement < minMovement
                 ? "이동력 부족 · " + trial.movement
-                : measured && s.fullness !== null && s.fullness < minFullness
-                  ? "포만감 부족 · " + s.fullness
-                  : null;
-    if (halt) return turnBack(halt);
+                : null;
     const raw = trialSend(trial.gen);
     const send = async (...args) => {
       try {
@@ -1850,24 +1962,36 @@ async function main() {
         await recordLapOutput();
       }
     };
+    if (halt) return turnBack(halt);
+    const hungry = await keepFed(send, s, measured);
+    if (hungry) return turnBack(hungry);
     try {
       if (watchedLap !== trial) {
         if (path.pending) return turnBack("에이전트 중단");
-        const reply = await send("봐", prompt);
-        check(roomKey(reply) === path.key, "현재 방이 기록과 다름");
-        nestRoom = readView(reply, witchMobs);
+        const reply = await send("봐", witchMap.arrival);
+        check(witchMap.roomKeyOf(reply) === path.key, "현재 방이 기록과 다름");
+        nestRoom = witchRoom(reply);
         watchedLap = trial;
       }
       const n = path.rooms.length - 1;
-      // 언제든 오번으로 돌아올 수 있게 새로 공격하기 전에 오번 몫의 정신력을 남긴다.
-      if (nestRoom && witchMap.stops[n] && trial.mp < recallMp) {
-        status(`정신력이 오번 몫보다 적음 · ${trial.mp}/${recallMp} · 회복 뒤 공격`);
-        nestRoom = readView(await waitForMp(send, await send("봐", prompt)), witchMobs);
+      // 숙요마장·하급악마가 보이는 방에서는 공격 명령을 보내지 않는다.
+      if (nestRoom?.shunned.length && witchMap.stops[n]) {
+        trial.dodged++;
+        const line = nestRoom.shunned.join("·") + " · 공격 금지";
+        if (trial.strange.length < 10 && !trial.strange.includes(line)) trial.strange.push(line);
+        status(line + " · 치지 않고 지나가기");
       }
-      if (nestRoom && witchMap.stops[n]) {
+      // 언제든 오번으로 돌아올 수 있게 새로 공격하기 전에 오번 몫의 정신력을 남긴다.
+      const hunting = nestRoom && witchMap.stops[n] && !nestRoom.shunned.length;
+      if (hunting && trial.mp < recallMp) {
+        status(`정신력이 오번 몫보다 적음 · ${trial.mp}/${recallMp} · 회복 뒤 공격`);
+        nestRoom = witchRoom(await waitForMp(send, await send("봐", witchMap.arrival)));
+      }
+      if (hunting && !nestRoom.shunned.length) {
         const avoided = await clearRoom(
           {
-            look: () => send("봐", prompt),
+            look: () => send("봐", witchMap.arrival),
+            read: witchRoom,
             stop: lapStop,
             async strike() {
               try {
@@ -1909,7 +2033,7 @@ async function main() {
       if (dir !== "서양이동" && !hasExit(path.key, dir))
         return turnBack(dir + " 출구 없음 · " + path.key);
       await path.go(trialMover(send), dir);
-      nestRoom = readView(roomReplied, witchMobs);
+      nestRoom = witchRoom(roomReplied);
       trial.progressAt = Date.now();
       trial.tries = 0;
       if (n + 1 === witchMap.gate) trial.enteredAt = Date.now();
@@ -1934,7 +2058,9 @@ async function main() {
   // 오번(십이지신술 31, 십이지번 착용)으로 광장에 돌아온다. 실서버에서 광장으로 돌아오는 것을
   // 확인했고 정신력이 약 1,160 든다. 모자라면 그 자리에서 찰 때까지 기다리며, 먼저 덤빈 몹은
   // 끝낸다. 다시 시도하거나(again) 접속이 바뀐 뒤에는 십이지번을 먼저 다시 입는다.
-  // 오번 응답 문구와 걸리는 시간은 확인하지 못해 광장이 보일 때까지 방을 다시 본다.
+  // 2026-12-19 실서버: "- 당신은 오번을 꺼내어 하늘높이 던지며 소리칩니다." 뒤 약 7초 만에
+  // "전산학과의 말의 기운이 당신을 태우고 광장으로 왔습니다."가 온다. 전투 중에는
+  // "전투중에는 사용할 수 없습니다."라 싸움을 끝내고 다시 부른다. 도착은 방을 다시 보아 확인한다.
   const recallMp = 1200;
   const recallRestMs = 10 * 60_000;
   const recallWaitMs = 60_000;
@@ -1946,29 +2072,40 @@ async function main() {
     for (const until = Date.now() + recallRestMs; ; room = await send("봐", anyRoom)) {
       if (attackedBy(room)) {
         status("먼저 덤빈 몹 · 멸겁화로 대응");
-        await fightOff(send);
+        await brawl(send);
         continue;
       }
+      if (memory.trial?.hungry) await feed(send);
       if (!(mpOf(room) < recallMp)) return room;
       if (Date.now() >= until) throw new StayedPut("정신력 회복 제한 시간 초과 · " + mpOf(room));
       status(`오번 정신력 대기 · ${mpOf(room)}/${recallMp}`);
       await wait(15_000);
     }
   }
+  const recallReply = /광장으로\s*왔습니다|사용할 수 없습니다|\[\d+,\d+,\d+\]/;
+  const recallFights = 3;
   async function recallHome(send, name, again) {
+    const here = (text) => isSquare(witchMap.roomKeyOf(text));
     const room = await send("봐", anyRoom);
-    if (isSquare(roomKey(room))) return "광장";
+    if (here(room)) return "광장";
     await waitForMp(send, room);
     if (again) await send("십이지번 착용", anyRoom);
     status("오번으로 광장 복귀");
     let reply = "";
-    try {
-      reply = await send(name + " 오번", anyRoom);
-    } catch (error) {
-      if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+    for (let fights = 0; ; fights++) {
+      try {
+        reply = await send(name + " 오번", recallReply);
+      } catch (error) {
+        if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+      }
+      if (!/전투중에는\s*사용할 수 없/.test(reply) || fights >= recallFights) break;
+      status("전투 중이라 오번 불가 · 싸움을 끝낸 뒤 다시 부름");
+      await brawl(send);
+      await waitForMp(send, await send("봐", anyRoom));
     }
+    if (here(reply)) return "오번";
     for (const until = Date.now() + recallWaitMs; ; ) {
-      if (isSquare(roomKey(await send("봐", anyRoom)))) return "오번";
+      if (here(await send("봐", anyRoom))) return "오번";
       check(
         Date.now() < until,
         "오번 뒤 광장 미확인 · " + (reply.trim().slice(-80) || "응답 없음"),
@@ -2010,10 +2147,7 @@ async function main() {
             ? `${stallLimitMs / 60_000}분간 새 방과 처치 없음`
             : trial.walkHp < trial.minHp
               ? `체력 저하 · ${trial.walkHp} < ${trial.minHp}`
-              : measured && s.fullness !== null && s.fullness < minFullness
-                ? "포만감 부족 · " + s.fullness
-                : null;
-    if (halt) return turnBack(halt);
+              : null;
     const raw = trialSend(trial.gen);
     const send = async (...args) => {
       try {
@@ -2022,6 +2156,9 @@ async function main() {
         await recordLapOutput();
       }
     };
+    if (halt) return turnBack(halt);
+    const hungry = await keepFed(send, s, measured);
+    if (hungry) return turnBack(hungry);
     try {
       if (watchedLap !== trial) {
         // 다시 시작했으면 마지막 이동이 끝났는지 알 수 없을 때만 돌아가고, 아니면 잇는다.
@@ -2051,7 +2188,7 @@ async function main() {
             },
             fight() {
               trial.fights++;
-              return fightOff(send, wait, stallLimitMs, lapStop);
+              return brawl(send, stallLimitMs, lapStop);
             },
           },
           nestRoom,

@@ -25,7 +25,16 @@ function mobOf(line, mob = nestMob) {
 export function readView(reply, names) {
   const mob = names ? pattern(names) : nestMob;
   const isMob = (line) => !!mobOf(line, mob);
-  const block = reply.slice(Math.max(0, reply.lastIndexOf("<<")));
+  // 화면은 마지막 제목(<<)부터다. 마녀촌 가는 숲 방처럼 제목이 없으면 마지막 출구 줄 앞의
+  // 상태 줄 뒤부터 본다.
+  const exit = reply.lastIndexOf("출구는 ");
+  const before = exit < 0 ? -1 : [...reply.slice(0, exit).matchAll(/\[\d+,\d+,\d+\]/g)].at(-1);
+  const from = Math.max(
+    0,
+    reply.lastIndexOf("<<"),
+    before && before !== -1 ? before.index + before[0].length : 0,
+  );
+  const block = reply.slice(from);
   // 상태 줄 뒤에는 다음 출력이 줄을 바꾸지 않고 이어지기도 한다.
   const end = vitals.exec(block)?.index ?? block.length;
   const lines = block.slice(0, end).split("\n");
@@ -65,7 +74,8 @@ export function attackedBy(text, users = []) {
 const maxFights = 10;
 // 공격할 때마다 방을 다시 보고, 사용자나 모르는 줄이 있으면 새로 공격하지 않는다.
 // 비켜 간 이유가 된 화면을 돌려주며, 비키지 않았으면 null이다.
-export async function clearRoom({ look, strike, fight, stop }, view) {
+// read는 다시 본 방 화면을 읽는다. 마녀촌처럼 몹 이름이 다른 곳이 넘긴다.
+export async function clearRoom({ look, strike, fight, stop, read = readView }, view) {
   let unclear = 0;
   for (let n = 0; n < maxFights && !stop(); n++) {
     if (view.attacked) await fight(view);
@@ -78,7 +88,7 @@ export async function clearRoom({ look, strike, fight, stop }, view) {
       else if (++unclear === 2) return null;
     }
     if (stop()) return null;
-    view = readView(await look());
+    view = read(await look());
   }
   return null;
 }

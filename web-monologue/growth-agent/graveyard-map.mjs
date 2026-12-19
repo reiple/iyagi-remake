@@ -188,8 +188,11 @@ export class Homeward {
     this.save();
     throw Error(reason);
   }
+  usable(dir) {
+    return hasExit(this.key, dir);
+  }
   async step(move, plan) {
-    if (!hasExit(this.key, plan.dir))
+    if (!this.usable(plan.dir))
       this.lose("되돌아갈 출구 없음 · " + this.key);
     this.state.pending = plan;
     this.save();
