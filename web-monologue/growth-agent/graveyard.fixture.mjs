@@ -808,7 +808,10 @@ if (process.env.GRAVEYARD_SCENARIO) {
       if (!ignored(cmd)) answer(reply);
     }
   }
-  let nextSummit = now() + 8000,
+  // startSignal: 누군가 막 산촌 혼잣말을 실행했다. 3초 뒤 가는 길 끝 방이 출력되고 첫 회차는
+  // 8분 30초 뒤에 끝난다. 없으면 8초 뒤 회차가 끝나는 지금까지의 시험과 같다.
+  let signaled = !scenario.startSignal;
+  let nextSummit = now() + (scenario.startSignal ? 510_000 : 8000),
     nextMinute = nextSummit,
     nextTick = 0,
     hungry = now();
@@ -850,6 +853,10 @@ if (process.env.GRAVEYARD_SCENARIO) {
         lap = undefined;
         connected = false;
       } else await huntTick();
+    }
+    if (!signaled && scriptState === "running" && file === summit && now() - began >= 3000) {
+      signaled = true;
+      add(`\n${game.key(game.summitRoad.at(-1))}[${state.hp},${state.mp},${state.movement}] `);
     }
     if (scriptState === "running" && file === summit && now() >= nextMinute) {
       text += `\n싸움이 끝났습니다. 산촌 ${now()}\n`;

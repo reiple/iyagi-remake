@@ -1372,7 +1372,9 @@ async function main() {
   // 벌레둥지 시험 차례면 시작한다. 시작했으면 true, 차례가 아니면 null, 보류했으면 false다.
   // 시작하지 못해도 묘지 준비 횟수나 묘지 보류에는 남기지 않는다.
   async function tryNest(gen, view, known) {
-    if (nestHunt) return tryVisit(gen, view, known);
+    // 마녀촌 주 사냥을 켜면 묘지 회차 사이에 둥지를 들르지 않는다. 마녀촌이 실패해 묘지로
+    // 물러난 동안에도 들르지 않는다.
+    if (nestHunt) return witchHunt ? null : tryVisit(gen, view, known);
     if (!nestDue(nestNo, memory, selected, view)) return null;
     try {
       return await startLap(gen, "nest", known);
@@ -2904,6 +2906,7 @@ async function main() {
         },
         lastTraining: memory.lastTraining,
       };
+      const arrived = running ? roomKey(added) : null;
       const witchTurn = witchNext(view);
       const due =
         witchTurn ??
@@ -2912,6 +2915,16 @@ async function main() {
           : lapDue(trialNo, huntNo, memory, selected, view));
       const away = due === "nest" || !!witchTurn;
       const trialReady = active && !!due && !!canReturn(c);
+      // 산촌 혼잣말은 시작 신호로만 쓴다. 묘지·마녀촌 등 다음 사냥터가 차례면 산촌 회차를 돌지
+      // 않고, 산촌 가는 길의 끝(회차가 끝나는 방과 같은 곳)에 닿는 순간 멈춰 기록한 길로 광장에
+      // 돌아간 뒤 바로 그 사냥터로 간다. 처음 읽은 지난 출력은 쓰지 않는다.
+      const early =
+        trialReady &&
+        !fresh &&
+        continuous &&
+        selected === summit &&
+        !!arrived &&
+        arrived === memory.trail?.at(-1);
       if (trialReady)
         data.reason =
           due === "hunt"
@@ -2930,7 +2943,6 @@ async function main() {
       if (running) {
         delete memory.agentStop;
         stoppedSince = undefined;
-        const arrived = roomKey(added);
         if (
           !continuous ||
           huntingActivity(added) ||
@@ -3117,7 +3129,7 @@ async function main() {
           "/" +
           view.threshold,
       );
-      if (active && fresh && (view.ready || trialReady)) {
+      if (active && (fresh || early) && (view.ready || trialReady)) {
         const { scripts: catalog } = await api("scripts");
         const available = (name) =>
           catalog.some((x) => x.id === name && !x.error);
@@ -3127,14 +3139,14 @@ async function main() {
         if (trialReady && !runTrial) {
           holdLap("웹 모노로그 업데이트 필요");
           status("묘지 시험 보류 · 웹 모노로그 업데이트 필요");
-          if (!view.ready) continue;
+          if (!view.ready || early) continue;
         }
         const confirm = await output();
         guard(confirm.character, gen, "running");
         const end = lapMark(selected);
         check(
-          room?.endsWith(" " + end) &&
-            confirm.text.slice(-1800).includes(end) &&
+          (early ||
+            (room?.endsWith(" " + end) && confirm.text.slice(-1800).includes(end))) &&
             Date.now() < stopBy,
           "회차 확인 실패",
         );
@@ -3142,9 +3154,13 @@ async function main() {
         await stopForAgent(c);
         phase = "복귀 중";
         memory.position = "";
-        memory.rates[region] = measure(memory.rates[region], s, false);
+        if (!early) memory.rates[region] = measure(memory.rates[region], s, false);
         status(
-          view.meal
+          early
+            ? "산촌 혼잣말은 시작 신호 · 산촌 회차 없이 " +
+                (witchTurn ? "마녀촌" : due === "nest" ? "벌레둥지" : "묘지") +
+                "에 가러 복귀"
+            : view.meal
             ? "포만감 낮음 · 식사하러 복귀"
             : view.ready
               ? "회차 종료, 복귀 시작"
