@@ -1,4 +1,16 @@
 // 벌레둥지 한 바퀴에서 방 하나를 판단하고 처리하는 규칙. 이동과 전송은 growth.mjs가 맡는다.
+import { characterName } from "./character.mjs";
+
+// 소유자가 함께 운영하는 캐릭터(OWN_CHARACTERS, 쉼표로 구분). 자기 이름은 뺀다. 이 이름의 줄은
+// 다른 사용자 겹침으로 세지 않는다. 같은 몹을 나눠 치지 않도록 그 방은 공격하지 않고 지나간다.
+export const defaultOwn = "전산학과,영문학과,심리학과,국문학과,전자과";
+export function ownList(value = defaultOwn, self = characterName) {
+  return value
+    .split(/[,\s]+/)
+    .map((x) => x.trim())
+    .filter((x) => x && x !== self);
+}
+export const ownNames = ownList(process.env.OWN_CHARACTERS ?? defaultOwn);
 
 // 실서버 시험에서 확인한 몹. 이 밖의 이름은 공격하지 않고 지나가며 결과에 남긴다.
 export const mobs = ["거대개미", "거대땅벌", "거대나방", "거대사마귀", "거대풍뎅이", "해골귀신"];
@@ -35,7 +47,7 @@ function mobOf(line, mob = nestMob) {
 // 마녀촌처럼 몹 종류에 따라 기술을 바꾸는 곳을 위해 본 몹 이름을 found에 남긴다.
 // known은 그 회차에 이미 싸운 몹 이름이다. 공격 목록이나 known의 이름이 주어인 줄은 사용자로
 // 세지 않는다. 사용자로 본 줄 원문은 userLines에 남긴다.
-export function readView(reply, names, known = []) {
+export function readView(reply, names, known = [], own = ownNames) {
   const mob = names ? pattern(names) : nestMob;
   const isMob = (line) => !!mobOf(line, mob);
   const roster = [...(names ?? mobs), ...known];
@@ -45,6 +57,12 @@ export function readView(reply, names, known = []) {
   const user = (line) => {
     const who = nameOf(line);
     if (!who) return false;
+    // 우리 캐릭터는 사용자 겹침에 세지 않고 따로 남긴다.
+    if (own.includes(who)) {
+      if (!view.own.includes(who)) view.own.push(who);
+      view.ownLines.push(line.slice(0, 120));
+      return true;
+    }
     view.users.push(who);
     view.userLines.push(line.slice(0, 120));
     return true;
@@ -66,6 +84,8 @@ export function readView(reply, names, known = []) {
   const view = {
     users: [],
     userLines: [],
+    own: [],
+    ownLines: [],
     strange: [],
     mob: false,
     attacked: false,
@@ -101,7 +121,7 @@ export function readView(reply, names, known = []) {
     user(line);
   }
   // 먼저 덤빈 몹의 문구는 방 이름보다 앞에 나오기도 한다.
-  view.attacked ||= attackedBy(reply, view.users);
+  view.attacked ||= attackedBy(reply, [...view.users, ...view.own]);
   if (view.attacked) view.strange = view.strange.filter((line) => !/당신을 .*공격한다/.test(line));
   return view;
 }
@@ -123,7 +143,7 @@ export async function clearRoom({ look, strike, fight, stop, read = readView }, 
   let unclear = 0;
   for (let n = 0; n < maxFights && !stop(); n++) {
     if (view.attacked) await fight(view);
-    else if (view.users.length || view.strange.length) return view;
+    else if (view.users.length || view.own?.length || view.strange.length) return view;
     else if (!view.mob) return null;
     else {
       const reply = await strike();

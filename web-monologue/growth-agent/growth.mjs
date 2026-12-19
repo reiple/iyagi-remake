@@ -26,6 +26,7 @@ import {
   lapComplete,
   survey,
   backtrack,
+  reverse,
   atTrailEnd,
   hasExit,
   isSquare,
@@ -69,6 +70,7 @@ import {
   witchDue,
   witchView,
   bannerWait,
+  engageHpRatio,
 } from "./trial.mjs";
 import * as yardMap from "./graveyard-map.mjs";
 import * as nestMap from "./nest-map.mjs";
@@ -126,6 +128,12 @@ const keys = {
   다리힘: "legStrength",
 };
 // 결과에 남길 모르는 줄. limit이 있으면 그 수까지만 남긴다(벌레둥지).
+// 우리 캐릭터(OWN_CHARACTERS)로 본 줄. 사용자 겹침과 따로 결과에 남긴다.
+function noteOwn(trial, view) {
+  if (!view.ownLines?.length) return;
+  trial.own ??= [];
+  for (const line of view.ownLines) if (!trial.own.includes(line)) trial.own.push(line);
+}
 function noteStrange(trial, lines = [], limit = Infinity) {
   if (!trial) return;
   trial.strange ??= [];
@@ -741,9 +749,11 @@ export async function fightOff(
   onShort,
 ) {
   const until = Date.now() + limit;
-  let short = 0;
+  let short = 0,
+    reply = "";
+  // 마지막으로 받은 응답을 돌려준다. 멈춘 까닭이 싸움이 끝나서인지 부르는 쪽이 가린다.
   for (let silent = 0; silent < 20 && Date.now() < until; silent++) {
-    let reply = "";
+    reply = "";
     try {
       reply = await send(
         spell,
@@ -755,12 +765,12 @@ export async function fightOff(
       if (error.unknown && spell !== "멸겁화") throw error;
     }
     if (reply) silent = -1;
-    if (/공격하나요|싸움이 끝났습니다/.test(reply) || stop(reply)) return;
+    if (/공격하나요|싸움이 끝났습니다/.test(reply) || stop(reply)) return reply;
     short = /모자라/.test(reply) ? short + 1 : 0;
     if (short >= shortRun && onShort) {
       short = 0;
       await onShort();
-      if (stop()) return;
+      if (stop()) return reply;
     } else await pause(short ? 4000 : 1000);
   }
 }
@@ -1402,7 +1412,13 @@ async function main() {
     }
   }
   const witchStats = (view) => view?.stats && { ...view.stats, 레벨: levelOf(view.stats) };
-  const witchNext = (view) => witchDue(witchNo, witchHunt, memory, selected, witchStats(view));
+  // 여러 캐릭터가 같은 마녀촌 길을 겹쳐 돌지 않게, 에이전트를 켠 뒤 첫 마녀촌 출발을 이만큼 늦춘다
+  // (WITCH_START_DELAY, 분, 기본 0). 회차 길이가 비슷해 한 번 엇갈리면 한동안 떨어져 돈다.
+  const witchDelayMs = settingNumber("WITCH_START_DELAY", process.env.WITCH_START_DELAY) * 60_000;
+  const bootAt = Date.now();
+  const witchWait = () => Math.max(0, bootAt + witchDelayMs - Date.now());
+  const witchNext = (view) =>
+    witchWait() > 0 ? null : witchDue(witchNo, witchHunt, memory, selected, witchStats(view));
   const trialOpen = () => !!memory.trial && memory.trial.stage !== "done";
   if (!nestMain && memory.trail && [summit, graveyard, nest].includes(memory.script))
     selected = summit;
@@ -1492,6 +1508,8 @@ async function main() {
   }
   // NEST_MAIN에서 아무 데도 가지 않고 광장에 머무는 이유.
   function squareReason(view) {
+    if (witchWait() > 0 && (witchNo || witchHunt))
+      return "마녀촌 출발 엇갈림 대기 · " + Math.ceil(witchWait() / 60_000) + "분 남음";
     const { label, reason } = coven.proof
       ? witchView(witchNo, witchHunt, memory, selected, witchStats(view))
       : nestMainView(nestMain, memory, view.stats);
@@ -2167,14 +2185,39 @@ async function main() {
     trial.fights++;
     const spell = trial.noAssist ? "멸겁화" : witchMap.skillFor(view?.found);
     if (spell !== "멸겁화") trial.assists++;
+    let last;
     try {
-      await brawl(send, stallLimitMs, lapStop, spell);
+      last = await brawl(send, stallLimitMs, lapStop, spell);
     } catch (error) {
       if (!error.unknown || spell === "멸겁화") throw error;
       trial.noAssist = true;
       status(spell + " 사용 불가 · 멸겁화로 대응");
-      await brawl(send, stallLimitMs, lapStop);
+      last = await brawl(send, stallLimitMs, lapStop);
     }
+    await escapeLowHp(send, last);
+  }
+  // 싸우다 체력이 최저 기준 아래로 떨어졌다. 공격만 멈추면 몹이 계속 때리므로(2026-12-19 전산학과
+  // 2회차 874/2,860) 지나온 방으로 도망가고, 도망가지 못하면 싸움을 끝낸다. 그 뒤 회차를 멈추고
+  // 걸어서나 오번으로 돌아온다.
+  async function escapeLowHp(send, last) {
+    const { trial } = memory;
+    if (!(trial.walkHp < trial.minHp) || !last || /싸움이 끝났습니다|공격하나요/.test(last)) return;
+    const rooms = trial.path?.rooms ?? [];
+    const back = rooms.length > 1 && reverse[rooms.at(-1).dir];
+    if (back && ["동", "서", "남", "북"].includes(back)) {
+      status(`체력 저하 · ${trial.walkHp} < ${trial.minHp} · 지나온 방으로 도망`);
+      const reply = await slipAway(send, back, witchMap.arrival);
+      if (reply) {
+        readVitals(reply);
+        rooms.pop();
+        trial.path.pending = null;
+        watchedLap = undefined;
+        save(state, memory);
+        return;
+      }
+    }
+    status(`체력 저하 · ${trial.walkHp} < ${trial.minHp} · 도망가지 못해 싸움을 끝냄`);
+    await brawl(send);
   }
   // 마녀촌 한 바퀴. 벌레둥지처럼 에이전트가 방마다 기록과 대조하며 직접 이동하고, 원본처럼
   // 묶음을 다 옮긴 방(118방)에서만 몹을 찾는다. 다른 방에서는 먼저 덤빈 몹만 상대한다.
@@ -2246,7 +2289,12 @@ async function main() {
         status(line + " · 치지 않고 지나가기");
       }
       // 언제든 오번으로 돌아올 수 있게 새로 공격하기 전에 오번 몫의 정신력을 남긴다.
-      const hunting = nestRoom && witchMap.stops[n] && !nestRoom.shunned.length;
+      // 체력이 낮으면(최대의 engageHpRatio 아래) 새로 공격하지 않고 지나간다. 마녀촌 몹 한 마리에
+      // 체력이 2,000 가까이 빠지기도 해서 최저 기준(50%)에 닿기 전에 싸움을 피한다.
+      const weak = trial.walkHp < Math.ceil(trial.maxHp * engageHpRatio);
+      if (weak && nestRoom?.mob && witchMap.stops[n] && !nestRoom.attacked)
+        status(`체력 낮음 · ${trial.walkHp}/${trial.maxHp} · 새로 공격하지 않고 지나가기`);
+      const hunting = nestRoom && witchMap.stops[n] && !nestRoom.shunned.length && !weak;
       if (hunting && trial.mp < recallMp) {
         status(`정신력이 오번 몫보다 적음 · ${trial.mp}/${recallMp} · 회복 뒤 공격`);
         nestRoom = witchRoom(await waitForMp(send, await send("봐", witchMap.arrival)));
@@ -2275,16 +2323,21 @@ async function main() {
         );
         if (lapStop()) return true;
         if (avoided) {
-          trial.dodged++;
+          // 우리 캐릭터만 있던 방은 비켜 간 방(겹침 판단)에 세지 않고 따로 센다.
+          if (avoided.users.length || avoided.strange.length) trial.dodged++;
+          else trial.ownDodged = (trial.ownDodged ?? 0) + 1;
           noteStrange(trial, avoided.strange);
           // 사용자로 본 줄 원문은 다음 시험에서 원인을 볼 수 있게 결과와 상태에 남긴다.
           trial.users ??= [];
           for (const line of avoided.userLines)
             if (!trial.users.includes(line)) trial.users.push(line);
+          noteOwn(trial, avoided);
           status(
             avoided.users.length
               ? "다른 사용자 확인 · 공격하지 않고 지나가기 · " + avoided.userLines.join(" / ")
-              : "모르는 대상 확인 · 공격하지 않고 지나가기",
+              : avoided.own.length && !avoided.strange.length
+                ? "우리 캐릭터 확인 · 겹침으로 세지 않고 지나가기 · " + avoided.ownLines.join(" / ")
+                : "모르는 대상 확인 · 공격하지 않고 지나가기",
           );
         }
         // 모르는 대상은 사용자 겹침으로 세지 않는다. 떠날 때 먼저 덤비면 몹이었던 것으로 보고
@@ -2473,9 +2526,15 @@ async function main() {
         nestRoom = null;
         if (lapStop()) return true;
         if (avoided) {
-          trial.dodged++;
+          if (avoided.users.length || avoided.strange.length) trial.dodged++;
+          else trial.ownDodged = (trial.ownDodged ?? 0) + 1;
           noteStrange(trial, avoided.strange, 10);
-          status("다른 사용자 또는 모르는 대상 확인 · 공격하지 않고 지나가기");
+          noteOwn(trial, avoided);
+          status(
+            avoided.users.length || avoided.strange.length
+              ? "다른 사용자 또는 모르는 대상 확인 · 공격하지 않고 지나가기"
+              : "우리 캐릭터(" + avoided.own.join(", ") + ") 확인 · 겹침으로 세지 않고 지나가기",
+          );
         }
         trial.crowded = avoided?.users.length ? (trial.crowded ?? 0) + 1 : 0;
         save(state, memory);
@@ -2943,6 +3002,7 @@ async function main() {
   if (nestMain) log("벌레둥지 주 사냥 켜짐 · 마녀촌 완주 전까지");
   if (autoResume) log("켜거나 다시 접속한 뒤 멈춘 사냥 넘겨받기 켜짐");
   if (!autoTraining) log("자동 수련 꺼짐");
+  if (witchDelayMs) log("첫 마녀촌 출발 엇갈림 · 분", witchDelayMs / 60_000);
   const reportTraining = (label, value, _, xp) => {
     if (typeof value === "number") {
       memory.lastTraining = { at: Date.now(), label, value, xp };
