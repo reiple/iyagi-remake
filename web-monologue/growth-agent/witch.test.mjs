@@ -5,7 +5,7 @@ import { graveyard, summit, village, witch, zones } from "./routes.mjs";
 import * as map from "./witch-map.mjs";
 import { readView } from "./nest-lap.mjs";
 import { runAgent } from "./agent.fixture.mjs";
-import { world } from "./graveyard.fixture.mjs";
+import { build, world } from "./graveyard.fixture.mjs";
 import { direct } from "./chat.mjs";
 import { recordWitch, witchDue, witchView } from "./trial.mjs";
 
@@ -38,10 +38,11 @@ test("마녀촌 길은 원본 방목록과 같고 한 바퀴는 118방에서 몹
 });
 
 test("좀비·흑마법사에는 삼매신수를 쓰고, 모르는 몹과 하급악마는 공격 대상에서 뺀다", () => {
-  assert.deepEqual(map.mobList(""), ["좀비", "흑마법사"]);
+  assert.deepEqual(map.mobList(""), ["좀비", "흑마법사", "비단뱀"]);
   assert.deepEqual(map.mobList("마녀, 하급악마 해골병사 bad"), [
     "좀비",
     "흑마법사",
+    "비단뱀",
     "마녀",
     "해골병사",
   ]);
@@ -358,13 +359,25 @@ test("모르는 몹, 하급악마, 숙요마장은 치지 않고 지나가며, W
   assert.equal(result.complete, true, skip.out);
   assert.equal(result.kills, 115);
   assert.equal(result.dodged, 3);
-  assert.deepEqual(result.strange, ["마녀가 있다.", "하급악마 · 공격 금지", "숙요마장 · 공격 금지"]);
+  // 방에서 본 모르는 줄과 공격 금지 표시를 모두 남긴다.
+  assert.deepEqual(result.strange, [
+    "마녀가 있다.",
+    "하급악마가 있다.",
+    "하급악마 · 공격 금지",
+    "숙요마장가 있다.",
+    "숙요마장 · 공격 금지",
+  ]);
   // WITCH_MOBS에 넣어도 하급악마와 숙요마장에게는 공격 명령을 보내지 않는다.
   const added = go({ world }, { witchMobs: "마녀,하급악마,숙요마장" });
   const more = added.memory.trial.result;
   assert.equal(more.kills, 116, added.out);
   assert.equal(more.dodged, 2);
-  assert.deepEqual(more.strange, ["하급악마 · 공격 금지", "숙요마장 · 공격 금지"]);
+  assert.deepEqual(more.strange, [
+    "하급악마가 있다.",
+    "하급악마 · 공격 금지",
+    "숙요마장가 있다.",
+    "숙요마장 · 공격 금지",
+  ]);
   assert(count(trip(added), "멸겁화") >= 1);
   for (const r of [skip, added]) {
     const struck = r.saved.game.struck;
@@ -499,4 +512,68 @@ test("마녀촌을 먼저 다녀와도 묘지 시험 번호는 그대로라 묘�
   assert.equal(r.memory.witch.result?.complete, true, r.out);
   assert.equal(r.memory.graveyard.proof?.no, 1, r.out);
   assert.equal(r.memory.trial.no, 1);
+});
+
+test("비단뱀은 기본 공격 몹이고, 당신을 공격하는 모르는 몹이나 설명된 이름이 다시 들어온 줄은 사용자로 세지 않는다", () => {
+  assert.deepEqual(map.mobList(""), ["좀비", "흑마법사", "비단뱀"]);
+  assert.deepEqual(map.mobList("하급악마,숙요마장"), ["좀비", "흑마법사", "비단뱀"]);
+  const head = "<<  마녀촌 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n";
+  const snake = readView(
+    head + "징그럽게 또아리를 튼 채 비단뱀이 꿈틀거리고 있다.\n[1,2,3]",
+    map.mobList(""),
+  );
+  assert.deepEqual([snake.found, snake.users, snake.strange], [["비단뱀"], [], []]);
+  // 목록에 없는 몹.
+  const names = ["좀비", "흑마법사"];
+  const coil = readView(
+    head + "징그럽게 또아리를 튼 채 비단뱀이 꿈틀거리고 있다.\n[1,2,3]\n비단뱀이 도착했습니다.",
+    names,
+  );
+  assert.deepEqual(coil.users, []);
+  assert.deepEqual(coil.strange, ["징그럽게 또아리를 튼 채 비단뱀이 꿈틀거리고 있다."]);
+  const bite = readView(head + "비단뱀이 당신을 공격하고 있다!\n[1,2,3]", names);
+  assert.deepEqual([bite.users, bite.attacked], [[], true]);
+  // 사용자는 지금처럼 "서 있다"와 다른 대상을 공격하는 줄, 도착 줄로 본다.
+  const people = readView(
+    head + "순돌이가 서 있다.\n나비가 좀비를 공격하고 있다!\n[1,2,3]\n철수가 도착했습니다.",
+    names,
+  );
+  assert.deepEqual(people.users, ["순돌이", "나비", "철수"]);
+});
+
+// 원본 길로 n번째 몹 찾는 방들의 이름.
+const stopRooms = (count, from = 0) => {
+  const { witchRooms } = build({});
+  return Object.keys(map.stops)
+    .map(Number)
+    .sort((a, b) => a - b)
+    .slice(from, from + count)
+    .map((n) => witchRooms[n]);
+};
+
+test("마녀촌 몹 찾는 방에 모르는 몹이 잇달아 있어도 사용자 겹침으로 세지 않고, 모르는 줄은 중복 없이 모두 남긴다", () => {
+  const visitors = {};
+  const rooms = stopRooms(14);
+  rooms.forEach((room, i) => {
+    visitors[room] = `징그럽게 또아리를 튼 채 이무기${i % 12}가 꿈틀거리고 있다.`;
+  });
+  const r = go({ world: { visitors } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.doesNotMatch(r.out, /연속 겹침/);
+  assert.equal(result.dodged, 14);
+  assert.deepEqual(
+    result.strange,
+    Array.from({ length: 12 }, (_, i) => `징그럽게 또아리를 튼 채 이무기${i}가 꿈틀거리고 있다.`),
+  );
+  for (const room of rooms) assert(!r.saved.game.struck.includes(room), room);
+});
+
+test("마녀촌에서도 다른 사용자와 세 곳 연속 겹치면 일찍 돌아온다", () => {
+  const visitors = {};
+  for (const room of stopRooms(3)) visitors[room] = "순돌이가 서 있다.";
+  const r = go({ world: { visitors } });
+  const result = r.memory.trial.result;
+  assert.equal(result.reason, "다른 사용자와 3곳 연속 겹침", r.out);
+  assert.equal(result.home, true);
 });
