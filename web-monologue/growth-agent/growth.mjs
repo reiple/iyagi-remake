@@ -3,7 +3,7 @@ import { writeFileSync, renameSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { startChat } from "./chat.mjs";
 import { characterId, characterName } from "./character.mjs";
-import { observedSkill, score, experience } from "./rest.mjs";
+import { observedSkills, score, experience, masterOf, masterMark } from "./rest.mjs";
 import { estimate } from "./costs.mjs";
 import { measure } from "./metrics.mjs";
 import { mountain } from "./mountain.mjs";
@@ -169,6 +169,12 @@ export function table(text) {
         cost: +m[3],
         coins: +m[4],
       };
+    // 다 배운 기술은 "마스터"처럼 숫자 대신 한 낱말로 나온다. 최고 수련도로 읽고 더 수련하지 않는다.
+    const done = /^\s*([가-힣 ]+?)\s*:\s*(\S+)\s*$/.exec(line);
+    if (!m && done && masterMark.test(done[2])) {
+      const name = done[1].replaceAll(" ", "");
+      rows[name] = { value: masterOf(name), cost: 0, coins: 0, master: true };
+    }
   }
   return { xp: +xp[1], rows };
 }
@@ -1022,8 +1028,8 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
         await send(
           "수련도",
           skill
-            ? /부\s*적\s*술\s*:\s*\d+\s+\d+\s+\d+\s*\n/
-            : /다리힘\s*:\s*\d+\s+\d+\s+\d+\s*\n/,
+            ? /부\s*적\s*술\s*:\s*(?:\d+\s+\d+\s+\d+|[^\d\s:|]+)\s*\n/
+            : /다리힘\s*:\s*(?:\d+\s+\d+\s+\d+|[^\d\s:|]+)\s*\n/,
         ),
       );
       if (!(skill ? Object.keys(arts) : Object.keys(keys)).every((k) => t.rows[k]))
@@ -1387,6 +1393,14 @@ async function main() {
   const witchSite = { ...witchMap, name: "마녀촌", script: witch, book: coven };
   const siteOf = (trial) => (trial.witch ? witchSite : trial.nest ? nestSite : yardSite);
   // 레벨은 점수의 레벨 대신 여섯 능력치로 계산한다(초보메뉴얼).
+  function fillSkills(skills) {
+    for (const name of ["오행술", "십이지신술"]) {
+      const value = skills[name];
+      if (value === undefined) continue;
+      const row = memory.prices[name];
+      if (!row || !(row.value >= value)) memory.prices[name] = { value };
+    }
+  }
   const witchStats = (view) => view?.stats && { ...view.stats, 레벨: levelOf(view.stats) };
   const witchNext = (view) => witchDue(witchNo, witchHunt, memory, selected, witchStats(view));
   const trialOpen = () => !!memory.trial && memory.trial.stage !== "done";
@@ -2967,7 +2981,23 @@ async function main() {
   }
   // 묘지 회차를 마치고 광장에서 자원을 확인한 뒤 부른다. 수련하러 다녀왔으면 null,
   // 아니면 방금 확인한 경험치다.
+  // 오행술·십이지신술을 모르면 광장에서 기술 응답으로 먼저 읽어 본다(30분에 한 번). 모르는 채로 두면
+  // 마녀촌이 "십이지신술 31" 조건 미달로 남는다. 응답이 없거나 못 읽으면 수련도 확인으로 넘긴다.
+  async function askSkills(send) {
+    if (!(witchNo || witchHunt) || (memory.prices.오행술 && memory.prices.십이지신술)) return;
+    const since = Date.now() - memory.skillAskAt;
+    if (since >= 0 && since < trainingRetryMs) return;
+    memory.skillAskAt = Date.now();
+    try {
+      const reply = await send("기술", /당신의 직업은[\s\S]*?\[\d+,\d+,\d+\]/);
+      fillSkills(observedSkills("\n> 기술\n" + reply));
+    } catch (error) {
+      if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+    }
+    save(state, memory);
+  }
   async function trainAfterLap(c, send, stats) {
+    await askSkills(send);
     const at = new Date().toISOString();
     const xp = experience(
       await send("경험치", /당신의 남은 경험치 *: *\d+\s*\n/),
@@ -3167,9 +3197,8 @@ async function main() {
         // Initial transcript is evidence only. Never replay a historical checkpoint.
         added = text;
       }
-      const skill = observedSkill(text);
-      if (skill !== undefined && !memory.prices.오행술)
-        memory.prices.오행술 = { value: skill };
+      // 기술·능력 응답의 수련도로 모르는 기술을 채운다. 수련도 표보다 높으면 표가 오래된 것이다.
+      fillSkills(observedSkills(text));
       const stopBy = (last?.time ?? 0) + 7800;
       if (
         active &&

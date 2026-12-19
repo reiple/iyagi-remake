@@ -167,3 +167,52 @@ test("명령은 하나씩 보내고, 묶어 보내더라도 10개까지만 센�
   assert.equal(commandCount("북\n동\n남"), 3);
   assert.equal(commandCount("북;동"), 2);
 });
+
+test("수련도 표와 기술 응답의 \"마스터\"를 그 기술의 최고 수련도로 읽어 마녀촌 조건을 채운다", async () => {
+  const { table } = await import("./growth.mjs");
+  const { observedSkills } = await import("./rest.mjs");
+  const { witchGaps } = await import("./trial.mjs");
+  // 2026-12-19 영문학과 실서버 원문.
+  const raw =
+    "당신이 가진 경험치: 1568402572\n------------------------------------------\n  특성치    수련도  필요경험치  필요동전수\n------------------------------------------\n 오  행  술 : 마스터\n 십이지신술 : 마스터\n 부  적  술 : 마스터\n\n[22223,9950,1906]";
+  const { xp, rows } = table(raw);
+  assert.equal(xp, 1568402572);
+  assert.equal(rows.오행술.value, 200);
+  assert.equal(rows.십이지신술.value, 100);
+  assert.equal(rows.부적술.master, true);
+  // 다 배운 기술은 수련하지 않는다(필요경험치 0).
+  assert.equal(rows.오행술.cost, 0);
+  const stats = { 민첩성: 280, 정확도: 230, 레벨: 194 };
+  const memory = { missions: { "1-4": "완료" }, banner: { state: "착용 명령 보냄" } };
+  assert.deepEqual(witchGaps({ ...memory, prices: {} }, stats), ["십이지신술 31(미확인 · 기술·수련도로 확인)"]);
+  assert.deepEqual(witchGaps({ ...memory, prices: rows }, stats), []);
+  // 기술(능력) 응답의 숫자와 마스터 표기.
+  const list = (cmd, a, b) =>
+    `\n> ${cmd}\n\n당신의 직업은 주술사 입니다.\n===\n사용할 수 있는 기술들\n---\n  오  행  술 : ${a}\n 십이지신술 : ${b}\n[1,2,3]`;
+  assert.deepEqual(observedSkills(list("능력", 200, 100)), { 오행술: 200, 십이지신술: 100 });
+  assert.deepEqual(observedSkills(list("기술", "마스터", 31)), { 오행술: 200, 십이지신술: 31 });
+  assert.deepEqual(observedSkills(list("봐", 200, 100)), {});
+});
+
+test("수련도가 마스터로 나와도 읽고 마녀촌 시험으로 넘어간다", () => {
+  const r = go(
+    { minutes: 60, world: { master: true, start: { ownBanner: true } } },
+    { memory: { missions: missions(true), prices: {} }, prices: {} },
+  );
+  assert.equal(r.memory.prices.십이지신술?.value, 100, r.out);
+  assert.equal(r.memory.prices.오행술?.value, 200);
+  assert.doesNotMatch(r.out, /수련도 응답 없음/);
+  assert.deepEqual(trained(r), []);
+  assert.equal(trips(r)[0], "마녀촌 시험", r.out);
+});
+
+test("기술 응답으로 수련도를 채우면 수련장에 가지 않고 마녀촌 시험으로 넘어간다", () => {
+  const r = go(
+    { minutes: 60, world: { master: true, skillList: true, start: { ownBanner: true } } },
+    { memory: { missions: missions(true), prices: {} }, prices: {} },
+  );
+  assert(r.sent.includes("기술"), r.out);
+  assert(!r.sent.includes("수련도"), r.out);
+  assert.equal(r.memory.prices.십이지신술?.value, 100, r.out);
+  assert.equal(trips(r)[0], "마녀촌 시험", r.out);
+});

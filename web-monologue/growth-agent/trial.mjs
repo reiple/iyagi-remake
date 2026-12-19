@@ -288,7 +288,8 @@ export function witchGaps(memory, stats = {}, now = Date.now()) {
   const values = { ...stats, 십이지신술: memory.prices?.십이지신술?.value };
   const gaps = Object.entries(witchEntry)
     .filter(([name, min]) => !(values[name] >= min))
-    .map(([name, min]) => name + " " + min);
+    // 십이지신술은 점수에 나오지 않는다. 모르면 광장에서 기술 응답이나 수련도로 확인한다.
+    .map(([name, min]) => name + " " + min + (values[name] === undefined && name === "십이지신술" ? "(미확인 · 기술·수련도로 확인)" : ""));
   if (memory.missions?.["1-4"] !== "완료") gaps.push("임무 1-4");
   const wait = bannerWait(memory.banner, now);
   if (wait > 0) gaps.push(`십이지번(${memory.banner.state} · ${Math.ceil(wait / 60_000)}분 뒤 다시 확인)`);
