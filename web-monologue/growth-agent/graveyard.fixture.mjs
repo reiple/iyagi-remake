@@ -47,7 +47,7 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. hurtOnce면 한 번만 낮아진다. heal이면 사냥을 멈춘 동안 회복한다.
 //   absent: { 구루: n } 처음 n번은 안내 NPC가 보이지 않는다. lessonReply: 수련 명령의 응답.
 //   start: 처음 상태에서 바꿀 값. realCost: 수련 비용을 실측값에 맞춘다.
-//   wearDrain: 처음 십이지번을 입을 때 정신력이 이 값이 된다. wearStarve면 그 뒤 정신력이 차지 않는다.
+//   wearDrain: 광장에서 처음 소지품을 볼 때 정신력이 이 값이 된다. wearStarve면 그 뒤 정신력이 차지 않는다.
 //   master: 주술학원 수련도에 기술이 "마스터"로 나온다. skillList: 기술 명령에 기술 수련도를 보인다.
 //   respawn: 광장에 돌아오면 둥지 몹이 다시 난다(혼잣말 없이 둥지만 도는 NEST_MAIN 시험).
 //   deathAt: 이 이동에서 치료소로 옮겨진다. needTraining: 이 이동부터 지능이 하나 모자라다.
@@ -410,8 +410,15 @@ export function world(options = {}, saved) {
       );
     if (cmd === "경험치") return `당신의 남은 경험치 : ${state.xp}\n`;
     if (cmd === "엑토스탭 봐") return "완전한 상태\n";
+    // wearDrain: 광장에서 처음 소지품을 볼 때(떠나기 직전 준비) 정신력이 이만큼으로 떨어진다(출발 직전
+    // 정신력 확인 시험). wearStarve면 그 뒤 정신력이 차지 않는다.
+    if (cmd === "소지품" && state.at === "광장" && options.wearDrain !== undefined && !state.drained) {
+      state.drained = true;
+      state.mp = options.wearDrain;
+      if (options.wearStarve) state.starving = true;
+    }
     if (cmd === "소지품")
-      return `${state.bag ? "1개의 불갈비\n" : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.ownBanner ? "1개의 십이지번\n" : ""}${Object.entries(
+      return `${state.bag ? "1개의 불갈비\n" : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${Object.entries(
         state.food ?? {},
       )
         .filter(([, n]) => n)
@@ -461,14 +468,14 @@ export function world(options = {}, saved) {
       state.starving = false;
       return `${meal}을 맛있게 먹었습니다.\n`;
     }
+    // 2026-12-19 실서버: 광장에서는 착용이 거절된다. 입은 십이지번은 소지품에 나오지 않는다.
+    if (cmd === "십이지번 착용" && /^광장$|^시작점$/.test(state.at)) return "광장에서는 이러지 맙시다.\n";
+    // wearRefuse: 광장 밖에서도 착용이 이 문구로 거절된다.
+    if (cmd === "십이지번 착용" && options.wearRefuse) return options.wearRefuse + "\n";
+    if (cmd === "십이지번 착용" && !state.ownBanner) return "그런 물건을 가지고 있지 않습니다.\n";
+    if (cmd === "십이지번 착용" && state.banner) return "이미 착용하고 있습니다.\n";
     if (cmd === "십이지번 착용" && state.ownBanner) {
       state.banner = true;
-      // wearDrain: 처음 입을 때 정신력이 이만큼으로 떨어진다(출발 직전 정신력 확인 시험).
-      if (options.wearDrain !== undefined && !state.drained) {
-        state.drained = true;
-        state.mp = options.wearDrain;
-        if (options.wearStarve) state.starving = true;
-      }
       return "당신은 십이지번을 착용합니다.\n";
     }
     if (cmd === who + " 오번") {

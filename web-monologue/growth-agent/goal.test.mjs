@@ -10,6 +10,7 @@ import {
   levelPlan,
 } from "./growth.mjs";
 import { direct } from "./chat.mjs";
+import { bannerWait } from "./trial.mjs";
 import { runAgent } from "./agent.fixture.mjs";
 
 const hour = 3_600_000;
@@ -500,10 +501,11 @@ test("소지품 무게와 부피의 남은 몫을 실서버 형식에서 읽는�
   assert.equal(bagRoom("물품의 무게"), null);
 });
 
-test("십이지번이 없고 여유가 있으면 3층 성구점에서 사서 착용하고 광장으로 돌아온다", async () => {
+test("십이지번이 없고 여유가 있으면 3층 성구점에서 사서 광장으로 돌아오고, 광장에서는 입지 않는다", async () => {
   const s = shop();
   const result = await equipBanner(s.send, s.walk);
-  assert.equal(result.state, "착용 명령 보냄");
+  assert.equal(result.state, "준비됨");
+  assert.equal(result.bought, true);
   assert.deepEqual(s.sent, [
     "소지품",
     "승강기",
@@ -516,21 +518,44 @@ test("십이지번이 없고 여유가 있으면 3층 성구점에서 사서 착
     "서",
     "승강기",
     "1층",
-    "십이지번 착용",
   ]);
   assert.ok(!s.sent.some((x) => /엑토스탭/.test(x)));
 });
 
-test("이미 있으면 사지 않고 착용만 한다", async () => {
+test("이미 있으면 사지 않고 준비됨으로 둔다(착용은 광장을 벗어난 뒤)", async () => {
   const s = shop({ items: "1개의 십이지번" });
-  assert.equal((await equipBanner(s.send, s.walk)).state, "착용 명령 보냄");
-  assert.deepEqual(s.sent, ["소지품", "십이지번 착용"]);
+  assert.equal((await equipBanner(s.send, s.walk)).state, "준비됨");
+  assert.deepEqual(s.sent, ["소지품"]);
+});
+
+test("실서버 구입 응답이면 소지품에 보이지 않아도 산 것으로 본다", async () => {
+  // 2026-12-19 전산학과: 이 응답을 받고도 "십이지번 구입 미확인"으로 75분 보류했다.
+  const said = "주인이 당신에게 십이지번을 주었습니다.\n당신은 십이지번을 구입했습니다.";
+  const s = shop({ refuse: said });
+  const result = await equipBanner(s.send, s.walk);
+  assert.equal(result.state, "준비됨");
+  assert.equal(result.bought, true);
+  assert.equal(result.reason, "구입 응답 확인 · 소지품에는 보이지 않음");
+  // 지난 "구입 미확인" 보류는 다시 사지 않고 소지품과 그때의 구입 응답만 다시 본다.
+  const again = shop();
+  const old = { state: "보류", reason: "십이지번 구입 미확인", reply: said, tries: 2 };
+  assert.equal(bannerWait(old, Date.now()), 0);
+  const checked = await equipBanner(again.send, again.walk, { recheck: old });
+  assert.equal(checked.state, "준비됨");
+  assert.deepEqual(again.sent, ["소지품"]);
+  const unclear = shop();
+  const other = await equipBanner(unclear.send, unclear.walk, { recheck: { ...old, reply: "" } });
+  assert.equal(other.state, "보류");
+  assert.equal(other.reason, "구입 뒤 소지품에서 십이지번 확인 못함");
+  assert.deepEqual(unclear.sent, ["소지품"]);
+  // 그 뒤의 보류는 보통처럼 30분부터 기다린다.
+  assert(bannerWait({ at: Date.now(), ...other, tries: 2 }) > 0);
 });
 
 test("소지품에 없어도 입고 있다는 기록(오번 성공)이 있으면 사지 않는다", async () => {
   const s = shop();
-  const result = await equipBanner(s.send, s.walk, true);
-  assert.equal(result.state, "착용 명령 보냄");
+  const result = await equipBanner(s.send, s.walk, { worn: true });
+  assert.equal(result.state, "준비됨");
   assert.equal(result.worn, true);
   assert.deepEqual(s.sent, ["소지품"]);
 });
