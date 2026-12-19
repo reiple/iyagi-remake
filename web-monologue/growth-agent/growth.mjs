@@ -1754,12 +1754,16 @@ async function main() {
       trial.walkHp < trial.minHp
     )
       throw new StayedPut("체력 저하 · " + trial.walkHp + " < " + trial.minHp);
-    const reply = trial.nest
+    // 서양이동·한국이동은 방 화면 없이 "특수한 힘에 의하여 당신은 서양지역으로 옮겨 집니다." 한
+    // 줄과 상태 줄만 온다(2026-12-19 실서버). 그 응답을 받으면 봐로 도착한 방을 확인한다.
+    // 한국이동의 응답은 확인하지 못해 어떤 응답이든 받고 봐로 확인한다.
+    const teleport = trial.witch && witchMap.teleports.includes(cmd);
+    let reply = trial.nest
       ? await nestStep(send, cmd, re, from)
       : await moveWithCheck(
           send,
           cmd,
-          re,
+          teleport ? witchMap.moved : re,
           from,
           async (dir, n) => {
             trial.fights++;
@@ -1768,6 +1772,13 @@ async function main() {
           },
           keyOf,
         );
+    if (teleport && !keyOf(reply)) {
+      const look = await send("봐", witchMap.arrival);
+      // 그대로 같은 방이면 움직이지 않은 것이 확실하다.
+      if (from && keyOf(look) === from)
+        throw new StayedPut(cmd + " 뒤에도 같은 방 · " + reply.trim().slice(-80));
+      reply = look;
+    }
     readVitals(reply);
     roomReplied = reply;
     const position = keyOf(reply);

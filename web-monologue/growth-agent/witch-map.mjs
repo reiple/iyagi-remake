@@ -43,6 +43,11 @@ export const skillFor = (found = []) =>
 // 실서버의 광장 서쪽 방 제목은 "광"과 "장" 사이가 탭이다(<< 광\t장 >>). 방 이름의 공백과 탭은
 // 이어진 것까지 공백 하나로 맞춘다.
 export const tidy = (key) => (typeof key === "string" ? key.replace(/[ \t]+/g, " ").trim() : key);
+// 방 화면 없이 한 줄로 답하는 이동. 2026-12-19 실서버의 서양이동 응답은 "특수한 힘에 의하여
+// 당신은 서양지역으로 옮겨 집니다."와 상태 줄뿐이었다. 한국이동은 확인하지 못했다. 거절은
+// 웹 모노로그 전송 쪽이 먼저 가리므로 상태 줄까지 온 어떤 응답이든 받고 봐로 도착을 확인한다.
+export const teleports = ["서양이동", "한국이동"];
+export const moved = /옮겨\s*집니다|\[\d+,\d+,\d+\]/;
 export const arrival = /출구는 [가-힣 ]+ 쪽[\s\S]*?\[\d+,\d+,\d+\]/;
 export function roomKeyOf(text = "") {
   const exits = [...text.matchAll(/출구는 ([가-힣 ]+) 쪽/g)].at(-1);
