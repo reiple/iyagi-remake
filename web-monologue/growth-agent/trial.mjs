@@ -32,8 +32,16 @@ export function settingNumber(name, value) {
   if (!Number.isSafeInteger(no) || no < 0) throw Error(name + " 설정 오류");
   return no;
 }
-export function lapGaps(stats) {
-  const gaps = resourceGaps(stats).filter((gap) => !/이동력|포만감/.test(gap));
+// 마녀촌은 오번 몫을 남기며 118방을 돌아야 해서 정신력이 이만큼 찬 뒤 떠난다. 시험 5번은 광장에서
+// 70%로 떠나 최저 674/5,800까지 내려갔다.
+export const witchStartMp = 0.9;
+// full이면 마녀촌 출발 기준(정신력 witchStartMp)을 쓴다.
+export function lapGaps(stats, full = false) {
+  const gaps = resourceGaps(stats).filter(
+    (gap) => !/이동력|포만감/.test(gap) && !(full && /정신력/.test(gap)),
+  );
+  if (full && !(stats.mp?.max > 0 && stats.mp.current >= stats.mp.max * witchStartMp))
+    gaps.push("정신력 " + Math.round(witchStartMp * 100) + "%");
   const movement = Math.min(startMovement, stats.movement.max * 0.8);
   if (stats.movement.current < movement) gaps.push("이동력 " + movement);
   if (!(stats.fullness >= startFullness)) gaps.push("포만감 " + startFullness);
