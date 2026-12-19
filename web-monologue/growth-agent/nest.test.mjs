@@ -396,7 +396,7 @@ test("방 화면에서 사용자, 몹, 물건, 모르는 줄을 가린다", () =
         "\n\n[2860,3950,590] " +
         after,
     );
-  const none = { users: [], strange: [], mob: false, attacked: false };
+  const none = { users: [], userLines: [], strange: [], mob: false, attacked: false };
   // 출구 앞의 설명은 보지 않는다.
   assert.deepEqual(room([]), none);
   assert.deepEqual(room([" *티셔츠"]), none);
@@ -410,10 +410,15 @@ test("방 화면에서 사용자, 몹, 물건, 모르는 줄을 가린다", () =
   assert.deepEqual(room(["나비가 서 있다.", "거대개미가 있다."]), {
     ...none,
     users: ["나비"],
+    userLines: ["나비가 서 있다."],
     mob: true,
   });
   assert.deepEqual(room(["나비가 거대나방을 업고 서 있다."]).users, ["나비"]);
-  assert.deepEqual(room(["나비가 거대나방을 공격하고 있다!"]), { ...none, users: ["나비"] });
+  assert.deepEqual(room(["나비가 거대나방을 공격하고 있다!"]), {
+    ...none,
+    users: ["나비"],
+    userLines: ["나비가 거대나방을 공격하고 있다!"],
+  });
   assert.equal(room(["거대나방이 나비를 공격하고 있다!"]).mob, false);
   assert.deepEqual(room(["이상한 벌레가 있다."]).strange, ["이상한 벌레가 있다."]);
   // 상태 줄 뒤에 이어진 다른 출력은 방에 있는 줄이 아니다. 새로 들어온 사용자만 본다.

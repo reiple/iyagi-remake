@@ -1775,6 +1775,13 @@ async function main() {
           async (dir, n) => {
             trial.fights++;
             status(dir + " 이동 중 전투 · 멸겁화로 대응 " + n);
+            // 사용자로 센 방을 떠나다 덤벼든 것은 그 방의 몹이다.
+            const here = (trial.path?.rooms.length ?? 0) - 1;
+            if (trial.witch && trial.crowdedAt != null && trial.crowdedAt === here) {
+              trial.crowded = Math.max(0, (trial.crowded ?? 0) - 1);
+              trial.crowdedAt = null;
+              status("사용자로 본 대상이 먼저 덤빈 몹 · 사용자 겹침에서 뺌");
+            }
             await brawl(send);
           },
           keyOf,
@@ -1945,8 +1952,12 @@ async function main() {
   // 마녀촌 방 화면. 공격하지 않을 숙요마장·하급악마가 보이면 shunned에 남긴다.
   // 모르는 줄은 새 몹 이름을 모으려고 방마다 중복 없이 모두 결과에 남긴다.
   const witchRoom = (reply) => {
-    const view = { ...readView(reply, witchMobs), shunned: witchMap.shunned(reply) };
-    noteStrange(memory.trial, view.strange);
+    const { trial } = memory;
+    const view = {
+      ...readView(reply, witchMobs, Object.keys(trial?.mobs ?? {})),
+      shunned: witchMap.shunned(reply),
+    };
+    noteStrange(trial, view.strange);
     return view;
   };
   async function witchFight(send, view) {
@@ -2044,14 +2055,20 @@ async function main() {
         if (avoided) {
           trial.dodged++;
           noteStrange(trial, avoided.strange);
+          // 사용자로 본 줄 원문은 다음 시험에서 원인을 볼 수 있게 결과와 상태에 남긴다.
+          trial.users ??= [];
+          for (const line of avoided.userLines)
+            if (!trial.users.includes(line)) trial.users.push(line);
           status(
             avoided.users.length
-              ? "다른 사용자 확인 · 공격하지 않고 지나가기"
+              ? "다른 사용자 확인 · 공격하지 않고 지나가기 · " + avoided.userLines.join(" / ")
               : "모르는 대상 확인 · 공격하지 않고 지나가기",
           );
         }
-        // 모르는 대상은 사용자 겹침으로 세지 않는다.
+        // 모르는 대상은 사용자 겹침으로 세지 않는다. 떠날 때 먼저 덤비면 몹이었던 것으로 보고
+        // 겹침에서 뺀다(trialMover).
         trial.crowded = avoided?.users.length ? (trial.crowded ?? 0) + 1 : 0;
+        trial.crowdedAt = avoided?.users.length ? n : null;
         save(state, memory);
         if (n < witchMap.end && trial.crowded >= maxCrowded)
           return turnBack(`다른 사용자와 ${maxCrowded}곳 연속 겹침`);
