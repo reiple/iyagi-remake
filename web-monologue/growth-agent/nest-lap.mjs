@@ -22,9 +22,18 @@ function mobOf(line, mob = nestMob) {
 // 방 화면에서 출구 안내와 상태 줄 사이의 사람·몹·물건 줄을 가린다. 물건 줄은 *로 시작한다.
 // users와 strange가 모두 비어 있을 때만 공격해도 된다. names는 공격할 몹 이름이고 기본은 벌레둥지다.
 // 마녀촌처럼 몹 종류에 따라 기술을 바꾸는 곳을 위해 본 몹 이름을 found에 남긴다.
-export function readView(reply, names) {
+// known은 그 회차에 이미 싸운 몹 이름이다. 공격 목록이나 known의 이름이 주어인 줄은 사용자로
+// 세지 않는다. 사용자로 본 줄 원문은 userLines에 남긴다.
+export function readView(reply, names, known = []) {
   const mob = names ? pattern(names) : nestMob;
   const isMob = (line) => !!mobOf(line, mob);
+  const roster = [...(names ?? mobs), ...known];
+  const byMob = (line) =>
+    roster.some((name) => new RegExp(`(?:^| )${name}(?:들)?(?:이|가) `).test(line));
+  const user = (line) => {
+    view.users.push(subject(line) ?? line);
+    view.userLines.push(line.slice(0, 120));
+  };
   // 화면은 마지막 제목(<<)부터다. 마녀촌 가는 숲 방처럼 제목이 없으면 마지막 출구 줄 앞의
   // 상태 줄 뒤부터 본다.
   const exit = reply.lastIndexOf("출구는 ");
@@ -39,17 +48,26 @@ export function readView(reply, names) {
   const end = vitals.exec(block)?.index ?? block.length;
   const lines = block.slice(0, end).split("\n");
   const last = lines.findLastIndex((line) => /출구는 |갈수 있는 곳은 /.test(line));
-  const view = { users: [], strange: [], mob: false, attacked: false, ...(names && { found: [] }) };
+  const view = {
+    users: [],
+    userLines: [],
+    strange: [],
+    mob: false,
+    attacked: false,
+    ...(names && { found: [] }),
+  };
   for (const raw of last < 0 ? [] : lines.slice(last + 1)) {
     const line = raw.trim();
     // 출구 옆의 나침반 그림(".|.", "...")처럼 글자가 없는 줄은 건너뛴다.
     if (!/[가-힣A-Za-z0-9]/.test(line) || line.startsWith("*")) continue;
+    // "8개의 천공의방열쇠", "구멍"처럼 문장이 아닌 줄은 물건이나 출구라 무시한다(2026-12-19
+    // 실서버 마녀촌). 사람과 몹의 줄은 "…다."로 끝난다.
+    if (!/[다요][.!]?$/.test(line)) continue;
     const name = mobOf(line, mob);
     if (name) {
       view.mob = true;
       if (view.found && !view.found.includes(name)) view.found.push(name);
-    } else if (standing.test(line) && !line.includes("당신을"))
-      view.users.push(subject(line) ?? line);
+    } else if (standing.test(line) && !line.includes("당신을") && !byMob(line)) user(line);
     else {
       // "…이 당신을 공격하고 있다"는 사용자가 아니라 먼저 덤빈 모르는 몹이다.
       if (/당신을 [^\n]*공격하고 있다/.test(line)) view.attacked = true;
@@ -64,7 +82,9 @@ export function readView(reply, names) {
     const who = subject(line);
     if (who && view.strange.some((seen) => new RegExp(`(?:^| )${who}(?:이|가) `).test(seen)))
       continue;
-    view.users.push(who ?? line);
+    // 돌아다니는 몹이 들어온 줄도 사용자가 아니다.
+    if (byMob(line)) continue;
+    user(line);
   }
   // 먼저 덤빈 몹의 문구는 방 이름보다 앞에 나오기도 한다.
   view.attacked ||= attackedBy(reply, view.users);

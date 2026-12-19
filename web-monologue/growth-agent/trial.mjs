@@ -315,6 +315,7 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
     kills: r.kills,
     dodged: r.dodged,
     strange: r.strange,
+    ...(r.users?.length && { users: r.users }),
     lowHp: r.lowHp,
     maxHp: r.maxHp,
   };
@@ -460,6 +461,7 @@ export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) 
       dodged: trial.dodged,
       strange: trial.strange,
     }),
+    ...(trial.witch && { users: trial.users ?? [] }),
     ...(trial.nest && { restMinutes: trial.restMs / 60_000 }),
     ...(trial.witch && { assists: trial.assists }),
     kills: trial.kills,
@@ -533,6 +535,7 @@ export function trialSummary(trial) {
         ]),
     ...(r.assists ? ["삼매신수 " + fmt(r.assists) + "회"] : []),
     ...(r.strange?.length ? ["모르는 줄 " + r.strange.map((x) => "“" + x + "”").join(", ")] : []),
+    ...(r.users?.length ? ["사용자로 본 줄 " + r.users.map((x) => "“" + x + "”").join(", ")] : []),
     "몹 " + (r.mobs.join(", ") || "미확인"),
     "멸겁화 " +
       (r.damage

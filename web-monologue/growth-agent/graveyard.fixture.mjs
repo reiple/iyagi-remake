@@ -53,7 +53,8 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //     witchHurtAt: 마녀촌 안의 이 이동 뒤 체력이 낮다. koreaView: 한국이동 응답에 방 화면이 온다(기본은
 //     서양이동처럼 한 줄뿐). koreaTo: 숲속의 공터에서 한국이동으로
 //     가는 방(기본 광장 서쪽). forestBite: 마녀촌 길의 이 번호 방에 처음 들어가면 흡혈박쥐가 덤빈다.
-//     roadHurtAt: 마녀촌 길의 이 번호 방에 들어가면 체력이 낮다.
+//     roadHurtAt: 마녀촌 길의 이 번호 방에 들어가면 체력이 낮다. grabOnLeave { 방: 몹 } 그 방을
+//     처음 떠나려 하면 그 몹이 덤빈다.
 //   배고픔: starve { at } 둥지 안 이 이동에서 포만감 0, 정신력 100이 되고 먹기 전까지 정신력이
 //     차지 않으며 멸겁화는 "정신력이 모자라"로 거절된다. doubleBag { 음식: 개수 } 더블백에 든 음식.
 //     foodSize: 닭고기·개떡 하나의 포만감(기본 10).
@@ -546,6 +547,11 @@ export function world(options = {}, saved) {
         ? clinicStep[1]
         : (rooms[state.at].go?.[cmd] ?? rooms[state.at].exits[cmd]);
     if (!/^(?:동|서|남|북|나가는길|광장|밖)$/.test(cmd) && !next) return "";
+    // 사용자처럼 보이던 몹이 처음 떠날 때 덤벼든다.
+    if (options.grabOnLeave?.[state.at] && !state.grabbed?.includes(state.at)) {
+      (state.grabbed ??= []).push(state.at);
+      state.fighting = options.grabOnLeave[state.at];
+    }
     if (state.fighting) return "전투중엔 움직일수 없습니다!\n";
     const said = rooms[state.at].say?.[cmd] ?? "";
     const quiet = !!rooms[state.at].quiet?.includes(cmd);

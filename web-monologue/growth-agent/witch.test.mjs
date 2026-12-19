@@ -38,11 +38,9 @@ test("마녀촌 길은 원본 방목록과 같고 한 바퀴는 118방에서 몹
 });
 
 test("좀비·흑마법사에는 삼매신수를 쓰고, 모르는 몹과 하급악마는 공격 대상에서 뺀다", () => {
-  assert.deepEqual(map.mobList(""), ["좀비", "흑마법사", "비단뱀"]);
+  assert.deepEqual(map.mobList(""), map.mobs);
   assert.deepEqual(map.mobList("마녀, 하급악마 해골병사 bad"), [
-    "좀비",
-    "흑마법사",
-    "비단뱀",
+    ...map.mobs,
     "마녀",
     "해골병사",
   ]);
@@ -515,8 +513,8 @@ test("마녀촌을 먼저 다녀와도 묘지 시험 번호는 그대로라 묘�
 });
 
 test("비단뱀은 기본 공격 몹이고, 당신을 공격하는 모르는 몹이나 설명된 이름이 다시 들어온 줄은 사용자로 세지 않는다", () => {
-  assert.deepEqual(map.mobList(""), ["좀비", "흑마법사", "비단뱀"]);
-  assert.deepEqual(map.mobList("하급악마,숙요마장"), ["좀비", "흑마법사", "비단뱀"]);
+  assert(map.mobList("").includes("비단뱀"));
+  assert.deepEqual(map.mobList("하급악마,숙요마장"), map.mobs);
   const head = "<<  마녀촌 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n";
   const snake = readView(
     head + "징그럽게 또아리를 튼 채 비단뱀이 꿈틀거리고 있다.\n[1,2,3]",
@@ -576,4 +574,50 @@ test("마녀촌에서도 다른 사용자와 세 곳 연속 겹치면 일찍 돌
   const result = r.memory.trial.result;
   assert.equal(result.reason, "다른 사용자와 3곳 연속 겹침", r.out);
   assert.equal(result.home, true);
+});
+
+test("시험 4번의 몹을 공격 목록에 넣고, 몹이 주어인 줄과 그 회차에 싸운 몹은 사용자로 세지 않는다", () => {
+  for (const name of ["독도마뱀", "흡혈박쥐", "거대쥐", "먹깨비", "검은염소"])
+    assert(map.mobs.includes(name), name);
+  for (const name of ["순돌이", "파랑새", "하급악마", "숙요마장"]) assert(!map.mobs.includes(name), name);
+  const head = "<<  마녀촌 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n";
+  const names = map.mobList("");
+  const seen = readView(
+    head +
+      "독도마뱀이 기어다닌다.\n먹깨비가 날아 다닌다.\n파랑새가 작은 목소리로 지저귀고 있다.\n" +
+      "8개의 천공의방열쇠\n구멍\n[1,2,3]\n검은염소가 도착 했습니다.",
+    names,
+  );
+  assert.deepEqual(seen.found, ["독도마뱀", "먹깨비"]);
+  assert.deepEqual(seen.users, []);
+  // 물건과 출구 줄은 모르는 줄로 남기지 않는다.
+  assert.deepEqual(seen.strange, ["파랑새가 작은 목소리로 지저귀고 있다."]);
+  // 몹이 다른 대상을 치는 줄은 사용자가 아니다.
+  const busy = readView(head + "흡혈박쥐가 순돌이를 공격하고 있다!\n[1,2,3]", names);
+  assert.deepEqual(busy.users, []);
+  // 목록에 없어도 그 회차에 싸운 몹이면 사용자가 아니다.
+  const wolf = head + "늑대인간이 서 있다.\n[1,2,3]\n늑대인간이 도착 했습니다.";
+  assert.deepEqual(readView(wolf, names, ["늑대인간"]).users, []);
+  const user = readView(wolf, names);
+  assert.deepEqual(user.users, ["늑대인간", "늑대인간"]);
+  assert.deepEqual(user.userLines, ["늑대인간이 서 있다.", "늑대인간이 도착 했습니다."]);
+});
+
+test("사용자로 본 방을 떠나다 그 대상이 덤비면 겹침에서 빼고, 사용자로 본 줄은 결과에 남긴다", () => {
+  const rooms = stopRooms(4);
+  const visitors = {};
+  const grabOnLeave = {};
+  rooms.forEach((room, i) => {
+    visitors[room] = `괴물${i}이 서 있다.`;
+    if (i < 3) grabOnLeave[room] = `괴물${i}`;
+  });
+  const r = go({ world: { visitors, grabOnLeave } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.doesNotMatch(r.out, /연속 겹침/);
+  assert.match(r.out, /사용자로 본 대상이 먼저 덤빈 몹 · 사용자 겹침에서 뺌/);
+  assert.match(r.out, /다른 사용자 확인 · 공격하지 않고 지나가기 · 괴물0이 서 있다\./);
+  assert.deepEqual(result.users, rooms.map((_, i) => `괴물${i}이 서 있다.`));
+  // 덤비지 않은 사용자는 지금처럼 세지만 한 곳뿐이다.
+  assert.equal(r.memory.witch.result.users.length, 4);
 });
