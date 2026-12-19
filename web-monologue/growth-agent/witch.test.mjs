@@ -1,0 +1,451 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { graveyard, summit, village, witch, zones } from "./routes.mjs";
+import * as map from "./witch-map.mjs";
+import { readView } from "./nest-lap.mjs";
+import { runAgent } from "./agent.fixture.mjs";
+import { direct } from "./chat.mjs";
+import { recordWitch, witchDue, witchView } from "./trial.mjs";
+
+const source = fs.readFileSync(new URL("../OLD-UTF8/" + witch, import.meta.url), "utf8");
+const bundles = [...source.matchAll(/방목록\[\d+\] = "([^"]+)"/g)].map((m) =>
+  m[1].split("|").filter((x) => x !== ":"),
+);
+const isMove = (cmd) => /^(?:동|서|남|북|서양이동|샛길|마녀촌)$/.test(cmd);
+const count = (list, cmd) => list.filter((x) => x === cmd).length;
+
+test("마녀촌 길은 원본 방목록과 같고 한 바퀴는 118방에서 몹을 찾는다", () => {
+  assert.equal(bundles.length, 130);
+  assert.deepEqual(zones[witch].outward, bundles.slice(0, 12).flat());
+  assert.deepEqual(zones[witch].bundles, bundles.slice(12));
+  // 방목록[24]의 ":" 하나만 이동이 아니어서 뺐다.
+  assert.equal(source.match(/\|:"/g).length, 1);
+  assert.deepEqual([map.west, map.gate, map.end], [2, 24, 24 + 226]);
+  assert.equal(Object.keys(map.stops).length, 118);
+  assert.equal(map.stops[map.gate + 2], 1);
+  assert.equal(map.stops[map.end], 118);
+  assert.deepEqual([map.reached(map.gate), map.reached(map.gate + 2), map.reached(map.end)], [0, 1, 118]);
+  // 원본 길을 격자로 따라가면 끝 방이 마녀촌 첫 방 자리다(되돌이방번호 12).
+  let x = 0,
+    y = 0;
+  for (const dir of zones[witch].loop) {
+    x += (dir === "동") - (dir === "서");
+    y += (dir === "북") - (dir === "남");
+  }
+  assert.deepEqual([x, y], [0, 0]);
+});
+
+test("좀비·흑마법사에는 삼매신수를 쓰고, 모르는 몹과 하급악마는 공격 대상에서 뺀다", () => {
+  assert.deepEqual(map.mobList(""), ["좀비", "흑마법사"]);
+  assert.deepEqual(map.mobList("마녀, 하급악마 해골병사 bad"), [
+    "좀비",
+    "흑마법사",
+    "마녀",
+    "해골병사",
+  ]);
+  assert.equal(map.skillFor(["마녀", "흑마법사"]), "삼매신수");
+  assert.equal(map.skillFor(["마녀"]), "멸겁화");
+  const view = readView(
+    "<<  마녀촌 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n좀비가 있다.\n하급악마가 있다.\n[1,2,3]",
+    map.mobList("하급악마"),
+  );
+  assert.deepEqual(view.found, ["좀비"]);
+  assert.deepEqual(view.strange, ["하급악마가 있다."]);
+  // 벌레둥지는 지금처럼 읽는다.
+  assert.equal(readView("<<  벌레둥지 >>\n출구는 북 쪽\n거대개미가 있다.\n[1,2,3]").mob, true);
+});
+
+// 2026-12-19 실서버의 방. 숲 방에는 제목 줄이 없다.
+const wood = {
+  침엽수림: "하늘을 찌를 듯 빽빽하게 솟아있는 침엽수림이다.",
+  숲속: "울창하게 우거져 햇빛마저 들어오지 않는 숲 속이다.",
+};
+const keys = {
+  0: "광 장/동 서 남 북/승강기 게시판",
+  1: "광 장/동 서/치료소",
+  2: "숲속의 공터/서/",
+  3: wood.침엽수림 + "/동 서 남/",
+  4: wood.숲속 + "/동 북/",
+  5: wood.침엽수림 + "/동 남 북/",
+};
+const rooms = [
+  { dir: "", key: keys[0] },
+  { dir: "서", key: keys[1] },
+  { dir: "서양이동", key: keys[2] },
+  { dir: "서", key: keys[3] },
+  { dir: "서", key: keys[4] },
+  { dir: "북", key: keys[5] },
+];
+
+test("숲 방은 제목 줄이 없어 출구 바로 위의 설명 줄로 구분하고, 출구와 상태 줄로 도착을 확인한다", () => {
+  const moved =
+    "[2860,3950,640] 서양이동\n특수한 힘에 의하여 당신은 서양지역으로 옮겨 집니다.\n" +
+    "<<  숲속의 공터 >>\n-O- 출구는 서 쪽으로 길게 이어져 있다.\n*한국전송기 *안내판\n" +
+    "이반교수가 서 있다.\n[2860,3950,640] ";
+  assert.equal(map.roomKeyOf(moved), keys[2]);
+  // 앞 화면에 제목이 있어도 상태 줄 뒤의 제목 없는 방을 읽는다.
+  const forest = moved + "서\n" + wood.침엽수림 + "\n-O- 출구는 동 서 남 쪽으로 길게 이어져 있다.\n[2860,3950,640] ";
+  assert.equal(map.roomKeyOf(forest), keys[3]);
+  assert.match(forest.slice(moved.length), map.arrival);
+  assert.doesNotMatch("서\n" + wood.침엽수림 + "\n", map.arrival);
+  const gate =
+    "<<  마녀촌 입구 >>\n-O- 출구는 서 남 쪽으로 길게 이어져 있다.\n... 갈수 있는 곳은 마녀촌 이다.\n" +
+    "마계의 대장군 숙요마장이 서 있다.\n[1,2,3]";
+  assert.equal(map.roomKeyOf(gate), "마녀촌 입구/서 남/마녀촌");
+  assert(map.matchesSeen(23, map.roomKeyOf(gate)));
+  assert.deepEqual(map.shunned(gate), ["숙요마장"]);
+  assert.equal(map.roomKeyOf("출구 없는 화면\n[1,2,3]"), null);
+  // 제목 없는 방에서도 먼저 덤빈 몹과 물건을 가린다.
+  const bite = readView(
+    forest + "북\n당신을 보자, 흡혈박쥐가 갑자기 당신을 사정없이 공격한다!\n" + wood.숲속 +
+      "\n-O- 출구는 동 남 쪽으로 길게 이어져 있다.\n흡혈박쥐가 있다.\n*안내판\n[1,2,3]",
+    map.mobList(""),
+  );
+  assert.equal(bite.attacked, true);
+  assert.deepEqual(bite.users, []);
+});
+
+test("확인된 길: 숲 방은 되짚고 숲속의 공터에서 한국이동, 마녀촌 입구부터는 걷지 않는다", () => {
+  const learned = { keys: { ...keys }, links: [] };
+  const best = new map.Chart(learned).home();
+  assert.equal(best[1].dir, "동");
+  assert.equal(best[2].dir, "한국이동");
+  assert.deepEqual([best[5].dir, best[5].to], ["남", "4"]);
+  assert.deepEqual([best[3].dir, best[3].to], ["동", "2"]);
+  // 마녀촌 입구(23)의 남쪽은 22번이 아니라 숲으로 가는길(24)에서도 걸어갈 길이 없다.
+  const inner = { keys: { ...learned.keys, 23: "마녀촌 입구/서 남/마녀촌", 24: "숲으로 가는길/동 북/숲" } };
+  const far = new map.Chart(inner).home();
+  assert.equal(far[23], undefined);
+  assert.equal(far[24], undefined);
+  assert.deepEqual(map.confirmed.links.at(-1), [24, "숲", 23]);
+  // 한 방향 통로를 찾으면 그 이동만 빼고 되짚는다.
+  const oneWay = { links: [], oneWay: [2] };
+  assert.equal(new map.Chart(learned, {}, oneWay).home()[3], undefined);
+  // 지금 방에 그 출구가 보이지 않으면 쓰지 않는다.
+  const blind = { keys: { ...keys, 3: wood.침엽수림 + "/서 남/" }, links: [] };
+  assert.equal(new map.Chart(blind).home()[3], undefined);
+});
+
+test("숲 방에서는 걸어서, 한국이동이 광장에 닿아도 돌아온 것으로 보고, 마녀촌 안에서는 오번을 알린다", async () => {
+  const learned = { keys: {}, links: [] };
+  const inside = [...rooms, { dir: "동", key: "숲 속/서 북/" }];
+  const far = new map.Homeward(learned, map.Homeward.locate(inside.slice(0, 3), null, null));
+  far.state.at = ["24"];
+  assert.equal(far.walkable(), false);
+  assert.throws(() => far.plan(), map.NeedRecall);
+  map.learn(learned, rooms);
+  for (const square of [true, false]) {
+    const walk = new map.Homeward(learned, map.Homeward.locate(rooms, null, null));
+    assert.equal(walk.walkable(), true);
+    const sent = [];
+    const answer = { 봐: keys[5], 남: keys[4], 한국이동: square ? keys[0] : keys[1] };
+    let at = 4;
+    const way = await walk.home(async (dir) => {
+      sent.push(dir);
+      if (dir === "동") return keys[at === 2 ? 0 : --at];
+      return answer[dir];
+    });
+    assert.deepEqual(sent, ["봐", "남", "동", "동", "한국이동", ...(square ? [] : ["동"])]);
+    assert.equal(walk.state.at[0], "0");
+    assert.equal(way, "확인된 길");
+  }
+});
+
+test("지나온 방을 남기고 실서버 기록이나 원본 길과 다르면 그 번호에서 멈춘다", () => {
+  const learned = { keys: {}, links: [] };
+  assert.equal(map.learn(learned, rooms), null);
+  assert.equal(learned.keys[3], keys[3]);
+  assert.equal(learned.keys[0], undefined);
+  assert.equal(map.learn(learned, [...rooms.slice(0, 2), { dir: "서양이동", key: "다른 곳/서/" }]), 2);
+  assert.equal(map.learn(learned, [rooms[0], { dir: "동", key: keys[1] }]), 1);
+  assert.equal(map.learn(learned, [{ dir: "", key: "아무 방/동/" }]), 0);
+  // 처음 가 보는 방이어도 실서버에서 본 출구와 다르면 멈춘다.
+  const fresh = { keys: {}, links: [] };
+  assert.equal(map.learn(fresh, [...rooms.slice(0, 3), { dir: "서", key: wood.침엽수림 + "/동 서/" }]), 3);
+  map.forget(learned, 2);
+  assert.deepEqual(Object.keys(learned.keys), ["1"]);
+});
+
+const stats = { 민첩성: 240, 정확도: 180, 레벨: 130 };
+const ready = {
+  missions: { "1-4": "완료" },
+  banner: { state: "착용 명령 보냄" },
+  prices: { 십이지신술: { value: 31 } },
+  witch: {},
+};
+const view = (no, hunt, memory = ready, s = stats, now) =>
+  witchView(no, hunt, memory, summit, s, now);
+
+test("마녀촌은 진입 조건과 오번 준비를 확인하고, 시험은 번호마다 한 번, 주 사냥은 완주 뒤에만 한다", () => {
+  assert.equal(view(0, 0).label, "꺼짐");
+  assert.equal(witchDue(0, 0, ready, summit, stats), null);
+  assert.equal(view(1, 0).label, "대기");
+  assert.equal(witchDue(1, 0, ready, summit, stats), "witch");
+  assert.equal(view(1, 0, ready, { ...stats, 레벨: 129 }).reason, "레벨 130");
+  assert.equal(view(1, 0, ready, { ...stats, 민첩성: 239 }).reason, "민첩성 240");
+  assert.match(view(1, 0, { ...ready, missions: {} }).reason, /임무 1-4/);
+  assert.match(view(1, 0, { ...ready, banner: { state: "보류" } }).reason, /십이지번/);
+  assert.match(view(1, 0, { ...ready, prices: {} }).reason, /십이지신술 31/);
+  assert.equal(witchView(1, 0, ready, village, stats).label, "조건 미달");
+  const done = { ...ready, witch: { no: 1 } };
+  assert.equal(view(1, 0, done).label, "시험 마침");
+  assert.equal(view(1, 1, done).label, "시험 필요");
+  assert.equal(witchDue(1, 1, done, summit, stats), null);
+  const proven = { ...ready, witch: { no: 1, proof: { at: 0 } } };
+  assert.equal(witchDue(1, 1, proven, summit, stats), "witchHunt");
+  // 새 시험 번호가 먼저다.
+  assert.equal(witchDue(2, 1, proven, summit, stats), "witch");
+  const held = { ...ready, witch: { holdAt: 1000, holdReason: "십이지번 없음" } };
+  assert.match(view(1, 0, held, stats, 2000).reason, /^십이지번 없음 · 30분/);
+  assert.equal(witchDue(1, 0, held, summit, stats, 2000), null);
+});
+
+test("회차 결과를 쌓고 연달아 두 번 실패하면 번호를 바꿀 때까지 쓰지 않는다", () => {
+  const book = {};
+  const run = (more = {}, result = {}) => ({
+    witch: "회차",
+    hunt: true,
+    ...more,
+    result: {
+      complete: true,
+      home: true,
+      returned: "오번",
+      reason: null,
+      minutes: 60,
+      totalMinutes: 62,
+      xp: 1_000_000,
+      xpPerHour: 1_000_000,
+      kills: 100,
+      dodged: 0,
+      strange: [],
+      lowHp: 2000,
+      maxHp: 2860,
+      endedAt: 1,
+      ...result,
+    },
+  });
+  recordWitch(book, run({ witch: 1, hunt: false }), 0, 10);
+  assert.deepEqual(book.proof, { at: 10, no: 1, hunt: false });
+  assert.equal(book.result.no, 1);
+  recordWitch(book, run({ fault: true }, { complete: false, reason: "체력 저하" }), 1, 20);
+  assert.equal(book.fails, 1);
+  recordWitch(book, run(), 1, 30);
+  assert.deepEqual([book.fails, book.laps], [0, 1]);
+  for (const at of [40, 50])
+    recordWitch(book, run({ fault: true }, { complete: false, reason: "체력 저하" }), 1, at);
+  assert.equal(book.stopped, 1);
+  assert.equal(view(0, 1, { ...ready, witch: book }).label, "중지");
+  assert.deepEqual(book.total, { runs: 5, xp: 5_000_000, minutes: 300 });
+  assert.equal(view(0, 1, { ...ready, witch: book }).rate, 1_000_000);
+  assert.equal(book.runs[0].reason, "체력 저하");
+});
+
+// 수련 목표를 모두 채우고 십이지번을 가진 캐릭터. 묘지 시험은 하지 않는다.
+const go = (scenario = {}, extra = {}) =>
+  runAgent(
+    {
+      minutes: 75,
+      ...scenario,
+      world: { ...scenario.world, start: { ownBanner: true, ...scenario.world?.start } },
+    },
+    { trial: "0", witch: "1", ...extra },
+  );
+// 마녀촌에 다녀온 명령. 십이지번을 입은 뒤부터 첫 오번까지다.
+const trip = (r) => {
+  const from = r.sent.indexOf("십이지번 착용");
+  return r.sent.slice(from, r.sent.indexOf("전산학과 오번", from) + 1);
+};
+
+let trialRun;
+const proven = () => (trialRun ??= go());
+
+test("시험: 서양이동으로 가서 118방을 돌고 오번으로 광장에 돌아와 결과를 남긴 뒤 하던 사냥을 잇는다", () => {
+  const r = proven();
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.equal(result.home, true);
+  assert.equal(result.returned, "오번");
+  assert.equal(result.kills, 118);
+  assert.equal(result.xp, 1_180_000);
+  assert(result.minutes > 0 && result.xpPerHour > 0);
+  assert.deepEqual(result.mobs.toSorted(), ["좀비", "흑마법사"]);
+  // 원본 길을 빠짐없이 그대로 갔다.
+  const moves = trip(r).filter(isMove);
+  assert.deepEqual(moves, map.route);
+  // 원본처럼 118방에서만 몹을 찾고 좀비·흑마법사에는 삼매신수를 썼다.
+  assert.equal(count(trip(r), "귀신 쳐"), 118);
+  assert.equal(count(trip(r), "삼매신수"), 118);
+  assert.equal(count(trip(r), "멸겁화"), 0);
+  assert.equal(count(r.sent, "전산학과 오번"), 1);
+  // 십이지번을 소지품에서 확인하고 입은 뒤 떠났다.
+  const start = r.sent.indexOf("십이지번 착용");
+  assert.equal(r.sent[start - 1], "소지품");
+  assert(r.sent.indexOf("서양이동") > start);
+  // 시험 기록과 주 사냥에 쓸 완주 확인.
+  const book = r.memory.witch;
+  assert.equal(book.no, 1);
+  assert.equal(book.proof.no, 1);
+  assert.equal(book.result.complete, true);
+  assert.equal(book.runs.length, 1);
+  assert.equal(book.keys[map.gate] !== undefined, true);
+  assert.equal(book.stranded, undefined);
+  assert.match(r.out, /마녀촌 시험 결과 \{/);
+  assert.match(r.out, /마녀촌 한 바퀴 완료 · 광장 복귀 확인\(오번\) · 사냥 [\d.]+분 · 경험치 1,180,000/);
+  // 끝나면 산촌 사냥으로 돌아간다.
+  assert.equal(r.runs.at(-1)[0], summit);
+  assert.equal(r.snapshot.witch.label, "시험 마침");
+  assert.match(direct(r.snapshot, "마녀촌 결과는?"), /마녀촌 · 시험 마침.*마지막 시험 한 바퀴 완료 · 광장 복귀\(오번\) · 처치 118마리/);
+  // 명령은 350ms보다 촘촘하게 나가지 않는다.
+  for (let i = 1; i < r.timeline.length; i++)
+    assert(r.timeline[i][0] - r.timeline[i - 1][0] >= 350);
+});
+
+test("켜지 않으면 지금과 같이 마녀촌에 가지 않는다", () => {
+  const r = go({ minutes: 30 }, { witch: "0" });
+  assert(!r.sent.includes("서양이동"), r.out);
+  assert(!r.sent.includes("십이지번 착용"));
+  assert.equal(r.snapshot.witch.label, "꺼짐");
+  assert.equal(r.memory.witch.runs, undefined);
+  const compose = fs.readFileSync(new URL("./compose.yaml", import.meta.url), "utf8");
+  assert.match(compose, /WITCH_TRIAL: "\$\{WITCH_TRIAL:-0\}"/);
+  assert.match(compose, /WITCH_HUNT: "\$\{WITCH_HUNT:-0\}"/);
+  const docker = fs.readFileSync(new URL("./Dockerfile", import.meta.url), "utf8");
+  assert.match(docker, /witch-map\.mjs/);
+  // 완주 확인 없이 주 사냥만 켜도 가지 않는다.
+  const unproven = go({ minutes: 30 }, { witch: "0", witchHunt: "1" });
+  assert(!unproven.sent.includes("서양이동"), unproven.out);
+  assert.equal(unproven.snapshot.witch.label, "시험 필요");
+});
+
+test("주 사냥: 완주를 확인한 뒤에는 묘지 대신 마녀촌 회차를 반복한다", () => {
+  const r = runAgent(
+    { minutes: 200, world: { start: { ownBanner: true } } },
+    { trial: "0", hunt: "1", witch: "1", witchHunt: "1", memory: proven().memory },
+  );
+  const book = r.memory.witch;
+  assert(book.laps >= 2, r.out);
+  assert.equal(book.fails ?? 0, 0);
+  assert(book.runs.filter((x) => x.hunt && x.complete && x.home).length >= 2);
+  assert(!r.runs.some(([name]) => name === graveyard), r.out);
+  assert.match(r.out, /마녀촌 사냥 회차 시작/);
+  assert.match(r.out, /마녀촌 회차 결과 \{/);
+  assert.equal(r.snapshot.witch.hunt, true);
+  assert(r.snapshot.witch.rate > 0);
+  // 회차마다 광장에서 다시 십이지번을 입고 떠난다.
+  assert(count(r.sent, "십이지번 착용") >= 2);
+});
+
+test("모르는 몹, 하급악마, 숙요마장은 치지 않고 지나가며, WITCH_MOBS로 더한 몹은 멸겁화로 잡는다", () => {
+  const world = {
+    witchMobs: { "마녀촌 1,1": "마녀", "마녀촌 1,2": "하급악마", "마녀촌 0,3": "숙요마장" },
+  };
+  const skip = go({ world });
+  const result = skip.memory.trial.result;
+  assert.equal(result.complete, true, skip.out);
+  assert.equal(result.kills, 115);
+  assert.equal(result.dodged, 3);
+  assert.deepEqual(result.strange, ["마녀가 있다.", "하급악마 · 공격 금지", "숙요마장 · 공격 금지"]);
+  // WITCH_MOBS에 넣어도 하급악마와 숙요마장에게는 공격 명령을 보내지 않는다.
+  const added = go({ world }, { witchMobs: "마녀,하급악마,숙요마장" });
+  const more = added.memory.trial.result;
+  assert.equal(more.kills, 116, added.out);
+  assert.equal(more.dodged, 2);
+  assert.deepEqual(more.strange, ["하급악마 · 공격 금지", "숙요마장 · 공격 금지"]);
+  assert(count(trip(added), "멸겁화") >= 1);
+  for (const r of [skip, added]) {
+    const struck = r.saved.game.struck;
+    assert(struck.includes("마녀촌 1,1") === (r === added));
+    for (const room of ["마녀촌 1,2", "마녀촌 0,3", "마녀촌 입구"]) assert(!struck.includes(room), room);
+  }
+});
+
+test("마녀촌 입구의 숙요마장은 치지 않고, 숲 방에서 먼저 덤빈 몹은 잡고 지나간다", () => {
+  const r = go({ world: { forestBite: 18 } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  // 마녀촌 안 118마리와, 숲 방 18번에서 덤빈 흡혈박쥐를 멸겁화로 잡았다.
+  assert.equal(result.kills, 119);
+  const sent = trip(r);
+  assert(count(sent.slice(0, sent.indexOf("샛길")), "멸겁화") >= 1, sent.join(","));
+  assert(!r.saved.game.struck.includes("마녀촌 입구"));
+  // 가는 길은 실서버에서 본 방과 같아 그대로 남았다.
+  const keys = r.memory.witch.keys;
+  for (const n of [1, 2, 3, 12, 22, 23, 24, 25]) assert(map.matchesSeen(n, keys[n]), n + " " + keys[n]);
+  assert.equal(keys[23], "마녀촌 입구/서 남/마녀촌");
+  assert.equal(keys[12], "나지막한 동산 같은 바위언덕이다./남 북/");
+});
+
+test("체력이 절반 아래로 떨어지면 새로 공격하지 않고 오번으로 돌아오며 주 사냥이면 실패로 센다", () => {
+  const r = runAgent(
+    { minutes: 75, world: { witchHurtAt: 30, start: { ownBanner: true } } },
+    { trial: "0", witch: "1", witchHunt: "1", memory: proven().memory },
+  );
+  const run = r.memory.witch.runs[0];
+  assert.equal(run.hunt, true, r.out);
+  assert.equal(run.complete, false);
+  assert.equal(run.home, true);
+  assert.equal(run.returned, "오번");
+  assert.match(run.reason, /^체력 저하 · 1200 < 1430/);
+  assert.equal(r.memory.witch.fails, 1);
+  assert(run.kills < 30);
+  // 체력이 떨어진 뒤로는 공격하지 않았다.
+  const sent = trip(r);
+  assert.equal(sent.at(-1), "전산학과 오번");
+  // 마녀촌으로 들어간 이동부터 30번째 이동에서 체력이 떨어졌다.
+  const moves = sent.filter(isMove).length;
+  assert.equal(moves, map.gate - 1 + 30);
+  const hurt = sent.findLastIndex(isMove);
+  assert(!sent.slice(hurt).includes("귀신 쳐"), sent.slice(hurt).join(","));
+});
+
+test("숲 방에서 멈추면 숲을 되짚고 숲속의 공터에서 한국이동으로 걸어 돌아온다", () => {
+  for (const koreaTo of [undefined, "광장"]) {
+    const r = go({ minutes: 30, world: { roadHurtAt: 10, koreaTo } });
+    const result = r.memory.trial.result;
+    assert.equal(result.complete, false, r.out);
+    assert.match(result.reason, /^체력 저하/);
+    assert.equal(result.home, true);
+    assert.equal(result.returned, "확인된 길");
+    assert(!r.sent.includes("전산학과 오번"), r.out);
+    const from = r.sent.lastIndexOf("봐", r.sent.indexOf("한국이동"));
+    const back = r.sent.slice(from + 1).filter((cmd) => /^(?:동|서|남|북|한국이동)$/.test(cmd));
+    // 10번 방에서 3번 방까지 온 길을 되짚고 한국이동, 광장 서쪽 방에 닿았으면 동쪽으로 간다.
+    const there = map.route.slice(2, 10).toReversed().map((dir) => ({ 동: "서", 서: "동", 남: "북", 북: "남" })[dir]);
+    assert.deepEqual(back, [...there, "한국이동", ...(koreaTo ? [] : ["동"])]);
+    assert.equal(r.room, "광장");
+  }
+});
+
+test("오번이 듣지 않으면 십이지번을 다시 입고 다시 부르며, 삼매신수를 모르면 멸겁화로 잡는다", () => {
+  // 멸겁화는 정신력이 더 들어 회복을 더 기다린다.
+  const r = go({ minutes: 150, world: { recallFail: 1, noAssist: true } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.equal(result.home, true);
+  assert.equal(result.kills, 118);
+  assert.equal(count(r.sent, "삼매신수"), 1);
+  assert(count(r.sent, "멸겁화") >= 118);
+  const calls = r.sent.flatMap((cmd, n) => (cmd === "전산학과 오번" ? [n] : []));
+  assert.equal(calls.length, 2);
+  assert(r.sent.slice(calls[0], calls[1]).includes("십이지번 착용"), r.out);
+  assert.match(r.out, /오번 뒤 광장 미확인/);
+});
+
+test("원본 길의 출구가 보이지 않으면 거기서 멈추고 오번으로 돌아온다", () => {
+  const r = go({ minutes: 40, world: { witchSealed: "30 동" } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, false, r.out);
+  assert.match(result.reason, /^동 출구 없음/);
+  assert.equal(result.home, true);
+  assert.equal(result.returned, "오번");
+  assert(result.minutes > 0);
+  assert.equal(trip(r).filter(isMove).length, 30);
+});
+
+test("마녀촌을 먼저 다녀와도 묘지 시험 번호는 그대로라 묘지 시험도 한다", () => {
+  const r = go({ minutes: 110 }, { trial: "1" });
+  assert.equal(r.memory.witch.result?.complete, true, r.out);
+  assert.equal(r.memory.graveyard.proof?.no, 1, r.out);
+  assert.equal(r.memory.trial.no, 1);
+});
