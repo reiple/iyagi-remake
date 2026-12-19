@@ -5,6 +5,7 @@ import { graveyard, summit, village, witch, zones } from "./routes.mjs";
 import * as map from "./witch-map.mjs";
 import { readView } from "./nest-lap.mjs";
 import { runAgent } from "./agent.fixture.mjs";
+import { world } from "./graveyard.fixture.mjs";
 import { direct } from "./chat.mjs";
 import { recordWitch, witchDue, witchView } from "./trial.mjs";
 
@@ -412,8 +413,9 @@ test("체력이 절반 아래로 떨어지면 새로 공격하지 않고 오번�
 });
 
 test("숲 방에서 멈추면 숲을 되짚고 숲속의 공터에서 한국이동으로 걸어 돌아온다", () => {
-  for (const koreaTo of [undefined, "광장"]) {
-    const r = go({ minutes: 30, world: { roadHurtAt: 10, koreaTo } });
+  // 한국이동의 응답은 확인하지 못했다. 한 줄뿐이든 방 화면까지 오든 돌아온다.
+  for (const [koreaTo, koreaView] of [[undefined, false], ["광장", false], [undefined, true]]) {
+    const r = go({ minutes: 30, world: { roadHurtAt: 10, koreaTo, koreaView } });
     const result = r.memory.trial.result;
     assert.equal(result.complete, false, r.out);
     assert.match(result.reason, /^체력 저하/);
@@ -426,7 +428,24 @@ test("숲 방에서 멈추면 숲을 되짚고 숲속의 공터에서 한국이�
     const there = map.route.slice(2, 10).toReversed().map((dir) => ({ 동: "서", 서: "동", 남: "북", 북: "남" })[dir]);
     assert.deepEqual(back, [...there, "한국이동", ...(koreaTo ? [] : ["동"])]);
     assert.equal(r.room, "광장");
+    // 한 줄뿐이면 봐로 도착한 방을 확인하고, 방 화면이 오면 바로 다음 이동을 한다.
+    const korea = r.sent.indexOf("한국이동");
+    assert.equal(r.sent[korea + 1], koreaView ? "동" : "봐", r.sent.slice(korea, korea + 3).join(","));
   }
+});
+
+test("서양이동은 방 화면 없이 한 줄로 답하므로 그 문구를 받고 봐로 숲속의 공터를 확인한다", () => {
+  // 2026-12-19 실서버: "특수한 힘에 의하여 당신은 서양지역으로 옮겨 집니다." 뒤 상태 줄뿐이다.
+  const game = world();
+  game.state.at = "광장 서쪽";
+  const reply = game.reply("서양이동");
+  assert.match(reply, /^특수한 힘에 의하여 당신은 서양지역으로 옮겨 집니다\.\n/);
+  assert.doesNotMatch(reply, /출구는|<</);
+  assert.match(reply, map.moved);
+  assert.equal(map.roomKeyOf(game.reply("봐")), "숲속의 공터/서/");
+  const sent = trip(proven());
+  const west = sent.indexOf("서양이동");
+  assert.deepEqual(sent.slice(west, west + 3), ["서양이동", "봐", "서"]);
 });
 
 // 십이지번 준비가 보류로 남은 상태. 12/18 실서버에서 소지품이 가득 차 사지 못한 뒤 다시 보지 않았다.

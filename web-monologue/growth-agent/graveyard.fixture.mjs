@@ -50,7 +50,8 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   마녀촌: witchMobs { 방: 몹 } 그 방의 몹을 바꾼다(기본은 좀비와 흑마법사가 번갈아). noAssist면
 //     삼매신수를 모른다. recallFail: 처음 n번의 오번은 아무 일도 없다. unwear: 오번 한 번 뒤
 //     십이지번이 풀린다. witchSealed: "방 방향" 마녀촌 길의 이 출구가 보이지 않는다.
-//     witchHurtAt: 마녀촌 안의 이 이동 뒤 체력이 낮다. koreaTo: 숲속의 공터에서 한국이동으로
+//     witchHurtAt: 마녀촌 안의 이 이동 뒤 체력이 낮다. koreaView: 한국이동 응답에 방 화면이 온다(기본은
+//     서양이동처럼 한 줄뿐). koreaTo: 숲속의 공터에서 한국이동으로
 //     가는 방(기본 광장 서쪽). forestBite: 마녀촌 길의 이 번호 방에 처음 들어가면 흡혈박쥐가 덤빈다.
 //     roadHurtAt: 마녀촌 길의 이 번호 방에 들어가면 체력이 낮다.
 //   배고픔: starve { at } 둥지 안 이 이동에서 포만감 0, 정신력 100이 되고 먹기 전까지 정신력이
@@ -65,6 +66,7 @@ export function build({
   burrowTitles = {},
   witchSealed,
   koreaTo,
+  koreaView,
 } = {}) {
   const rooms = {
     광장: {
@@ -203,6 +205,11 @@ export function build({
   rooms["광장 서쪽"].go = { 서양이동: "숲속의 공터" };
   rooms["광장 서쪽"].say = { 서양이동: "특수한 힘에 의하여 당신은 서양지역으로 옮겨 집니다.\n" };
   rooms["숲속의 공터"].go = { 한국이동: koreaTo ?? "광장 서쪽" };
+  // 실서버의 서양이동은 방 화면 없이 이 한 줄과 상태 줄만 온다. 한국이동은 확인하지 못해
+  // 기본은 같은 모양으로 두고, koreaView면 도착한 방 화면까지 보인다.
+  rooms["숲속의 공터"].say = { 한국이동: "특수한 힘에 의하여 당신은 한국지역으로 옮겨 집니다.\n" };
+  rooms["광장 서쪽"].quiet = ["서양이동"];
+  if (!koreaView) rooms["숲속의 공터"].quiet = ["한국이동"];
   fill("광장 서쪽", witchSeen[1].exits);
   const forward = westward.slice(2, -2);
   for (const [i, dir] of forward.entries()) {
@@ -541,6 +548,7 @@ export function world(options = {}, saved) {
     if (!/^(?:동|서|남|북|나가는길|광장|밖)$/.test(cmd) && !next) return "";
     if (state.fighting) return "전투중엔 움직일수 없습니다!\n";
     const said = rooms[state.at].say?.[cmd] ?? "";
+    const quiet = !!rooms[state.at].quiet?.includes(cmd);
     if (!next) return "그 방향은 없습니다.\n";
     const burrow = [state.at, next].some((name) => name.startsWith("둥지"));
     const cost = burrow ? (options.stepCost ?? 0) : 0;
@@ -595,10 +603,12 @@ export function world(options = {}, saved) {
       fled +
       said +
       pang +
-      (ambush
+      (quiet
+        ? ""
+        : (ambush
         ? `당신을 보자, ${state.fighting}가 갑자기 당신을 사정없이 공격한다!\n`
         : "") +
-      show() +
+      show()) +
       (state.fighting && !ambush
         ? prompt() + state.fighting + "이 당신을 사정없이 공격한다!\n"
         : "")
