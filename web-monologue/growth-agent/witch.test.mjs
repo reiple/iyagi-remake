@@ -7,7 +7,7 @@ import { ownList, ownNames, readView } from "./nest-lap.mjs";
 import { runAgent } from "./agent.fixture.mjs";
 import { build, world } from "./graveyard.fixture.mjs";
 import { direct } from "./chat.mjs";
-import { recordWitch, witchDue, witchView } from "./trial.mjs";
+import { lapGaps, notMob, recordWitch, recoverable, track, witchDue, witchView } from "./trial.mjs";
 
 const source = fs.readFileSync(new URL("../OLD-UTF8/" + witch, import.meta.url), "utf8");
 const bundles = [...source.matchAll(/방목록\[\d+\] = "([^"]+)"/g)].map((m) =>
@@ -742,7 +742,7 @@ test("우리 캐릭터 이름 줄은 다른 사용자가 아니라 own으로 읽
   assert.deepEqual(ours.own, ["영문학과"]);
 });
 
-test("우리 캐릭터와 세 곳 넘게 겹쳐도 회차를 멈추지 않고 그 방만 싸우지 않고 지나가며 own으로 남긴다", () => {
+test("우리 캐릭터만 있는 방은 그냥 사냥하고, 겹침·비켜 간 방·모르는 줄에 세지 않고 own으로 남긴다", () => {
   const visitors = {};
   const rooms = stopRooms(4);
   visitors[rooms[0]] = "영문학과가 서 있다.";
@@ -754,16 +754,47 @@ test("우리 캐릭터와 세 곳 넘게 겹쳐도 회차를 멈추지 않고 �
   assert.equal(result.complete, true, r.out);
   assert.equal(result.home, true);
   assert.equal(result.dodged ?? 0, 0);
-  assert.equal(result.ownDodged, 4);
-  assert.equal(result.kills, 114);
+  assert.equal(result.kills, 118);
   assert.deepEqual(result.users ?? [], []);
+  assert.deepEqual(result.strange ?? [], []);
+  assert(!result.mobs.some((mob) => /학과|당신/.test(mob)), result.mobs.join(","));
   assert.deepEqual(
     [...new Set(result.own.map((x) => x.line ?? x))].length >= 3,
     true,
     JSON.stringify(result.own),
   );
-  for (const room of rooms) assert(!r.saved.game.struck.includes(room), room);
-  assert.match(r.out, /우리 캐릭터 확인/);
+  for (const room of rooms) assert(r.saved.game.struck.includes(room), room);
+  assert.doesNotMatch(r.out, /공격하지 않고 지나가기/);
+});
+
+test("우리 캐릭터의 싸움 줄과 '당신' 줄은 몹 이름이나 모르는 대상이 되지 않는다", () => {
+  // 2026-12-19 전산학과 17:31 회차: 싸움 줄에서 "영문학과", "당신"을 몹으로 모아, 그 이름이 주어인
+  // "영문학과가 서 있다."를 모르는 대상으로 보고 73방을 비켜 갔다.
+  const screen = (lines) =>
+    "<<  마녀촌 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n" + lines.join("\n") + "\n[1,2,3]";
+  const view = readView(
+    screen([
+      "좀비가 있다.",
+      "영문학과가 서 있다.",
+      "영문학과가 헤드리스를 공격하고 있다!",
+      "영문학과의 공격이 빗나갔다.",
+      "심리학과가 서 있다.",
+      "당신은 주위를 둘러봅니다.",
+    ]),
+    map.mobs,
+    ["영문학과", "심리학과", "당신"],
+  );
+  assert.deepEqual(view.strange, []);
+  assert.deepEqual(view.users, []);
+  assert.deepEqual(view.found, ["좀비"]);
+  assert.deepEqual(view.own, ["영문학과", "심리학과"]);
+  // 먼저 덤빈 몹 줄은 그대로 읽는다.
+  assert.equal(readView(screen(["이상한 놈이 당신을 공격하고 있다!"]), map.mobs).attacked, true);
+  // 시험 기록도 싸움 줄의 우리 캐릭터와 "당신"을 몹으로 세지 않는다.
+  const trial = { tail: "", mobs: {}, kills: 0, downs: 0, witch: 1, damage: { count: 0, sum: 0, min: null, max: null } };
+  track(trial, "영문학과의 공격이 빗나갔다.\n당신의 공격이 빗나갔다.\n좀비의 공격이 빗나갔다.\n");
+  assert.deepEqual(Object.keys(trial.mobs), ["좀비"]);
+  assert(notMob("심리학과") && notMob("당신") && notMob("전산학과") && !notMob("좀비"));
 });
 
 test("마녀촌에서 싸우다 체력이 기준 아래로 떨어지면 지나온 방으로 도망가고 오번으로 돌아온다", () => {
@@ -817,4 +848,94 @@ test("WITCH_START_DELAY 분만큼 에이전트 시작 뒤 첫 마녀촌 출발�
   assert.doesNotMatch(plain.out, /엇갈림/);
   const first = Date.parse(plain.out.split("\n")[0].split(" ")[0]);
   assert(at(plain.out, /한 바퀴 시험 사냥 시작/) - first < delayed);
+});
+
+test("마녀촌은 이동력도 최대치의 90%가 찬 뒤 떠난다", () => {
+  const stats = (movement) => ({
+    hp: { current: 2860, max: 2860 },
+    mp: { current: 3950, max: 3950 },
+    movement: { current: movement, max: 640 },
+    fullness: 80,
+  });
+  assert.deepEqual(lapGaps(stats(400), true), ["이동력 576"]);
+  assert.deepEqual(lapGaps(stats(576), true), []);
+  // 묘지·둥지 출발 기준은 그대로다.
+  assert.deepEqual(lapGaps(stats(400)), []);
+});
+
+test("회차 중 이동력이 낮으면 멈추지 않고 제자리에서 쉰 뒤 끝까지 돈다", () => {
+  const r = go({ world: { witchDrainAt: { at: 30, movement: 60 } } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.equal(result.kills, 118);
+  assert.match(r.out, /이동력 낮음 · 60 · 제자리에서 회복 뒤 계속/);
+  assert.doesNotMatch(r.out, /이동력 부족 · /);
+});
+
+test("오번이 자원 부족으로 거절되면 더 채운 뒤 다시 불러 돌아온다", () => {
+  const r = go({ world: { recallShort: 1 } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.equal(result.returned, "오번");
+  assert.equal(result.home, true);
+  assert.match(r.out, /오번 자원 부족/);
+  assert.equal(count(r.sent, "전산학과 오번"), 2);
+});
+
+test("이동 응답을 확인하지 못하면 현재 방을 다시 보고 위치를 복구해 잇는다", () => {
+  for (const witchLost of [
+    { at: 40 },
+    { at: 40, mode: "garble" },
+    { at: 40, executed: false },
+    { at: 40, executed: false, mode: "garble" },
+  ]) {
+    const r = go({ world: { witchLost } });
+    const result = r.memory.trial.result;
+    const label = JSON.stringify(witchLost);
+    assert.equal(result.complete, true, label + "\n" + r.out);
+    assert.equal(result.kills, 118, label);
+    assert.match(r.out, /현재 방을 다시 보고 위치 복구/, label);
+    assert.match(r.out, witchLost.executed === false ? /이동하지 않았음/ : /이동 확인 · 다음 방에서 계속/, label);
+    // 원본 길을 빠짐없이 갔다. 움직이지 않았으면 같은 이동을 한 번 더 보냈다.
+    const moves = trip(r).filter(isMove);
+    assert.equal(moves.length, map.route.length + (witchLost.executed === false ? 1 : 0), label);
+  }
+});
+
+test("광장에 돌아온 복구 가능한 중단은 실패로 세지 않고 보류 없이 다시 떠난다", () => {
+  assert(recoverable("이동력 회복 제한 시간 초과 · 40"));
+  assert(recoverable("동 응답 확인 실패"));
+  assert(recoverable("서 도착 방 미확인"));
+  assert(!recoverable("체력 저하 · 900 < 1430"));
+  assert(!recoverable("다른 사용자와 3곳 연속 겹침"));
+  const now = Date.parse("2026-12-19T18:00:00Z");
+  const ended = (reason, hunt = true) => ({
+    hunt,
+    witch: hunt ? "회차" : 2,
+    fault: true,
+    result: { endedAt: now, complete: false, home: true, returned: "오번", reason },
+  });
+  const book = { proof: { at: 0 }, no: 2 };
+  for (let n = 1; n <= 3; n++) {
+    const run = recordWitch(book, ended("이동력 회복 제한 시간 초과"), 1, now);
+    assert.equal(run.retry, n);
+    assert.equal(book.fails ?? 0, 0);
+    assert.equal(book.failedAt, undefined);
+  }
+
+  // 네 번째로 연달아 멈추면 보통 실패처럼 센다.
+  recordWitch(book, ended("동 응답 확인 실패"), 1, now);
+  assert.equal(book.fails, 1);
+  assert.equal(book.failedAt, now);
+  assert.equal(book.retries, 0);
+  // 위험한 중단(체력 저하)은 처음부터 실패로 센다.
+  const other = { proof: { at: 0 } };
+  recordWitch(other, ended("체력 저하 · 900 < 1430"), 1, now);
+  assert.equal(other.fails, 1);
+  // 시험이면 같은 번호를 다시 쓴다.
+  const trialBook = { no: 2 };
+  recordWitch(trialBook, ended("서 도착 방 미확인", false), 0, now);
+  assert.equal(trialBook.no, undefined);
+  assert.equal(trialBook.retries, 1);
+
 });

@@ -71,6 +71,8 @@ import {
   witchView,
   bannerWait,
   engageHpRatio,
+  notMob,
+  recoverable,
 } from "./trial.mjs";
 import * as yardMap from "./graveyard-map.mjs";
 import * as nestMap from "./nest-map.mjs";
@@ -130,9 +132,10 @@ const keys = {
 // 결과에 남길 모르는 줄. limit이 있으면 그 수까지만 남긴다(벌레둥지).
 // 우리 캐릭터(OWN_CHARACTERS)로 본 줄. 사용자 겹침과 따로 결과에 남긴다.
 function noteOwn(trial, view) {
-  if (!view.ownLines?.length) return;
+  if (!trial || !view?.ownLines?.length) return;
   trial.own ??= [];
-  for (const line of view.ownLines) if (!trial.own.includes(line)) trial.own.push(line);
+  for (const line of view.ownLines)
+    if (trial.own.length < 30 && !trial.own.includes(line)) trial.own.push(line);
 }
 function noteStrange(trial, lines = [], limit = Infinity) {
   if (!trial) return;
@@ -2169,9 +2172,14 @@ async function main() {
   const witchRoom = (reply) => {
     const { trial } = memory;
     const view = {
-      ...readView(reply, witchMobs, [...Object.keys(trial?.mobs ?? {}), ...witchMap.passBy]),
+      ...readView(reply, witchMobs, [
+        ...Object.keys(trial?.mobs ?? {}).filter((name) => !notMob(name)),
+        ...witchMap.passBy,
+      ]),
       shunned: witchMap.shunned(reply),
     };
+    // 우리 캐릭터가 있던 줄은 겹침이 아니므로 결과의 own에만 남긴다.
+    noteOwn(trial, view);
     // 이미 아는 이름(지나갈 몹, NPC, 공격 금지)의 줄은 새 몹 이름 수집에 남기지 않는다.
     const known = [...witchMap.passBy, ...witchMap.avoid];
     noteStrange(
@@ -2238,9 +2246,7 @@ async function main() {
             ? `${stallLimitMs / 60_000}분간 새 방과 처치 없음`
             : trial.walkHp < trial.minHp
               ? `체력 저하 · ${trial.walkHp} < ${trial.minHp}`
-              : trial.movement < minMovement
-                ? "이동력 부족 · " + trial.movement
-                : null;
+              : null;
     const raw = trialSend(trial.gen);
     const send = async (...args) => {
       try {
@@ -2323,21 +2329,16 @@ async function main() {
         );
         if (lapStop()) return true;
         if (avoided) {
-          // 우리 캐릭터만 있던 방은 비켜 간 방(겹침 판단)에 세지 않고 따로 센다.
-          if (avoided.users.length || avoided.strange.length) trial.dodged++;
-          else trial.ownDodged = (trial.ownDodged ?? 0) + 1;
+          trial.dodged++;
           noteStrange(trial, avoided.strange);
           // 사용자로 본 줄 원문은 다음 시험에서 원인을 볼 수 있게 결과와 상태에 남긴다.
           trial.users ??= [];
           for (const line of avoided.userLines)
             if (!trial.users.includes(line)) trial.users.push(line);
-          noteOwn(trial, avoided);
           status(
             avoided.users.length
               ? "다른 사용자 확인 · 공격하지 않고 지나가기 · " + avoided.userLines.join(" / ")
-              : avoided.own.length && !avoided.strange.length
-                ? "우리 캐릭터 확인 · 겹침으로 세지 않고 지나가기 · " + avoided.ownLines.join(" / ")
-                : "모르는 대상 확인 · 공격하지 않고 지나가기",
+              : "모르는 대상 확인 · 공격하지 않고 지나가기 · " + avoided.strange.join(" / ").slice(0, 200),
           );
         }
         // 모르는 대상은 사용자 겹침으로 세지 않는다. 떠날 때 먼저 덤비면 몹이었던 것으로 보고
@@ -2354,32 +2355,101 @@ async function main() {
       }
       nestRoom = null;
       if (n === witchMap.end) return turnBack();
+      // 이동력이 낮으면 멈추지 않고 그 자리에서 쉰 뒤 잇는다. 쉬다 덤빈 몹은 잡고, 체력이 떨어지면
+      // 다음 확인에서 멈춘다. 제한 시간(한 번 8분, 회차 합계 40분)을 넘기면 돌아온다.
+      if (trial.movement < minMovement) {
+        status(`이동력 낮음 · ${trial.movement} · 제자리에서 회복 뒤 계속`);
+        await catchBreath(send, minMovement);
+        if (lapStop()) return true;
+      }
       const dir = witchMap.route[n];
       // 서양이동은 출구 목록에 나오지 않을 수 있어 확인하지 않는다.
       if (dir !== "서양이동" && !hasExit(path.key, dir))
         return turnBack(dir + " 출구 없음 · " + path.key);
       await path.go(trialMover(send), dir);
       nestRoom = witchRoom(roomReplied);
-      trial.progressAt = Date.now();
-      trial.tries = 0;
-      if (n + 1 === witchMap.gate) trial.enteredAt = Date.now();
-      trial.room =
-        n + 1 < witchMap.gate
-          ? `가는 길 ${n + 1}/${witchMap.gate}칸`
-          : `${witchMap.reached(n + 1)}/${witchMap.lapRooms}방`;
-      trial.mismatch = witchMap.learn(coven, path.rooms);
-      save(state, memory);
-      lapStop();
-      return trial.mismatch === null
-        ? true
-        : turnBack("기록과 다른 방 · " + path.key);
+      return witchMoved(path, n);
     } catch (error) {
+      // 이동력이 없어 움직이지 않았다(거절 응답). 그 자리에서 쉬고 같은 이동을 다시 한다.
+      if (error.tired && !path.pending)
+        try {
+          trial.movement = 0;
+          status("이동력 부족으로 이동 거절 · 제자리에서 회복 뒤 다시 이동");
+          await catchBreath(send, minMovement);
+          return true;
+        } catch (rest) {
+          return turnBack(rest.message);
+        }
+      // 이동 응답을 확인하지 못했다. 현재 방을 다시 보고 지나온 방이면 다시, 다음 방이면 이어 간다.
+      if (path.pending?.kind === "go" && !(error instanceof StayedPut) && trial.tries < 3) {
+        trial.tries++;
+        const moved = await relocateWitch(send, path, error).catch((lost) => {
+          status("위치 복구 실패 · " + lost.message);
+          return null;
+        });
+        if (moved === "stayed") return true;
+        if (moved === "moved") return witchMoved(path, path.rooms.length - 2);
+      }
       if (path.pending || error instanceof StayedPut || ++trial.tries > 3)
         return turnBack(error.message);
       watchedLap = undefined;
       save(state, memory);
       status("잠시 뒤 현재 방부터 다시 확인 · " + error.message);
     }
+  }
+  // 마녀촌 길에서 n번 방에서 다음 방으로 옮긴 뒤의 기록. 다음 방으로 바로 이어 가도 되면 true다.
+  function witchMoved(path, n) {
+    const { trial } = memory;
+    trial.progressAt = Date.now();
+    trial.tries = 0;
+    if (n + 1 === witchMap.gate) trial.enteredAt = Date.now();
+    trial.room =
+      n + 1 < witchMap.gate
+        ? `가는 길 ${n + 1}/${witchMap.gate}칸`
+        : `${witchMap.reached(n + 1)}/${witchMap.lapRooms}방`;
+    trial.mismatch = witchMap.learn(coven, path.rooms);
+    save(state, memory);
+    lapStop();
+    return trial.mismatch === null ? true : turnBack("기록과 다른 방 · " + path.key);
+  }
+  // 이동 응답이 늦거나("동 응답 확인 실패") 도착한 방을 읽지 못했다("서 도착 방 미확인").
+  // 잠시 뒤 봐로 현재 방을 보고, 떠난 방 그대로면 "stayed", 기록(또는 실서버에서 본 방)의 다음
+  // 방이면 길에 더하고 "moved"다. 어느 쪽인지 가릴 수 없으면 null이다.
+  async function relocateWitch(send, path, error) {
+    const n = path.rooms.length - 1;
+    const { dir } = path.pending;
+    status(error.message + " · 현재 방을 다시 보고 위치 복구");
+    await wait(3000);
+    const look = await send("봐", witchMap.arrival);
+    const key = witchMap.roomKeyOf(look);
+    if (!key) return null;
+    readVitals(look);
+    const from = path.key;
+    const there = coven.keys?.[n + 1];
+    const moved =
+      key !== from &&
+      (there !== undefined
+        ? key === there
+        : witchMap.matchesSeen(n + 1, key) &&
+          ["동", "서", "남", "북"].includes(dir) &&
+          hasExit(key, reverse[dir]));
+    if (key === from && there !== from) {
+      path.pending = null;
+      path.save();
+      nestRoom = witchRoom(look);
+      watchedLap = memory.trial;
+      status("이동하지 않았음 · " + dir + " 다시 이동");
+      return "stayed";
+    }
+    if (!moved) return null;
+    path.rooms.push({ dir, key });
+    path.pending = null;
+    path.save();
+    roomReplied = look;
+    nestRoom = witchRoom(look);
+    watchedLap = memory.trial;
+    status(dir + " 이동 확인 · 다음 방에서 계속");
+    return "moved";
   }
   // 오번(십이지신술 31, 십이지번 착용)으로 광장에 돌아온다. 실서버에서 광장으로 돌아오는 것을
   // 확인했고 정신력이 약 1,160 든다. 모자라면 그 자리에서 찰 때까지 기다리며, 먼저 덤빈 몹은
@@ -2392,9 +2462,14 @@ async function main() {
   const recallWaitMs = 60_000;
   const anyRoom = /\[\d+,\d+,\d+\]/;
   const mpOf = (text) => Number([...text.matchAll(/\[\d+,(\d+),\d+\]/g)].at(-1)?.[1]);
+  const moveOf = (text) => Number([...text.matchAll(/\[\d+,\d+,(\d+)\]/g)].at(-1)?.[1]);
+  // 오번이 "…부족하여 이 기술을 사용할 수 없습니다"로 한 번 실패했다(2026-12-19 전산학과, 정신력인지
+  // 이동력인지 모름). 떠나기 전에 이동력도 이만큼 남기고, 그 응답이면 둘 다 더 채운 뒤 다시 부른다.
+  const recallMove = 100;
+  const recallShort = /부족하여[^\n]*사용할 수 없/;
   // 그 자리에서 정신력이 오번 몫만큼 찰 때까지 기다린다. 먼저 덤빈 몹은 끝낸다. 마지막으로 본
   // 방 화면을 돌려준다. 제한 시간을 넘기면 움직이지 않은 채로 StayedPut을 던진다.
-  async function waitForMp(send, room) {
+  async function waitForMp(send, room, needMp = recallMp, needMove = 0) {
     for (const until = Date.now() + recallRestMs; ; room = await send("봐", anyRoom)) {
       if (attackedBy(room)) {
         status("먼저 덤빈 몹 · 멸겁화로 대응");
@@ -2402,9 +2477,11 @@ async function main() {
         continue;
       }
       if (memory.trial?.hungry) await feed(send);
-      if (!(mpOf(room) < recallMp)) return room;
-      if (Date.now() >= until) throw new StayedPut("정신력 회복 제한 시간 초과 · " + mpOf(room));
-      status(`오번 정신력 대기 · ${mpOf(room)}/${recallMp}`);
+      const move = moveOf(room);
+      if (!(mpOf(room) < needMp) && !(move < needMove)) return room;
+      if (Date.now() >= until)
+        throw new StayedPut("정신력 회복 제한 시간 초과 · " + mpOf(room) + " · 이동력 " + move);
+      status(`오번 정신력 대기 · ${mpOf(room)}/${needMp}` + (needMove ? ` · 이동력 ${move}/${needMove}` : ""));
       await wait(15_000);
     }
   }
@@ -2414,20 +2491,29 @@ async function main() {
     const here = (text) => isSquare(witchMap.roomKeyOf(text));
     const room = await send("봐", anyRoom);
     if (here(room)) return "광장";
-    await waitForMp(send, room);
+    await waitForMp(send, room, recallMp, recallMove);
     if (again) await send("십이지번 착용", anyRoom);
     status("오번으로 광장 복귀");
     let reply = "";
-    for (let fights = 0; ; fights++) {
+    for (let fights = 0, short = 0; ; fights++) {
       try {
         reply = await send(name + " 오번", recallReply);
       } catch (error) {
         if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
       }
+      if (recallShort.test(reply) && short < recallFights) {
+        short++;
+        const { maxMp = 0, maxMovement = 0 } = memory.trial ?? {};
+        const needMp = Math.max(recallMp, Math.ceil(maxMp / 2));
+        const needMove = Math.max(recallMove, Math.ceil(maxMovement / 2));
+        status(`오번 자원 부족 · 정신력 ${needMp}, 이동력 ${needMove}까지 채운 뒤 다시 부름`);
+        await waitForMp(send, await send("봐", anyRoom), needMp, needMove);
+        continue;
+      }
       if (!/전투중에는\s*사용할 수 없/.test(reply) || fights >= recallFights) break;
       status("전투 중이라 오번 불가 · 싸움을 끝낸 뒤 다시 부름");
       await brawl(send);
-      await waitForMp(send, await send("봐", anyRoom));
+      await waitForMp(send, await send("봐", anyRoom), recallMp, recallMove);
     }
     if (here(reply)) return "오번";
     for (const until = Date.now() + recallWaitMs; ; ) {
@@ -2496,6 +2582,7 @@ async function main() {
         const reply = await send("봐", prompt);
         check(roomKey(reply) === path.key, "현재 방이 기록과 다름");
         nestRoom = readView(reply);
+        noteOwn(trial, nestRoom);
         watchedLap = trial;
       }
       const n = path.rooms.length - 1;
@@ -2526,15 +2613,9 @@ async function main() {
         nestRoom = null;
         if (lapStop()) return true;
         if (avoided) {
-          if (avoided.users.length || avoided.strange.length) trial.dodged++;
-          else trial.ownDodged = (trial.ownDodged ?? 0) + 1;
+          trial.dodged++;
           noteStrange(trial, avoided.strange, 10);
-          noteOwn(trial, avoided);
-          status(
-            avoided.users.length || avoided.strange.length
-              ? "다른 사용자 또는 모르는 대상 확인 · 공격하지 않고 지나가기"
-              : "우리 캐릭터(" + avoided.own.join(", ") + ") 확인 · 겹침으로 세지 않고 지나가기",
-          );
+          status("다른 사용자 또는 모르는 대상 확인 · 공격하지 않고 지나가기");
         }
         trial.crowded = avoided?.users.length ? (trial.crowded ?? 0) + 1 : 0;
         save(state, memory);
@@ -2546,6 +2627,7 @@ async function main() {
       if (!hasExit(path.key, dir)) return turnBack(dir + " 출구 없음 · " + path.key);
       await path.go(trialMover(send), dir);
       nestRoom = readView(roomReplied);
+      noteOwn(trial, nestRoom);
       trial.progressAt = Date.now();
       trial.tries = 0;
       if (n + 1 === nestMap.gate) trial.enteredAt = Date.now();

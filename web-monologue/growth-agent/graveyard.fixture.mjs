@@ -473,6 +473,9 @@ export function world(options = {}, saved) {
     }
     if (cmd === who + " 오번") {
       state.recalls = (state.recalls ?? 0) + 1;
+      // recallShort: 처음 n번의 오번은 자원이 모자라 쓰지 못한다(2026-12-19 실서버 문구).
+      if (state.recalls <= (options.recallShort ?? 0))
+        return "당신은 정신력이 부족하여 이 기술을 사용할 수 없습니다.\n";
       if (state.recalls <= (options.recallFail ?? 0)) return "아무 일도 일어나지 않았다.\n";
       if (!state.banner) return "십이지번이 없어 부를 수 없습니다.\n";
       if (state.fighting) return "전투중에는 사용할 수 없습니다.\n";
@@ -637,6 +640,8 @@ export function world(options = {}, saved) {
     if (next === witchRooms[options.roadHurtAt]) state.hp = 1200;
     if (inWitch(next)) {
       state.witchSteps = (state.witchSteps ?? 0) + 1;
+      // witchDrainAt { at, movement }: 마녀촌 안 이 이동 뒤 이동력이 이 값이 된다.
+      if (state.witchSteps === options.witchDrainAt?.at) state.movement = options.witchDrainAt.movement;
       if (state.witchSteps === options.witchHurtAt) state.hp = options.witchHurtHp ?? 1200;
     }
     const ambush =
@@ -703,6 +708,15 @@ export function world(options = {}, saved) {
     },
     reply(cmd) {
       state.sent.push(cmd);
+      // witchLost { at, executed, mode }: 마녀촌 안 at번째 이동의 응답이 사라지거나(drop) 방 화면
+      // 없이 엉뚱하게 온다(garble). executed가 false면 이동도 하지 않는다.
+      const lost = options.witchLost;
+      if (lost && !state.lostDone && /^(?:동|서|남|북)$/.test(cmd) && inWitch() &&
+        (state.witchSteps ?? 0) + 1 === lost.at) {
+        state.lostDone = true;
+        if (lost.executed !== false) act(cmd);
+        return lost.mode === "garble" ? "알 수 없는 소리가 들립니다.\n" + prompt() : "";
+      }
       // 같은 응답이 되풀이돼도 출력 위치를 구분하도록 줄마다 번호를 붙인다.
       const reply = act(cmd);
       const noise = options.echo ? "" : `바람 소리 ${++replies}\n`;
