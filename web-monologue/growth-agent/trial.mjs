@@ -316,8 +316,17 @@ export function witchGaps(memory, stats = {}, now = Date.now()) {
 // 광장에서 다시 본다. 다시 볼 때가 되면 조건 미달로 보지 않아 에이전트가 광장으로 돌아온다.
 export const bannerRetryMs = (tries = 0) => Math.min(holdMs * 2 ** tries, 4 * 60 * 60_000);
 // 다시 보기까지 남은 시간. 준비됐거나 다시 볼 때가 되었으면 0이다.
+// 십이지번이 준비된 상태. "준비됨"은 소지품에 있거나 산 것, "착용함"은 광장을 벗어나 입은 것이다.
+// "착용 명령 보냄"은 광장에서 입던 옛 기록이다(광장에서는 "광장에서는 이러지 맙시다."로 거절된다).
+export const bannerReady = (banner) =>
+  ["준비됨", "착용함", "착용 명령 보냄"].includes(banner?.state);
+// 2026-12-19 실서버 구입 응답: "주인이 당신에게 십이지번을 주었습니다." "당신은 십이지번을 구입했습니다."
+export const bannerBought = /십이지번을\s*구입했습니다|당신에게\s*십이지번을\s*주었습니다/;
+// 산 뒤 소지품에서 확인하지 못한 보류. 다시 사지 않고 다음 광장에서 바로 소지품과 구입 응답을 다시 본다.
+export const bannerUnchecked = (banner) =>
+  banner?.state === "보류" && /^십이지번 구입 미확인/.test(banner.reason ?? "");
 export function bannerWait(banner, now = Date.now()) {
-  if (!banner || banner.state === "착용 명령 보냄") return 0;
+  if (!banner || bannerReady(banner) || bannerUnchecked(banner)) return 0;
   return Math.max(0, banner.at + bannerRetryMs(banner.tries) - now) || 0;
 }
 export const witchRate = (book) =>

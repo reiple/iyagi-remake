@@ -263,9 +263,11 @@ const go = (scenario = {}, extra = {}) =>
     },
     { trial: "0", witch: "1", ...extra },
   );
-// 마녀촌에 다녀온 명령. 십이지번을 입은 뒤부터 첫 오번까지다.
+// 광장에서 떠나기 직전 소지품을 본 명령의 위치. 십이지번은 광장에서 입지 않는다.
+const depart = (sent) => sent.lastIndexOf("소지품", sent.indexOf("서양이동"));
+// 마녀촌에 다녀온 명령. 떠나기 직전 소지품부터 첫 오번까지다.
 const trip = (r) => {
-  const from = r.sent.indexOf("십이지번 착용");
+  const from = depart(r.sent);
   return r.sent.slice(from, r.sent.indexOf("전산학과 오번", from) + 1);
 };
 
@@ -290,11 +292,14 @@ test("시험: 서양이동으로 가서 118방을 돌고 오번으로 광장에 
   assert.equal(count(trip(r), "삼매신수"), 118);
   assert.equal(count(trip(r), "멸겁화"), 0);
   assert.equal(count(r.sent, "전산학과 오번"), 1);
-  // 십이지번을 소지품에서 확인하고 입은 뒤 떠났다.
-  // 소지품에 먹을 것이 없어 더블백도 확인했다(이 캐릭터는 더블백이 없다).
-  const start = r.sent.indexOf("십이지번 착용");
-  assert.deepEqual(r.sent.slice(start - 2, start), ["소지품", "더블백 속봐"]);
-  assert(r.sent.indexOf("서양이동") > start);
+  // 십이지번을 소지품에서 확인하고 떠났다. 소지품에 먹을 것이 없어 더블백도 확인했다(이 캐릭터는
+  // 더블백이 없다). 광장에서는 착용이 거절되므로 서양이동 뒤 숲속의 공터에서 입었다.
+  const start = depart(r.sent);
+  assert.deepEqual(r.sent.slice(start, start + 2), ["소지품", "더블백 속봐"]);
+  const west = r.sent.indexOf("서양이동");
+  assert.equal(r.sent.indexOf("십이지번 착용"), west + 2, r.sent.slice(west, west + 5).join(","));
+  assert.equal(r.memory.banner.state, "착용함");
+  assert.match(r.memory.banner.reply, /당신은 십이지번을 착용합니다/);
   // 시험 기록과 주 사냥에 쓸 완주 확인.
   const book = r.memory.witch;
   assert.equal(book.no, 1);
@@ -345,8 +350,10 @@ test("주 사냥: 완주를 확인한 뒤에는 묘지 대신 마녀촌 회차�
   assert.match(r.out, /마녀촌 회차 결과 \{/);
   assert.equal(r.snapshot.witch.hunt, true);
   assert(r.snapshot.witch.rate > 0);
-  // 회차마다 광장에서 다시 십이지번을 입고 떠난다.
-  assert(count(r.sent, "십이지번 착용") >= 2);
+  // 첫 회차에 숲속의 공터에서 입고, 입은 십이지번은 소지품에 나오지 않아 다음 회차부터는 입은
+  // 것으로 보고 떠난다.
+  assert.equal(count(r.sent, "십이지번 착용"), 1);
+  assert.match(r.out, /소지품에 십이지번 없음 · 착용 중으로 보고 출발/);
 });
 
 test("모르는 몹, 하급악마, 숙요마장은 치지 않고 지나가며, WITCH_MOBS로 더한 몹은 멸겁화로 잡는다", () => {
@@ -450,7 +457,8 @@ test("서양이동은 방 화면 없이 한 줄로 답하므로 그 문구를 �
   assert.equal(map.roomKeyOf(game.reply("봐")), "숲속의 공터/서/");
   const sent = trip(proven());
   const west = sent.indexOf("서양이동");
-  assert.deepEqual(sent.slice(west, west + 3), ["서양이동", "봐", "서"]);
+  // 숲속의 공터를 확인한 뒤 거기서 십이지번을 입는다.
+  assert.deepEqual(sent.slice(west, west + 4), ["서양이동", "봐", "십이지번 착용", "서"]);
 });
 
 // 십이지번 준비가 보류로 남은 상태. 12/18 실서버에서 소지품이 가득 차 사지 못한 뒤 다시 보지 않았다.
@@ -461,8 +469,8 @@ function shelved(at) {
 }
 test("십이지번이 보류로 남아 있으면 30분 뒤 광장에서 다시 보고, 소지품에 있으면 착용만 하고 시험한다", () => {
   const r = go({}, { witch: "2", memory: shelved(0) });
-  assert.equal(r.memory.banner.state, "착용 명령 보냄", r.out);
-  assert.match(r.out, /소지품에 있으면 착용/);
+  assert.equal(r.memory.banner.state, "착용함", r.out);
+  assert.match(r.out, /십이지번 준비됨 · 소지품에 있음 · 광장을 벗어난 뒤 착용/);
   assert(!r.sent.includes("십이지번 구입"));
   assert.equal(r.memory.witch.no, 2);
   assert.equal(r.memory.trial.result.complete, true, r.out);
@@ -641,7 +649,7 @@ test("시험 5번의 몹을 공격하고, 띄어 쓴 몹 이름과 몹 설명 �
 
 test("마녀촌에 떠나기 전 소지품에 먹을 것이 없으면 더블백에서 꺼내 간다", () => {
   const r = go({ minutes: 20, world: { doubleBag: { 닭고기: 30 } } });
-  const start = r.sent.indexOf("십이지번 착용");
+  const start = r.sent.indexOf("서양이동");
   assert(start > 0, r.out);
   assert(r.sent.slice(0, start).includes("더블백 닭고기 10 꺼내"), r.out);
 });
@@ -680,9 +688,9 @@ test("호롱불이 있으면 떠날 때 켜고, 어두운 방에서는 켜고 �
   const { witchRooms } = build({});
   // 떠날 때 옛 혼잣말과 같은 묶음으로 켠다.
   const lit = go({ minutes: 20, world: { start: { lamp: true, ownBanner: true } } });
-  const wear = lit.sent.indexOf("십이지번 착용");
-  assert.deepEqual(lit.sent.slice(wear + 1, wear + 4), ["호롱불켜", "호롱불 버려", "호롱불 가져"], lit.out);
-  assert(lit.sent.indexOf("서양이동") > wear + 3);
+  const light = lit.sent.indexOf("호롱불켜");
+  assert.deepEqual(lit.sent.slice(light, light + 3), ["호롱불켜", "호롱불 버려", "호롱불 가져"], lit.out);
+  assert(light > lit.sent.indexOf("더블백 속봐") && lit.sent.indexOf("서양이동") > light + 2);
   // 호롱불 없이 떠나 가는 길에서 사고, 그 뒤 어두운 방에서 켠다.
   const lampSeller = witchRooms[map.gate + 2];
   const darkRoom = witchRooms[map.gate + 6];
@@ -707,7 +715,7 @@ test("호롱불이 있으면 떠날 때 켜고, 어두운 방에서는 켜고 �
 
 test("앞서 읽은 점수와 달리 떠나기 직전 정신력이 낮으면 광장에서 90%까지 기다린 뒤 떠난다", () => {
   const r = go({ minutes: 30, world: { wearDrain: 1220 } });
-  const wear = r.sent.indexOf("십이지번 착용");
+  const wear = depart(r.sent);
   const west = r.sent.indexOf("서양이동");
   assert(wear > 0 && west > wear, r.out);
   assert(r.sent.slice(wear, west).includes("점수"), r.out);
@@ -956,7 +964,7 @@ test("이미 입어 소지품에 없는 십이지번은 오번 성공 기록으�
   );
   assert(r.memory.witch.laps >= 1, r.out);
   assert(!r.sent.some((cmd) => /십이지번 (?:구입|착용)|성구점/.test(cmd)), r.sent.join(","));
-  assert.equal(r.memory.banner.state, "착용 명령 보냄");
+  assert.equal(r.memory.banner.state, "착용함");
   assert.equal(r.memory.banner.worn, true);
   assert.match(r.out, /착용 중으로 보고 출발/);
 });
@@ -977,4 +985,39 @@ test("완주를 확인한 마녀촌 주 사냥이 보류된 동안은 산촌으�
   assert.deepEqual(r.runs.map(([name]) => name), [], r.out);
   assert.match(r.out, /광장 대기 · 마녀촌 보류 · 지난 회차 실패/);
   assert(!r.sent.includes("서양이동"));
+});
+
+test("십이지번은 광장에서 입지 않고, 숲속의 공터에서 입기가 거절되면 더 가지 않고 걸어서 돌아온다", () => {
+  // 2026-12-19 영문학과·심리학과: 광장에서 보낸 착용이 "광장에서는 이러지 맙시다."로 거절됐는데
+  // "착용 명령 보냄"으로 보고 떠났다.
+  const game = world({});
+  assert.match(game.reply("십이지번 착용"), /광장에서는 이러지 맙시다/);
+  const r = go({ minutes: 30, world: { wearRefuse: "그런 물건을 가지고 있지 않습니다." } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, false, r.out);
+  assert.match(result.reason, /^십이지번 착용 실패 · 그런 물건을 가지고 있지 않습니다/);
+  assert.equal(result.home, true);
+  assert.equal(result.returned, "확인된 길");
+  assert(!r.sent.includes("전산학과 오번"));
+  assert.equal(r.memory.banner.state, "보류");
+  // 광장에서는 착용을 보내지 않았다.
+  assert.equal(r.sent.indexOf("십이지번 착용"), r.sent.indexOf("서양이동") + 2);
+});
+
+test("지난 '십이지번 구입 미확인' 보류는 기다리지 않고 다시 사지 않으며 소지품으로 확인해 바로 떠난다", () => {
+  const memory = structuredClone(proven().memory);
+  delete memory.bannerWornAt;
+  memory.witch.runs = [];
+  memory.banner = {
+    at: Date.now(),
+    state: "보류",
+    reason: "십이지번 구입 미확인",
+    reply: "주인이 당신에게 십이지번을 주었습니다.\n당신은 십이지번을 구입했습니다.",
+    tries: 2,
+  };
+  const r = go({ minutes: 100 }, { witch: "2", memory });
+  assert(!r.sent.includes("십이지번 구입"), r.out);
+  assert.match(r.out, /십이지번 구입 확인 · 다시 사지 않고/);
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+  assert.equal(r.memory.banner.state, "착용함");
 });

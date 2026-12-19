@@ -73,6 +73,9 @@ import {
   engageHpRatio,
   notMob,
   recoverable,
+  bannerBought,
+  bannerReady,
+  bannerUnchecked,
 } from "./trial.mjs";
 import * as yardMap from "./graveyard-map.mjs";
 import * as nestMap from "./nest-map.mjs";
@@ -596,12 +599,19 @@ export function bagRoom(text) {
   return { weight: weight[2] - weight[1], volume: volume[2] - volume[1] };
 }
 
-// 오번(십이지신술 31)은 십이지번을 착용해야 쓴다. 광장에서 한 번만 부르며, 사지 못하면
-// 이유를 돌려준다. 끝나면 광장이다.
+// 오번(십이지신술 31)은 십이지번을 착용해야 쓴다. 광장에서 한 번만 부르며, 소지품에 있거나 사면
+// "준비됨"이고 사지 못하면 이유를 돌려준다. 끝나면 광장이다. 광장에서는 착용이 "광장에서는 이러지
+// 맙시다."로 거절되므로(2026-12-19 영문학과·심리학과) 여기서는 입지 않고, 마녀촌 가는 길의 숲속의
+// 공터에서 입는다(stepWitch).
 // worn이면 십이지번을 이미 입고 있다는 기록(오번 성공)이 있다. 입은 물건은 소지품에 나오지 않으므로
 // (2026-12-19 전산학과: 소지품에 십이지번·엑토스탭이 없는데 17:36 오번은 정상) 소지품에 없어도
-// 사러 가지 않는다.
-export async function equipBanner(send, walk, worn = false) {
+// 사러 가지 않는다. recheck는 산 뒤 소지품에서 확인하지 못한 지난 기록이다. 다시 사지 않고
+// 소지품과 그때의 구입 응답만 다시 본다.
+// 착용이 거절된 응답. "광장에서는 이러지 맙시다."(2026-12-19 실서버), 물건이 없거나 모르는 명령 등.
+export const bannerRefused =
+  /이러지 맙시다|가지고 있지 않|가진 것이 없|그런 물건|없습니다|모르는 명령|할 수 없|착용할 수 없/;
+export const hasBanner = (text = "") => text.replace(/\s+/g, "").includes("십이지번");
+export async function equipBanner(send, walk, { worn = false, recheck = null } = {}) {
   // 실서버는 "물품의 무게: 수/수" 다음 줄에 부피가 온다. 그 형식이면 부피 줄까지 기다리고,
   // 다른 형식이면 무게 줄에서 멈춰 사지 않는다.
   const bag = () =>
@@ -610,9 +620,14 @@ export async function equipBanner(send, walk, worn = false) {
       /물품의 무게\s*:\s*\d+\s*\/\s*\d+\s*\n\s*부피\s*:\s*\d+\s*\/\s*\d+|물품의 무게(?!\s*:\s*\d+\s*\/)/,
     );
   let items = await bag();
-  if (!items.includes("십이지번") && worn)
-    return { state: "착용 명령 보냄", worn: true, reason: "소지품에 없음 · 오번 성공 기록으로 착용 중으로 봄" };
-  if (!items.includes("십이지번")) {
+  if (hasBanner(items)) return { state: "준비됨", reason: "소지품에 있음 · 광장을 벗어난 뒤 착용" };
+  if (worn)
+    return { state: "준비됨", worn: true, reason: "소지품에 없음 · 오번 성공 기록으로 착용 중으로 봄" };
+  if (recheck)
+    return bannerBought.test(recheck.reply ?? "")
+      ? { state: "준비됨", bought: true, reason: "구입 응답 확인 · 소지품에는 보이지 않음", reply: recheck.reply }
+      : { state: "보류", reason: "구입 뒤 소지품에서 십이지번 확인 못함", reply: recheck.reply };
+  {
     const room = bagRoom(items);
     if (!room) return { state: "보류", reason: "소지품 무게·부피 표시 미확인" };
     if (room.weight < bannerRoom || room.volume < bannerRoom)
@@ -639,9 +654,15 @@ export async function equipBanner(send, walk, worn = false) {
     }
     items = await bag();
     await walk(homeward.성구점);
-    // 구입 응답 문구는 실서버에서 확인하지 못했다. 소지품으로만 확인하고, 응답 원문을 이유에 남긴다.
-    if (!items.includes("십이지번"))
+    // 구입 응답(bannerBought)이나 소지품으로 확인한다. 둘 다 아니면 응답 원문을 이유에 남긴다.
+    if (hasBanner(items) || bannerBought.test(reply))
       return {
+        state: "준비됨",
+        bought: true,
+        reply: reply.slice(-300),
+        ...(!hasBanner(items) && { reason: "구입 응답 확인 · 소지품에는 보이지 않음" }),
+      };
+    return {
         state: "보류",
         reason:
           "십이지번 구입 미확인 · 응답: " +
@@ -649,9 +670,6 @@ export async function equipBanner(send, walk, worn = false) {
         reply: reply.slice(-300),
       };
   }
-  // 착용 응답 문구는 확인하지 못해 그대로 남긴다. 무기(엑토스탭)는 건드리지 않는다.
-  const reply = await send("십이지번 착용", anyPrompt);
-  return { state: "착용 명령 보냄", reply: reply.slice(-300) };
 }
 const cross = /<<\s*갈림길\s*>>[\s\S]{0,600}출구는 동 서 남 쪽/;
 const home = [
@@ -1541,7 +1559,7 @@ async function main() {
       const send = (cmd, re, retry) => command(gen, cmd, re, retry, status, memory.agentStop);
       if (await refreshBanner(send)) {
         known = {};
-        if (memory.banner.state !== "착용 명령 보냄") throw Error("십이지번 " + memory.banner.state + " · " + (memory.banner.reason ?? ""));
+        if (!bannerReady(memory.banner)) throw Error("십이지번 " + memory.banner.state + " · " + (memory.banner.reason ?? ""));
       }
       return await startLap(gen, due, known);
     } catch (error) {
@@ -2295,6 +2313,22 @@ async function main() {
         save(state, memory);
         return true;
       }
+      // 광장을 벗어난 숲속의 공터(서양이동 뒤)에서 십이지번을 입고 응답으로 확인한다. 입지 못하면
+      // 오번을 쓸 수 없으므로 더 가지 않고 걸어서 돌아온다.
+      if (n === witchMap.west && coven.wearPending) {
+        const reply = await send("십이지번 착용", anyRoom);
+        const clip = reply.replace(/\[\d+,\d+,\d+\]/g, "").replace(/\s+/g, " ").trim().slice(-120);
+        coven.banner = clip;
+        delete coven.wearPending;
+        if (bannerRefused.test(reply)) {
+          memory.banner = { at: Date.now(), state: "보류", reason: "십이지번 착용 실패 · " + clip, reply: clip };
+          save(state, memory);
+          return turnBack("십이지번 착용 실패 · " + clip);
+        }
+        memory.banner = { at: Date.now(), state: "착용함", reply: clip };
+        save(state, memory);
+        status("십이지번 착용 · " + (clip || "응답 없음"));
+      }
       // 숙요마장·하급악마가 보이는 방에서는 공격 명령을 보내지 않는다.
       if (nestRoom?.shunned.length && witchMap.stops[n]) {
         trial.dodged++;
@@ -2747,21 +2781,26 @@ async function main() {
       return false;
     }
     if (inWitch) {
-      // 오번은 십이지번을 입어야 쓴다. 다시 접속하면 풀리므로 떠날 때마다 소지품에서 확인하고
-      // 다시 입는다. 입었는지 알려 주는 응답 문구는 확인하지 못해 남겨 둔다.
+      // 오번은 십이지번을 입어야 쓴다. 소지품에 있으면(다시 접속해 풀렸거나 새로 산 것) 광장을
+      // 벗어난 숲속의 공터에서 입는다(광장에서는 "광장에서는 이러지 맙시다."로 거절된다). 입은
+      // 십이지번은 소지품에 나오지 않으므로, 소지품에 없으면 입고 있다는 기록으로 판단한다.
       let bag = await send("소지품", /물품의 무게/);
       // 배고프면 정신력이 차지 않으므로 먹을 것을 더블백에만 두지 않고 소지품에 꺼내 간다.
       if (!foods.some((food) => countOf(bag, food))) bag = await unpackFood(send, bag);
-      const wearing = !bag.includes("십이지번") && bannerWorn();
-      if (wearing) status(name + " · 소지품에 십이지번 없음 · 오번 성공 기록으로 착용 중으로 보고 출발");
-      else if (!bag.includes("십이지번")) {
+      const inBag = hasBanner(bag);
+      const wearing = !inBag && (bannerWorn() || memory.banner?.state === "착용함");
+      // 구입 응답은 확인했는데 소지품에 보이지 않으면 입어 보고 그 응답으로 확인한다.
+      const bought = !inBag && !wearing && !!memory.banner?.bought && bannerReady(memory.banner);
+      if (wearing) status(name + " · 소지품에 십이지번 없음 · 착용 중으로 보고 출발");
+      else if (!inBag && !bought) {
         // 다음에 광장에서 다시 사거나 확인하도록 준비 기록을 보류로 바꾼다.
         memory.banner = { at: Date.now(), state: "보류", reason: "떠날 때 소지품에 십이지번 없음" };
         hold("십이지번 없음");
         status(name + " 보류 · 소지품에 십이지번 없음");
         return false;
       }
-      if (!wearing) coven.banner = (await send("십이지번 착용", anyRoom)).trim().slice(-200);
+      if (wearing) delete coven.wearPending;
+      else coven.wearPending = true;
       // 옛 혼잣말처럼 떠날 때 호롱불을 한 번 켠다.
       if (hasLamp(bag)) {
         memory.lamp ??= { tries: 0 };
@@ -2770,8 +2809,10 @@ async function main() {
       }
       memory.banner = {
         at: Date.now(),
-        state: "착용 명령 보냄",
-        ...(wearing ? { worn: true, reason: "소지품에 없음 · 오번 성공 기록으로 착용 중으로 봄" } : { reply: coven.banner }),
+        state: wearing ? "착용함" : "준비됨",
+        ...(wearing
+          ? { worn: true, reason: "소지품에 없음 · 착용 중으로 봄" }
+          : { reason: "숲속의 공터에서 착용", ...(bought && { bought: true }) }),
       };
       delete coven.holdAt;
       delete coven.holdReason;
@@ -3228,19 +3269,24 @@ async function main() {
   function bannerDue(now = Date.now()) {
     const b = memory.banner;
     if (!b) return true;
-    if (b.state === "착용 명령 보냄" || !(witchNo || witchHunt)) return false;
+    if (bannerReady(b) || !(witchNo || witchHunt)) return false;
     return bannerWait(b, now) === 0;
   }
   async function refreshBanner(send) {
     if (!bannerDue()) return false;
     const tries = memory.banner ? (memory.banner.tries ?? 0) + 1 : 0;
+    const recheck = bannerUnchecked(memory.banner) ? memory.banner : null;
     // 도중에 멈춰도 곧바로 다시 사러 가지 않도록 먼저 남긴다.
     memory.banner = { at: Date.now(), state: "시도 중", ...(tries && { tries }) };
     save(state, memory);
     phase = "십이지번 준비";
-    status("오번에 쓸 십이지번 확인 · 소지품에 있으면 착용, 없으면 3층 성구점에서 구입");
-    const result = await equipBanner(send, walker(send, observe), bannerWorn());
-    memory.banner = { at: Date.now(), ...result, ...(result.state !== "착용 명령 보냄" && tries && { tries }) };
+    status(
+      recheck
+        ? "십이지번 구입 확인 · 다시 사지 않고 소지품과 구입 응답을 다시 봄"
+        : "오번에 쓸 십이지번 확인 · 소지품에 있으면 준비됨, 없으면 3층 성구점에서 구입",
+    );
+    const result = await equipBanner(send, walker(send, observe), { worn: bannerWorn(), recheck });
+    memory.banner = { at: Date.now(), ...result, ...(!bannerReady(result) && tries && { tries }) };
     save(state, memory);
     status(
       "십이지번 " +
@@ -3610,7 +3656,7 @@ async function main() {
             // 다시 접속하며 풀린 십이지번을 입고 오번으로 돌아온다.
             // 벌레둥지 주 사냥도 십이지번을 마련했으면 같은 방법으로 돌아온다.
             const nestStranded =
-              nestMain && den.stranded && memory.banner?.state === "착용 명령 보냄";
+              nestMain && den.stranded && bannerReady(memory.banner);
             if ((coven.stranded || nestStranded) && !from && !clinic.test(reply)) {
               status(
                 (coven.stranded ? "마녀촌" : "벌레둥지") +
