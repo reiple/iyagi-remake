@@ -75,6 +75,31 @@ export function missionForScript(fileName) {
     .slice(0, 3);
 }
 
+// 페이저가 아직 열려 있는지. 검색에 실패해도(Pattern not found) 페이저는 열린 채로 남고, 그 사이
+// 서버가 상태 줄([체력,정신력,이동력])을 보낼 수 있어 상태 줄로는 닫혔다고 보지 않는다.
+const pagerOpen = /--계속-- \[\d+%\]|Pattern not found|다음페이지는 Enter, 중단은 q/;
+const stuck = /다음페이지는 Enter, 중단은 q/;
+const afterQ = /\[\d+,\d+,\d+\]|다음페이지는 Enter, 중단은 q/;
+const leave = /<<[^>]+>>[\s\S]*?\[\d+,\d+,\d+\]|다음페이지는 Enter, 중단은 q/;
+// q로 페이저를 닫는다. "모르는 명령입니다. 다음페이지는 Enter, 중단은 q"가 다시 오면 한 번 더 보낸다.
+async function closePager(send) {
+  for (let i = 0; i < 2; i++) {
+    const reply = await send("q", afterQ);
+    if (!stuck.test(reply)) return;
+  }
+  throw Error("임무기념비 페이저를 닫지 못함");
+}
+// 기록실에서 밖으로 나와 광장을 확인한다. 페이저에 갇혀 있으면 q로 닫고 다시 나온다.
+async function leaveArchive(send) {
+  for (let i = 0; i < 2; i++) {
+    const reply = await send("밖", leave);
+    if (square.test(reply)) return;
+    if (!stuck.test(reply)) break;
+    await closePager(send);
+  }
+  throw Error("기록실에서 중앙광장 복귀 미확인");
+}
+
 export async function inspectMonument(
   send,
   name,
@@ -88,37 +113,58 @@ export async function inspectMonument(
   const inside = await send("기록실", prompt);
   if (!inside.includes("*임무기념비") || !/갈수 있는 곳은 밖 이다/.test(inside))
     throw Error("기록실 기념비 또는 복귀 출구 미확인");
-  for (const mission of Object.keys(missionGuide)) {
-    if (records[mission] && !recheck[mission]) continue;
-    const first = await send(
-      "임무" + mission,
-      /--계속-- \[\d+%\]|\[\d+,\d+,\d+\]/,
-    );
-    if (
-      !first
-        .split("\n")
-        .some((line) => line.trim() === "/로그/임무기념비" + mission)
-    )
-      throw Error("임무기념비 명단 제목 불일치");
-    let found = hasEntry(first, mission, name);
-    if (pager.test(first)) {
-      if (!found) {
+  // 어디서 멈추든 페이저를 닫고 광장으로 나온다. 임무 하나를 못 읽어도 나머지 결과는 남긴다.
+  let open = false,
+    failure;
+  try {
+    for (const mission of Object.keys(missionGuide)) {
+      if (records[mission] && !recheck[mission]) continue;
+      const first = await send(
+        "임무" + mission,
+        /--계속-- \[\d+%\]|\[\d+,\d+,\d+\]/,
+      );
+      open = pager.test(first);
+      if (
+        !first
+          .split("\n")
+          .some((line) => line.trim() === "/로그/임무기념비" + mission)
+      )
+        throw Error("임무기념비 명단 제목 불일치");
+      let found = hasEntry(first, mission, name);
+      if (open && !found) {
         await send("/", /^\s*\/\s*$/);
         const result = await send(
           name,
           /Pattern not found|--계속-- \[\d+%\]|\[\d+,\d+,\d+\]/,
         );
         found = hasEntry(result, mission, name);
-        if (!end.test(result)) await send("q", end);
+        // 찾았어도 남은 페이지가 있으면, 못 찾았으면 언제나 페이저가 열려 있다.
+        open = pagerOpen.test(result) || !end.test(result);
+        if (open) {
+          await closePager(send);
+          open = false;
+        }
         if (!found && !result.includes("Pattern not found"))
           throw Error("임무기념비 검색 응답 미확인");
-      } else await send("q", end);
+      } else if (open) {
+        await closePager(send);
+        open = false;
+      }
+      if (records[mission] !== "완료")
+        records[mission] = found ? "완료" : "명단 검색 결과 없음";
+      delete recheck[mission];
+      record();
     }
-    if (records[mission] !== "완료")
-      records[mission] = found ? "완료" : "명단 검색 결과 없음";
-    delete recheck[mission];
-    record();
+  } catch (error) {
+    failure = error;
   }
-  if (!square.test(await send("밖", room)))
-    throw Error("기록실에서 중앙광장 복귀 미확인");
+  // 오류로 빠져나와도 페이저와 기록실에 남지 않는다. 페이저가 열렸는지 모르면 밖의 응답으로 알아본다.
+  // 정리 실패는 원래 오류를 가리지 않는다.
+  try {
+    if (open) await closePager(send);
+    await leaveArchive(send);
+  } catch (error) {
+    failure ??= error;
+  }
+  if (failure) throw failure;
 }

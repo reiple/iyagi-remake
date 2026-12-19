@@ -110,6 +110,8 @@ const stages = [
 const coinWaitMs = 2 * 60 * 60 * 1000;
 // NEST_MAIN에서 끝나지 않은 임무 1-4를 기념비에서 다시 보는 간격.
 const missionRecheckMs = 60 * 60_000;
+// 임무기념비 조사가 실패한 뒤 다시 가기까지의 시간.
+const monumentRetryMs = 30 * 60_000;
 // A trip marks its start and clears the mark only after both lessons, so a
 // skipped, failed or interrupted trip always waits before the next one.
 const trainingRetryMs = 30 * 60 * 1000;
@@ -2206,6 +2208,22 @@ async function main() {
         watchedLap = trial;
       }
       const n = path.rooms.length - 1;
+      // 광장을 떠나기 직전에 정신력 90%를 다시 확인한다. 어느 경로로 시작했든(시험 첫 출발, 넘겨받은
+      // 뒤의 재개, 앞서 읽은 점수로 시작한 회차) 광장에서 최대 30분 기다린 뒤에만 떠난다.
+      if (n === 0 && !trial.departReady) {
+        const { gaps } = await waitUntilReady(send, undefined, "마녀촌", true);
+        if (gaps) {
+          const reason = "출발 전 회복 실패 · " + gaps.join(", ");
+          // 떠나지 않았으므로 시험 번호를 쓰지 않은 것으로 두고 보류한다.
+          if (!trial.hunt && coven.no === trial.witch) delete coven.no;
+          endTrial(reason, true);
+          holdWitch(reason);
+          return false;
+        }
+        trial.departReady = true;
+        save(state, memory);
+        return true;
+      }
       // 숙요마장·하급악마가 보이는 방에서는 공격 명령을 보내지 않는다.
       if (nestRoom?.shunned.length && witchMap.stops[n]) {
         trial.dodged++;
@@ -2547,7 +2565,8 @@ async function main() {
     // 둥지 방문은 기다리지 않는다. 묘지 출발 기준에 못 미치면 건너뛰고 묘지에서 회복을 기다린다.
     let { stats, gaps } = visit && !main
       ? ((stats) => ({ stats, gaps: stats ? lapGaps(stats) : ["점수 미확인"] }))(known)
-      : await waitUntilReady(send, known, site.name, inWitch);
+      : // 마녀촌은 앞서 읽은 점수를 쓰지 않고 정신력을 다시 본다.
+        await waitUntilReady(send, inWitch ? undefined : known, site.name, inWitch);
     if (gaps && !gaps.length) gaps = undefined;
     if (gaps) {
       hold(site.name + " 출발 조건 부족 · " + gaps.join(", "));
@@ -2922,15 +2941,27 @@ async function main() {
       !Object.keys(memory.recheckMissions).length
     )
       return;
+    // 지난 조사가 실패했으면 30분 동안 다시 가지 않는다.
+    const failed = Date.now() - memory.monumentFailAt;
+    if (failed >= 0 && failed < monumentRetryMs) return;
     phase = "임무기념비 조사";
     status("중앙광장 기록실에서 임무 완료 명단 조회");
-    await inspectMonument(
-      send,
-      name,
-      memory.missions,
-      () => save(state, memory),
-      memory.recheckMissions,
-    );
+    try {
+      await inspectMonument(
+        send,
+        name,
+        memory.missions,
+        () => save(state, memory),
+        memory.recheckMissions,
+      );
+      delete memory.monumentFailAt;
+    } catch (error) {
+      // 광장으로 돌아왔으면 읽은 결과만 두고 사냥을 잇는다(마녀촌에는 1-4까지만 필요하다).
+      memory.monumentFailAt = Date.now();
+      save(state, memory);
+      if (!square.test(await send("봐", anyRoom))) throw error;
+      status("임무기념비 조사 실패 · 광장 복귀 확인 · 30분 뒤 다시 조사 · " + error.message);
+    }
     memory.monumentAt = Date.now();
     save(state, memory);
   }

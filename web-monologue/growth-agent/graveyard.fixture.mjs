@@ -47,6 +47,7 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. hurtOnce면 한 번만 낮아진다. heal이면 사냥을 멈춘 동안 회복한다.
 //   absent: { 구루: n } 처음 n번은 안내 NPC가 보이지 않는다. lessonReply: 수련 명령의 응답.
 //   start: 처음 상태에서 바꿀 값. realCost: 수련 비용을 실측값에 맞춘다.
+//   wearDrain: 처음 십이지번을 입을 때 정신력이 이 값이 된다. wearStarve면 그 뒤 정신력이 차지 않는다.
 //   respawn: 광장에 돌아오면 둥지 몹이 다시 난다(혼잣말 없이 둥지만 도는 NEST_MAIN 시험).
 //   deathAt: 이 이동에서 치료소로 옮겨진다. needTraining: 이 이동부터 지능이 하나 모자라다.
 //   마녀촌: witchMobs { 방: 몹 } 그 방의 몹을 바꾼다(기본은 좀비와 흑마법사가 번갈아). noAssist면
@@ -460,6 +461,12 @@ export function world(options = {}, saved) {
     }
     if (cmd === "십이지번 착용" && state.ownBanner) {
       state.banner = true;
+      // wearDrain: 처음 입을 때 정신력이 이만큼으로 떨어진다(출발 직전 정신력 확인 시험).
+      if (options.wearDrain !== undefined && !state.drained) {
+        state.drained = true;
+        state.mp = options.wearDrain;
+        if (options.wearStarve) state.starving = true;
+      }
       return "당신은 십이지번을 착용합니다.\n";
     }
     if (cmd === who + " 오번") {
