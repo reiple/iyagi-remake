@@ -193,6 +193,55 @@ export function visitView(memory, stats, yardRate) {
     result: nest.result ?? null,
   };
 }
+// 강한 캐릭터의 벌레둥지 주 사냥(NEST_MAIN). 산촌 길이나 묘지 시험 없이 광장에서 바로 간다.
+// 소유자 규칙(2026-12-19): 다음 단계 사냥터로 넘어갔으면 이전 사냥터는 거치지 않는다. 마녀촌 완주와
+// 광장 복귀를 확인했으면(witch.proof) 재개·재접속 때도 벌레둥지로 돌아가지 않는다.
+// 지능 220은 거대풍뎅이까지 잡는 판(풍뎅이포함)의 기준이다. 전산학과 수련 순서인 다리힘·오행술(focus)은
+// 보지 않는다. 오행술은 점수에 나오지 않는다.
+const nestMainEntry = { ...entry("벌레둥지"), 지능: 220 };
+// 회차를 일찍 마치면 쉬는 시간. 다른 사용자와 겹쳤으면 짧게, 그 밖의 이유면 길게 쉰다.
+export const nestMainRest = { crowded: 10 * 60_000, other: holdMs };
+export function nestMainView(on, memory, stats, now = Date.now()) {
+  const { trial, nest = {}, witch = {} } = memory;
+  const gaps = Object.entries(nestMainEntry)
+    .filter(([name, min]) => !(stats?.[name] >= min))
+    .map(([name, min]) => name + " " + min);
+  const left = nest.mainHoldUntil - now;
+  const [label, reason] = !on
+    ? ["꺼짐", "NEST_MAIN을 켜면 마녀촌으로 넘어가기 전까지 벌레둥지를 주 사냥터로 돕니다."]
+    : trial?.nest && trial.main && !trial.result
+      ? ["진행 중", "한 바퀴를 마치면 광장으로 돌아옵니다."]
+      : witch.proof
+        ? ["마녀촌으로 넘어감", "마녀촌 완주와 광장 복귀를 확인해 벌레둥지에는 가지 않습니다."]
+        : left > 0 && left <= holdMs
+          ? [
+              "보류",
+              `${nest.mainHoldReason ?? "준비를 마치지 못함"} · ${Math.ceil(left / 60_000)}분 뒤 다시 갑니다.`,
+            ]
+          : gaps.length
+            ? ["조건 미달", gaps.join(", ")]
+            : ["대기", "광장에서 바로 벌레둥지로 갑니다."];
+  return {
+    ...visitView(memory, stats),
+    on: !!on,
+    main: true,
+    hunt: true,
+    label,
+    reason,
+  };
+}
+export const nestMainDue = (on, memory, stats, now = Date.now()) =>
+  nestMainView(on, memory, stats, now).label === "대기";
+// 주 사냥 회차를 마쳤을 때 부른다. 일찍 돌아왔으면 쉬는 시간을 남긴다.
+export function recordNestMain(nest, trial, now = Date.now()) {
+  const r = trial.result;
+  delete nest.mainHoldUntil;
+  delete nest.mainHoldReason;
+  if (!r.reason && r.home) return;
+  const crowded = /겹침/.test(r.reason ?? "") || r.dodged >= crowdedDodges;
+  nest.mainHoldUntil = now + (crowded ? nestMainRest.crowded : nestMainRest.other);
+  nest.mainHoldReason = "지난 회차 " + (r.reason ?? "광장 복귀 못 함");
+}
 const rate = (n) => (n == null ? "미측정" : n.toLocaleString("ko-KR"));
 export function visitSummary(view) {
   const last = view.visits[0];

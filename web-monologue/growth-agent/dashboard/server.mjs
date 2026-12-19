@@ -8,6 +8,9 @@ const files = new Map([
   ["/style.css", ["style.css", "text/css"]],
   ["/app.js", ["app.js", "text/javascript"]],
 ]);
+// 채팅은 이 컨테이너를 연 호스트 포트(127.0.0.1:DASHBOARD_PORT)에서 온 요청만 받는다.
+const port = process.env.DASHBOARD_PORT || "3010";
+const hosts = ["localhost:" + port, "127.0.0.1:" + port];
 createServer(async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader(
@@ -17,7 +20,7 @@ createServer(async (req, res) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   if (req.method === "POST" && req.url === "/api/chat") {
     if (
-      !["localhost:3010", "127.0.0.1:3010"].includes(req.headers.host) ||
+      !hosts.includes(req.headers.host) ||
       (req.headers.origin &&
         req.headers.origin !== "http://" + req.headers.host) ||
       req.headers["content-type"] !== "application/json"

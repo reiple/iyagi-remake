@@ -9,6 +9,7 @@ import { graveyard, nest, summit, witch, zones } from "./routes.mjs";
 import { Chart, den } from "./graveyard-map.mjs";
 import { seen as witchSeen } from "./witch-map.mjs";
 import { rooms as town, moves as townMoves } from "./training.fixture.mjs";
+import { characterId, characterName as who } from "./character.mjs";
 
 const back = { 북: "남", 남: "북", 서: "동", 동: "서", 나가는길: "광장" };
 const order = ["동", "서", "남", "북"];
@@ -46,6 +47,7 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. hurtOnce면 한 번만 낮아진다. heal이면 사냥을 멈춘 동안 회복한다.
 //   absent: { 구루: n } 처음 n번은 안내 NPC가 보이지 않는다. lessonReply: 수련 명령의 응답.
 //   start: 처음 상태에서 바꿀 값. realCost: 수련 비용을 실측값에 맞춘다.
+//   respawn: 광장에 돌아오면 둥지 몹이 다시 난다(혼잣말 없이 둥지만 도는 NEST_MAIN 시험).
 //   deathAt: 이 이동에서 치료소로 옮겨진다. needTraining: 이 이동부터 지능이 하나 모자라다.
 //   마녀촌: witchMobs { 방: 몹 } 그 방의 몹을 바꾼다(기본은 좀비와 흑마법사가 번갈아). noAssist면
 //     삼매신수를 모른다. recallFail: 처음 n번의 오번은 아무 일도 없다. unwear: 오번 한 번 뒤
@@ -397,7 +399,7 @@ export function world(options = {}, saved) {
     if (cmd === "봐") return show();
     if (cmd === "점수")
       return (
-        `[ 전산학과 ]\n당신은 이제 뿌듯한 포만감을 느낍니다.( 포만감 : ${state.fullness} )\n| 체 력 | ${state.hp} / 2860 |\n` +
+        `[ ${who} ]\n당신은 이제 뿌듯한 포만감을 느낍니다.( 포만감 : ${state.fullness} )\n| 체 력 | ${state.hp} / 2860 |\n` +
         `| 정신력 | ${state.mp} / 3950 |\n| 이동력 | ${state.movement} / 640 |\n` +
         `| 힘 | ${state.stats.힘} | 민첩성 | ${state.stats.민첩성} | 인 내 | ${state.stats.인내} |\n` +
         `| 지 능 | ${state.stats.지능} | 정확도 | ${state.stats.정확도} | 다리힘 | ${state.stats.다리힘} |\n` +
@@ -460,7 +462,7 @@ export function world(options = {}, saved) {
       state.banner = true;
       return "당신은 십이지번을 착용합니다.\n";
     }
-    if (cmd === "전산학과 오번") {
+    if (cmd === who + " 오번") {
       state.recalls = (state.recalls ?? 0) + 1;
       if (state.recalls <= (options.recallFail ?? 0)) return "아무 일도 일어나지 않았다.\n";
       if (!state.banner) return "십이지번이 없어 부를 수 없습니다.\n";
@@ -473,7 +475,7 @@ export function world(options = {}, saved) {
       // 2026-12-19 실서버의 문구. 실제로는 약 7초 걸린다.
       return (
         "- 당신은 오번을 꺼내어 하늘높이 던지며 소리칩니다.\n" +
-        "전산학과의 말의 기운이 당신을 태우고 광장으로 왔습니다.\n" +
+        who + "의 말의 기운이 당신을 태우고 광장으로 왔습니다.\n" +
         show()
       );
     }
@@ -600,6 +602,9 @@ export function world(options = {}, saved) {
       }
     }
     state.at = next;
+    // respawn: 혼잣말 없이 둥지만 도는 시험에서는 광장에 돌아올 때 둥지 몹이 다시 난다.
+    if (options.respawn && next === "광장")
+      state.cleared = state.cleared.filter((x) => !/^(?:벌레굴|둥지)/.test(x));
     if (next === witchRooms[options.roadHurtAt]) state.hp = 1200;
     if (inWitch(next)) {
       state.witchSteps = (state.witchSteps ?? 0) + 1;
@@ -721,7 +726,12 @@ if (process.env.GRAVEYARD_SCENARIO) {
   let lapOptions = saved?.lapOptions;
   let connected = true,
     summitLap = 1;
-  if (!saved) state.at = game.summitRoad.at(-1);
+  // idle: 광장에서 지정만 해 두고 멈춘 혼잣말(기본 벌레둥지)로 시작한다. 정지 출처는 에이전트가 아니다.
+  if (scenario.idle && !saved) {
+    file = scenario.idle.file ?? nest;
+    scriptState = "stopped";
+    token = "manual-0";
+  } else if (!saved) state.at = game.summitRoad.at(-1);
   const add = (chunk) => {
     text += chunk;
     lap?.feed(chunk);
@@ -927,8 +937,8 @@ if (process.env.GRAVEYARD_SCENARIO) {
   };
   syncBuiltinESMExports();
   const character = () => ({
-    id: "2a0974e5-28c8-4d74-8ea1-e1e4f9ab8729",
-    name: "전산학과",
+    id: characterId,
+    name: who,
     connected,
     loginState: connected ? "ready" : "offline",
     connectionGeneration: connected ? 1 : 2,
@@ -940,7 +950,7 @@ if (process.env.GRAVEYARD_SCENARIO) {
       state: "ok",
       lastCheckedAt,
       latest: {
-        name: "전산학과",
+        name: who,
         scriptState: "running",
         observedAt: new Date(now()).toISOString(),
         experience: state.xp,
@@ -1027,6 +1037,6 @@ if (process.env.GRAVEYARD_SCENARIO) {
   // 산촌 길의 방 기록은 시나리오가 직접 만들지 않고 가짜 지도에서 가져온다.
   const growthFile = process.env.STATUS_DIR + "/growth.json";
   const memory = JSON.parse(fs.readFileSync(growthFile, "utf8"));
-  memory.trail ??= game.summitRoad.map((name) => roomKey(game.key(name)));
+  if (!scenario.idle) memory.trail ??= game.summitRoad.map((name) => roomKey(game.key(name)));
   write(growthFile, JSON.stringify(memory));
 }
