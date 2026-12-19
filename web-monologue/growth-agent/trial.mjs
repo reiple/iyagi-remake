@@ -5,6 +5,8 @@ import { entry, resourceGaps } from "./region-advisor.mjs";
 // 첫 시험의 최저 체력은 94%였다. 절반은 전투 한 번으로 회차가 끝나지 않고,
 // 돌아오는 길에 전투를 한 번 더 치를 몫이 남는 값이다.
 const minHpRatio = 0.5;
+// 마녀촌에서 새 몹을 치기 시작하는 체력. 이보다 낮으면 먼저 덤빈 몹만 상대하고 지나간다.
+export const engageHpRatio = 0.7;
 // 실측 속도(24.8분에 11/40)로 한 바퀴는 약 90분이다. 총 시간은 그 두 배까지 둔다.
 export const lapLimitMs = 180 * 60_000;
 // 방도 처치 수도 늘지 않는 시간. 멸겁화를 30번 넘게 쓴 왕역귀 전투(5분 이상)의 약 네 배다.
@@ -153,6 +155,7 @@ export function recordVisit(nest, trial) {
     dodged: r.dodged,
     restMinutes: r.restMinutes,
     strange: r.strange,
+    ...(r.own?.length && { own: r.own }),
   };
   nest.visits = [visit, ...(nest.visits ?? [])].slice(0, keepVisits);
   const total = (nest.total ??= { visits: 0, xp: 0, minutes: 0 });
@@ -374,6 +377,7 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
     dodged: r.dodged,
     strange: r.strange,
     ...(r.users?.length && { users: r.users }),
+    ...(r.own?.length && { own: r.own }),
     lowHp: r.lowHp,
     maxHp: r.maxHp,
   };
@@ -520,6 +524,7 @@ export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) 
       strange: trial.strange,
     }),
     ...(trial.witch && { users: trial.users ?? [] }),
+    ...((trial.nest || trial.witch) && trial.own?.length && { own: trial.own, ownDodged: trial.ownDodged ?? 0 }),
     ...(trial.nest && { restMinutes: trial.restMs / 60_000 }),
     ...(trial.witch && { assists: trial.assists }),
     kills: trial.kills,
@@ -594,6 +599,7 @@ export function trialSummary(trial) {
     ...(r.assists ? ["삼매신수 " + fmt(r.assists) + "회"] : []),
     ...(r.strange?.length ? ["모르는 줄 " + r.strange.map((x) => "“" + x + "”").join(", ")] : []),
     ...(r.users?.length ? ["사용자로 본 줄 " + r.users.map((x) => "“" + x + "”").join(", ")] : []),
+    ...(r.own?.length ? ["우리 캐릭터로 본 줄(겹침 아님) " + r.own.map((x) => "“" + x + "”").join(", ")] : []),
     "몹 " + (r.mobs.join(", ") || "미확인"),
     "멸겁화 " +
       (r.damage

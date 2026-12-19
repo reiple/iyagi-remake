@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { graveyard, summit, village, witch, zones } from "./routes.mjs";
 import * as map from "./witch-map.mjs";
-import { readView } from "./nest-lap.mjs";
+import { ownList, ownNames, readView } from "./nest-lap.mjs";
 import { runAgent } from "./agent.fixture.mjs";
 import { build, world } from "./graveyard.fixture.mjs";
 import { direct } from "./chat.mjs";
@@ -721,4 +721,100 @@ test("떠나기 직전 정신력이 30분 안에 차지 않으면 떠나지 않�
   assert.equal(r.memory.witch.no, undefined);
   assert.match(r.memory.witch.holdReason, /출발 전 회복 실패/);
   assert.equal(r.memory.witch.proof, undefined);
+});
+
+test("우리 캐릭터 이름 줄은 다른 사용자가 아니라 own으로 읽고 자기 이름은 목록에서 뺀다", () => {
+  assert.deepEqual(ownList("전산학과, 영문학과 심리학과", "전산학과"), ["영문학과", "심리학과"]);
+  assert.deepEqual(ownList("", "전산학과"), []);
+  assert(!ownNames.includes("전산학과"));
+  assert.deepEqual(ownNames, ["영문학과", "심리학과", "국문학과", "전자과"]);
+  const view = readView(
+    "<<  마녀촌 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n좀비가 있다.\n" +
+      "영문학과가 서 있다.\n심리학과가 좀비를 공격하고 있다!\n철수가 서 있다.\n[1,2,3]",
+    map.mobs,
+  );
+  assert.deepEqual(view.own, ["영문학과", "심리학과"]);
+  assert.deepEqual(view.ownLines, ["영문학과가 서 있다.", "심리학과가 좀비를 공격하고 있다!"]);
+  assert.deepEqual(view.users, ["철수"]);
+  // 우리 캐릭터만 있으면 users는 비어 있다.
+  const ours = readView("<<  마녀촌 >>\n출구는 동 쪽\n좀비가 있다.\n영문학과가 서 있다.\n[1,2,3]", map.mobs);
+  assert.deepEqual(ours.users, []);
+  assert.deepEqual(ours.own, ["영문학과"]);
+});
+
+test("우리 캐릭터와 세 곳 넘게 겹쳐도 회차를 멈추지 않고 그 방만 싸우지 않고 지나가며 own으로 남긴다", () => {
+  const visitors = {};
+  const rooms = stopRooms(4);
+  visitors[rooms[0]] = "영문학과가 서 있다.";
+  visitors[rooms[1]] = "심리학과가 좀비를 공격하고 있다!";
+  visitors[rooms[2]] = "영문학과가 서 있다.";
+  visitors[rooms[3]] = "국문학과가 서 있다.";
+  const r = go({ world: { visitors } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.equal(result.home, true);
+  assert.equal(result.dodged ?? 0, 0);
+  assert.equal(result.ownDodged, 4);
+  assert.equal(result.kills, 114);
+  assert.deepEqual(result.users ?? [], []);
+  assert.deepEqual(
+    [...new Set(result.own.map((x) => x.line ?? x))].length >= 3,
+    true,
+    JSON.stringify(result.own),
+  );
+  for (const room of rooms) assert(!r.saved.game.struck.includes(room), room);
+  assert.match(r.out, /우리 캐릭터 확인/);
+});
+
+test("마녀촌에서 싸우다 체력이 기준 아래로 떨어지면 지나온 방으로 도망가고 오번으로 돌아온다", () => {
+  const r = go({ world: { witchHit: { at: 30, hp: 900, casts: 8 } } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, false, r.out);
+  assert.match(result.reason, /^체력 저하 · 900 < 1430/);
+  assert.equal(result.home, true);
+  assert.equal(result.returned, "오번");
+  const sent = trip(r);
+  const hit = sent.lastIndexOf("귀신 쳐");
+  const flee = sent.findIndex((cmd, i) => i > hit && / 도망$/.test(cmd));
+  assert(flee > hit, sent.slice(hit).join(","));
+  // 체력이 떨어진 뒤로는 더 치지 않고 도망갔다.
+  assert(sent.slice(hit + 1, flee).length <= 1, sent.slice(hit).join(","));
+  assert(!sent.slice(flee).includes("귀신 쳐"));
+  assert.equal(sent.at(-1), "전산학과 오번");
+  assert(r.out.includes("지나온 방으로 도망"), r.out);
+});
+
+test("마녀촌에서 도망가지 못하면 싸움을 끝내고 오번으로 돌아온다", () => {
+  const r = go({ world: { witchHit: { at: 30, hp: 900, casts: 3 }, fleeFail: 99 } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, false, r.out);
+  assert.match(result.reason, /^체력 저하/);
+  assert.equal(result.returned, "오번");
+  assert(r.out.includes("도망가지 못해 싸움을 끝냄"), r.out);
+  assert.equal(trip(r).at(-1), "전산학과 오번");
+});
+
+test("체력이 70% 아래면 새 몹을 치지 않고 지나가며, 체력 저하 기준 위면 회차는 잇는다", () => {
+  const r = go({ world: { witchHurtAt: 30, witchHurtHp: 1800 } });
+  const sent = trip(r);
+  const moves = sent.map((cmd, i) => [cmd, i]).filter(([cmd]) => isMove(cmd));
+  const hurt = moves[map.gate - 1 + 30 - 1][1];
+  assert(!sent.slice(hurt).includes("귀신 쳐"), sent.slice(hurt).join(","));
+  assert.match(r.out, /새로 공격하지 않고 지나가기/);
+  assert.notEqual(r.memory.trial.result.reason ?? "", "다른 사용자와 3곳 연속 겹침");
+});
+
+test("WITCH_START_DELAY 분만큼 에이전트 시작 뒤 첫 마녀촌 출발을 늦춘다", () => {
+  const r = go({ minutes: 100 }, { env: { WITCH_START_DELAY: "20" } });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  // 로그 시각으로 에이전트를 켠 때와 마녀촌 시험을 시작한 때를 잰다.
+  const at = (out, pattern) => Date.parse(out.split("\n").find((line) => pattern.test(line)).split(" ")[0]);
+  const delayed = at(r.out, /한 바퀴 시험 사냥 시작/) - at(r.out, /첫 마녀촌 출발 엇갈림 · 분 20/);
+  assert(delayed >= 20 * 60_000, String(delayed / 60_000));
+  // 꺼 두면 엇갈림 없이 첫 회차 끝에 바로 떠난다.
+  const plain = proven();
+  assert.doesNotMatch(plain.out, /엇갈림/);
+  const first = Date.parse(plain.out.split("\n")[0].split(" ")[0]);
+  assert(at(plain.out, /한 바퀴 시험 사냥 시작/) - first < delayed);
 });

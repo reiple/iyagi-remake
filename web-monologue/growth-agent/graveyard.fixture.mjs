@@ -54,7 +54,8 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   마녀촌: witchMobs { 방: 몹 } 그 방의 몹을 바꾼다(기본은 좀비와 흑마법사가 번갈아). noAssist면
 //     삼매신수를 모른다. recallFail: 처음 n번의 오번은 아무 일도 없다. unwear: 오번 한 번 뒤
 //     십이지번이 풀린다. witchSealed: "방 방향" 마녀촌 길의 이 출구가 보이지 않는다.
-//     witchHurtAt: 마녀촌 안의 이 이동 뒤 체력이 낮다. koreaView: 한국이동 응답에 방 화면이 온다(기본은
+//     witchHit { at, hp, casts }: 마녀촌 안 이 이동 뒤 처음 친 몹에게 맞아 체력이 hp가 되고 casts번 버틴다.
+//     witchHurtAt: 마녀촌 안의 이 이동 뒤 체력이 낮다(witchHurtHp, 기본 1200). koreaView: 한국이동 응답에 방 화면이 온다(기본은
 //     서양이동처럼 한 줄뿐). koreaTo: 숲속의 공터에서 한국이동으로
 //     가는 방(기본 광장 서쪽). forestBite: 마녀촌 길의 이 번호 방에 처음 들어가면 흡혈박쥐가 덤빈다.
 //     roadHurtAt: 마녀촌 길의 이 번호 방에 들어가면 체력이 낮다. grabOnLeave { 방: 몹 } 그 방을
@@ -564,6 +565,12 @@ export function world(options = {}, saved) {
           : "무덤귀신";
       (state.struck ??= []).push(state.at);
       state.need = toughHere() ? options.tough.casts : 1;
+      // witchHit: 마녀촌 안 이 이동 뒤 처음 친 몹이 세게 때려 체력이 떨어지고 오래 버틴다.
+      if (inWitch() && options.witchHit && state.witchSteps >= options.witchHit.at && !state.witchHitDone) {
+        state.witchHitDone = true;
+        state.need = options.witchHit.casts ?? 8;
+        state.hp = options.witchHit.hp ?? 1000;
+      }
       return `당신은 ${state.fighting}을 주먹으로 조금 아프게 때렸습니다. [12]\n`;
     }
     if (cmd === "멸겁화") {
@@ -630,7 +637,7 @@ export function world(options = {}, saved) {
     if (next === witchRooms[options.roadHurtAt]) state.hp = 1200;
     if (inWitch(next)) {
       state.witchSteps = (state.witchSteps ?? 0) + 1;
-      if (state.witchSteps === options.witchHurtAt) state.hp = 1200;
+      if (state.witchSteps === options.witchHurtAt) state.hp = options.witchHurtHp ?? 1200;
     }
     const ambush =
       (options.ambush?.includes(next) && mobHere()) ||

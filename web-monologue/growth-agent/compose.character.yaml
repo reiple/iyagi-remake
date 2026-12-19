@@ -23,6 +23,8 @@ services:
       WITCH_TRIAL: "${WITCH_TRIAL:-1}"
       WITCH_HUNT: "${WITCH_HUNT:-1}"
       WITCH_MOBS: "${WITCH_MOBS:-}"
+      WITCH_START_DELAY: "${WITCH_START_DELAY:-0}"
+      OWN_CHARACTERS: "${OWN_CHARACTERS:-전산학과,영문학과,심리학과,국문학과,전자과}"
       ACTIVE: "${ACTIVE:-1}"
     restart: unless-stopped
     volumes:
