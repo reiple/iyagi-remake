@@ -12,6 +12,9 @@ services:
       GRAVEYARD_HUNT: "${GRAVEYARD_HUNT:-0}"
       NEST_TRIAL: "${NEST_TRIAL:-0}"
       NEST_HUNT: "${NEST_HUNT:-0}"
+      WITCH_TRIAL: "${WITCH_TRIAL:-0}"
+      WITCH_HUNT: "${WITCH_HUNT:-0}"
+      WITCH_MOBS: "${WITCH_MOBS:-}"
       ACTIVE: "${ACTIVE:-1}"
     restart: unless-stopped
     volumes:

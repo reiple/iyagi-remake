@@ -147,8 +147,9 @@ function render(s) {
   );
   put("mountainReason", mountain?.reason || "");
   // 벌레둥지 시험은 묘지 회차가 이어져도 지워지지 않게 다른 칸에 남긴다.
-  renderTrial(s.trial?.nest ? null : s.trial, s.graveyard);
+  renderTrial(s.trial?.nest || s.trial?.witch ? null : s.trial, s.graveyard);
   renderNest(s.nest, s.trial?.nest ? s.trial : null);
+  renderWitch(s.witch, s.trial?.witch ? s.trial : null);
   renderMeasurement(measured, s.threshold);
   if (!events.length || events[0]?.at !== s.events?.[0]?.at) {
     events = s.events ?? [];
@@ -190,6 +191,48 @@ function renderNest(nest, open) {
     $("nestRows").replaceChildren();
     put("nestReason", "");
   }
+}
+// 마녀촌은 진행 중이면 그 회차를, 아니면 마지막 회차와 누적 시간당 경험치를 보여 준다.
+function renderWitch(witch, open) {
+  const trial = open ?? (witch?.result && !witch.hunt ? { result: witch.result } : null);
+  $("witch").hidden = !trial && !witch?.on;
+  put("witchTitle", (open ? open.hunt : witch?.hunt) ? "마녀촌 회차" : "마녀촌 시험");
+  put("witchLabel", witch ? witch.label + " · " + witch.reason : "");
+  if (trial) return showLap("witch", trial, ["묘지 시간당 경험치", trial.result?.yardXpPerHour]);
+  const last = witch?.runs?.[0];
+  put("witchState", witch?.total?.runs ? num(witch.total.runs) + "번 다녀옴" : "기록 없음");
+  const minutes = (x) => (x == null ? "—" : x.toFixed(1) + "분");
+  const rows = witch?.total?.runs
+    ? [
+        ["마녀촌 시간당 경험치", num(witch.rate)],
+        ["회차 완료", num(witch.laps) + "번"],
+        ["연달아 실패", num(witch.fails) + "번"],
+        ...(last
+          ? [
+              ["마지막", last.complete ? "한 바퀴 완료" : "중단"],
+              ["돌아온 방법", last.home ? (last.returned ?? "—") : "광장 복귀 못 함"],
+              ["걸린 시간", minutes(last.minutes)],
+              ["얻은 경험치", num(last.xp)],
+              ["잡은 몹", num(last.kills) + "마리"],
+              ["비켜 간 방", num(last.dodged) + "곳"],
+            ]
+          : []),
+      ]
+    : [];
+  $("witchRows").replaceChildren(
+    ...rows.map(([label, value]) => {
+      const line = el("div", "");
+      line.className = "line measure";
+      line.append(el("span", label), el("b", value));
+      return line;
+    }),
+  );
+  put(
+    "witchReason",
+    [last?.reason, last?.strange?.length && "모르는 줄: " + last.strange.join(" / ")]
+      .filter(Boolean)
+      .join(" · "),
+  );
 }
 function renderVisits(nest) {
   $("nest").hidden = false;

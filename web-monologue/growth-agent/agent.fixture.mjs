@@ -16,7 +16,17 @@ const reached = {
 // 웹 모노로그나 게임 서버에는 요청이 나가지 않는다.
 export function runAgent(
   scenario,
-  { trial = "1", hunt = "0", nest = "0", nestHunt = "0", memory, prices = reached } = {},
+  {
+    trial = "1",
+    hunt = "0",
+    nest = "0",
+    nestHunt = "0",
+    witch = "0",
+    witchHunt = "0",
+    witchMobs,
+    memory,
+    prices = reached,
+  } = {},
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "growth-graveyard-"));
   const state = path.join(dir, "growth.json");
@@ -49,6 +59,9 @@ export function runAgent(
     GRAVEYARD_HUNT: hunt,
     NEST_TRIAL: nest,
     NEST_HUNT: nestHunt,
+    WITCH_TRIAL: witch,
+    WITCH_HUNT: witchHunt,
+    ...(witchMobs && { WITCH_MOBS: witchMobs }),
   };
   if (trial === null) delete env.GRAVEYARD_TRIAL;
   else env.GRAVEYARD_TRIAL = trial;
@@ -59,7 +72,8 @@ export function runAgent(
       {
         cwd: path.dirname(fileURLToPath(import.meta.url)),
         encoding: "utf8",
-        timeout: 60000,
+        // 긴 시나리오(묘지 540분 등)는 이 PC에서 50~60초가 걸려 여유를 둔다.
+        timeout: 120000,
         maxBuffer: 64 * 1024 * 1024,
         env,
       },

@@ -223,13 +223,139 @@ export function recordLap(yard, trial, huntNo, now = Date.now()) {
   }
 }
 
-// nest는 벌레둥지 시험 번호다. 이때도 no에는 묘지 시험 번호를 그대로 둔다.
-export function newTrial(no, gen, stats, hunt = false, now = Date.now(), nest) {
+// 마녀촌(WITCH_TRIAL·WITCH_HUNT). 공략의 진입 기준(민첩성 240, 정확도 180, 레벨 130, 임무 1-4)과
+// 광장으로 돌아오는 오번에 쓰는 십이지신술 31, 십이지번을 확인한다. stats.레벨은 부르는 쪽이
+// 여섯 능력치로 계산해 넣는다.
+const witchEntry = { ...entry("마녀촌"), 십이지신술: 31 };
+export function witchGaps(memory, stats = {}) {
+  const values = { ...stats, 십이지신술: memory.prices?.십이지신술?.value };
+  const gaps = Object.entries(witchEntry)
+    .filter(([name, min]) => !(values[name] >= min))
+    .map(([name, min]) => name + " " + min);
+  if (memory.missions?.["1-4"] !== "완료") gaps.push("임무 1-4");
+  if (memory.banner?.state !== "착용 명령 보냄") gaps.push("십이지번");
+  return gaps;
+}
+export const witchRate = (book) =>
+  book?.total?.minutes > 0 ? Math.round((book.total.xp * 60) / book.total.minutes) : null;
+// 시험(no)은 번호마다 한 번 한다. 주 사냥(hunt)은 시험이나 회차로 한 바퀴 완주와 광장 복귀를
+// 확인한 뒤에만 쓰고, 묘지처럼 연달아 maxFails번 실패하면 번호를 바꿀 때까지 쓰지 않는다.
+export function witchView(no, hunt, memory, selected, stats, now = Date.now()) {
+  const { trial, witch: book = {} } = memory;
+  const gaps = witchGaps(memory, stats);
+  const held = book.holdAt + holdMs - now;
+  const failed = book.failedAt + failHoldMs - now;
+  const [label, reason] =
+    trial?.witch && !trial.result
+      ? ["진행 중", "마치면 확인된 길이나 오번으로 광장에 돌아옵니다."]
+      : !no && !hunt
+        ? ["꺼짐", "WITCH_TRIAL 번호를 지정하면 한 바퀴를 한 번 시험합니다."]
+        : held > 0 && held <= holdMs
+          ? [
+              "보류",
+              `${book.holdReason ?? "준비를 마치지 못함"} · ${Math.ceil(held / 60_000)}분 뒤 다시 봅니다.`,
+            ]
+          : selected === village || gaps.length
+            ? ["조건 미달", gaps.join(", ") || "산촌 길을 확인한 뒤에 갑니다."]
+            : no && book.no !== no
+              ? ["대기", "다음에 광장에 있을 때 한 바퀴를 한 번 시험합니다."]
+              : !hunt
+                ? ["시험 마침", `${no}번 시험을 마쳤습니다. 다시 하려면 WITCH_TRIAL 번호를 바꾸세요.`]
+                : !book.proof
+                  ? ["시험 필요", "한 바퀴 완주와 광장 복귀를 확인할 때까지 가지 않습니다."]
+                  : book.stopped === hunt
+                    ? [
+                        "중지",
+                        `마녀촌 회차가 ${maxFails}번 연달아 실패했습니다. 다시 하려면 WITCH_HUNT 번호를 바꾸세요.`,
+                      ]
+                    : failed > 0 && failed <= failHoldMs
+                      ? ["보류", `지난 회차 실패 · ${Math.ceil(failed / 60_000)}분 뒤 다시 갑니다.`]
+                      : ["사용", "마녀촌에서 회차를 반복합니다."];
+  return {
+    on: !!(no || hunt),
+    hunt: !!hunt,
+    label,
+    reason,
+    laps: book.laps ?? 0,
+    fails: book.fails ?? 0,
+    rate: witchRate(book),
+    total: book.total ?? { runs: 0, xp: 0, minutes: 0 },
+    runs: (book.runs ?? []).slice(0, 5),
+    result: book.result ?? null,
+  };
+}
+// 광장에 있을 때 마녀촌으로 갈지. "witch"는 한 바퀴 시험, "witchHunt"는 주 사냥 회차다.
+export function witchDue(no, hunt, memory, selected, stats, now = Date.now()) {
+  const { label } = witchView(no, hunt, memory, selected, stats, now);
+  return label === "대기" ? "witch" : label === "사용" ? "witchHunt" : null;
+}
+// 회차마다 결과를 쌓고, 완주 확인과 실패 횟수를 남긴다.
+export function recordWitch(book, trial, hunt, now = Date.now()) {
+  const r = trial.result;
+  const run = {
+    at: r.endedAt,
+    hunt: !!trial.hunt,
+    complete: r.complete,
+    home: r.home,
+    returned: r.returned,
+    reason: r.reason,
+    minutes: r.minutes,
+    totalMinutes: r.totalMinutes,
+    xp: r.xp,
+    xpPerHour: r.xpPerHour,
+    kills: r.kills,
+    dodged: r.dodged,
+    strange: r.strange,
+    lowHp: r.lowHp,
+    maxHp: r.maxHp,
+  };
+  book.runs = [run, ...(book.runs ?? [])].slice(0, keepVisits);
+  const total = (book.total ??= { runs: 0, xp: 0, minutes: 0 });
+  total.runs++;
+  if (r.xp !== null && r.minutes > 0) {
+    total.xp += r.xp;
+    total.minutes += r.minutes;
+  }
+  if (!trial.hunt) book.result = { no: trial.witch, ...r };
+  if (r.complete && r.home && r.returned !== "치료소")
+    book.proof ??= { at: now, no: trial.witch, hunt: !!trial.hunt };
+  if (!trial.hunt) return run;
+  if (trial.fault) {
+    book.fails = (book.fails ?? 0) + 1;
+    book.failedAt = now;
+    if (book.fails >= maxFails) book.stopped = hunt;
+  } else if (r.complete && r.home) {
+    book.fails = 0;
+    book.laps = (book.laps ?? 0) + 1;
+    delete book.failedAt;
+  }
+  return run;
+}
+export function witchSummary(view) {
+  const last = view.runs[0];
+  return [
+    `마녀촌 · ${view.label}. ${view.reason}`,
+    `시간당 경험치 ${rate(view.rate)}`,
+    `${view.total.runs}번 다녀옴 · 회차 완료 ${view.laps}번`,
+    ...(last
+      ? [
+          `마지막 ${last.hunt ? "회차" : "시험"} ${last.complete ? "한 바퀴 완료" : "중단 · " + last.reason}` +
+            ` · ${last.home ? "광장 복귀(" + last.returned + ")" : "광장 복귀 못 함"}` +
+            ` · 처치 ${last.kills}마리 · 경험치 ${rate(last.xp)} · 비켜 간 방 ${last.dodged}곳`,
+        ]
+      : []),
+  ].join(" · ");
+}
+
+// nest는 벌레둥지 시험 번호다. 이때도 no에는 묘지 시험 번호를 그대로 둔다. witch는 마녀촌 시험
+// 번호이거나 주 사냥 회차("회차")다. 둘 다 혼잣말 없이 에이전트가 방마다 직접 돈다.
+export function newTrial(no, gen, stats, hunt = false, now = Date.now(), nest, witch) {
   return {
     no,
     hunt,
-    ...(nest && {
-      nest,
+    ...(witch && { witch, assists: 0 }),
+    ...((nest || witch) && {
+      ...(nest && { nest }),
       movement: stats.movement.current,
       maxMovement: stats.movement.max,
       dodged: 0,
@@ -295,7 +421,7 @@ export function track(trial, added) {
     if (total) trial.kills = Math.max(trial.kills, Number(total));
   }
   // 벌레둥지는 혼잣말 없이 도므로 원본처럼 흡수한 횟수를 처치로 센다.
-  if (trial.nest) trial.kills = trial.downs;
+  if (trial.nest || trial.witch) trial.kills = trial.downs;
 }
 
 export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) {
@@ -320,12 +446,13 @@ export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) 
     xpPerHour:
       xp !== null && minutes > 0 ? Math.round((xp * 60) / minutes) : null,
     summitXpPerHour: summitRate ?? null,
-    ...(trial.nest && {
+    ...((trial.nest || trial.witch) && {
       yardXpPerHour: yardRate ?? null,
       dodged: trial.dodged,
       strange: trial.strange,
-      restMinutes: trial.restMs / 60_000,
     }),
+    ...(trial.nest && { restMinutes: trial.restMs / 60_000 }),
+    ...(trial.witch && { assists: trial.assists }),
     kills: trial.kills,
     mobs: Object.keys(trial.mobs),
     damage: count
@@ -344,11 +471,13 @@ export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) 
 
 export function trialView(trial) {
   if (!trial) return null;
-  const { no, hunt, nest, stage, startedAt, reason, kills, lowHp, lowMp, result } = trial;
+  const { no, hunt, nest, witch, stage, startedAt, reason, kills, lowHp, lowMp, result } =
+    trial;
   return {
     no,
     hunt: !!hunt,
     ...(nest && { nest }),
+    ...(witch && { witch }),
     stage,
     startedAt,
     reason,
@@ -363,7 +492,7 @@ const fmt = (n) => (n == null ? "미확인" : n.toLocaleString("ko-KR"));
 export function trialSummary(trial) {
   if (!trial) return "묘지 시험 기록이 없습니다.";
   const r = trial.result;
-  const zone = trial.nest ? "벌레둥지" : "묘지";
+  const zone = trial.witch ? "마녀촌" : trial.nest ? "벌레둥지" : "묘지";
   const name = zone + (trial.hunt ? " 회차" : " 시험");
   if (!r)
     return (
@@ -376,12 +505,14 @@ export function trialSummary(trial) {
     );
   return [
     r.complete ? zone + " 한 바퀴 완료" : name + " 중단 · " + r.reason,
-    r.home ? "광장 복귀 확인" : "광장 복귀 못 함 · " + r.returned,
+    r.home
+      ? "광장 복귀 확인" + (trial.witch && r.returned ? "(" + r.returned + ")" : "")
+      : "광장 복귀 못 함 · " + r.returned,
     "사냥 " + (r.minutes == null ? "시작 안 함" : r.minutes.toFixed(1) + "분"),
     "경험치 " + fmt(r.xp),
     "시간당 " +
       fmt(r.xpPerHour) +
-      (trial.nest
+      (trial.nest || trial.witch
         ? " (묘지 " + fmt(r.yardXpPerHour) + ")"
         : " (산촌 " + fmt(r.summitXpPerHour) + ")"),
     "처치 " + fmt(r.kills) + "마리",
@@ -389,8 +520,9 @@ export function trialSummary(trial) {
       ? []
       : [
           "비켜 간 방 " + fmt(r.dodged) + "곳" + (r.dodged ? "(묘지와 비교할 때 감안)" : ""),
-          "이동력 회복 " + r.restMinutes.toFixed(1) + "분",
+          ...(r.restMinutes == null ? [] : ["이동력 회복 " + r.restMinutes.toFixed(1) + "분"]),
         ]),
+    ...(r.assists ? ["삼매신수 " + fmt(r.assists) + "회"] : []),
     ...(r.strange?.length ? ["모르는 줄 " + r.strange.map((x) => "“" + x + "”").join(", ")] : []),
     "몹 " + (r.mobs.join(", ") || "미확인"),
     "멸겁화 " +

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import timers from "node:timers/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { graveyard, nest, summit, zones } from "./routes.mjs";
+import { graveyard, nest, summit, witch, zones } from "./routes.mjs";
 import { Chart, den } from "./graveyard-map.mjs";
 import { rooms as town, moves as townMoves } from "./training.fixture.mjs";
 
@@ -46,6 +46,10 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   absent: { 구루: n } 처음 n번은 안내 NPC가 보이지 않는다. lessonReply: 수련 명령의 응답.
 //   start: 처음 상태에서 바꿀 값. realCost: 수련 비용을 실측값에 맞춘다.
 //   deathAt: 이 이동에서 치료소로 옮겨진다. needTraining: 이 이동부터 지능이 하나 모자라다.
+//   마녀촌: witchMobs { 방: 몹 } 그 방의 몹을 바꾼다(기본은 좀비와 흑마법사가 번갈아). noAssist면
+//     삼매신수를 모른다. recallFail: 처음 n번의 오번은 아무 일도 없다. unwear: 오번 한 번 뒤
+//     십이지번이 풀린다. witchSealed: "방 방향" 마녀촌 길의 이 출구가 보이지 않는다.
+//     witchHurtAt: 마녀촌 안의 이 이동 뒤 체력이 낮다.
 export function build({
   brokenRoad,
   strangeEnd,
@@ -53,6 +57,7 @@ export function build({
   oneWay = [],
   sealed,
   burrowTitles = {},
+  witchSealed,
 } = {}) {
   const rooms = {
     광장: {
@@ -154,6 +159,51 @@ export function build({
     }
     rooms[name] = { title, exits, extra: extra ? extra.split(" ") : [] };
   }
+  // 마녀촌. 서쪽 방에서 서양이동으로 서양에 가서 원본 방목록을 격자로 따라 방을 만든다.
+  // 방 이름과 배치는 시험용으로 지었다. 한 바퀴의 끝은 원본처럼 마녀촌 첫 방으로 돌아온다.
+  rooms["광장 서쪽"] = { title: "서양 가는 곳", exits: {}, extra: ["서양이동"] };
+  join("광장", "서", "광장 서쪽");
+  const witchRooms = ["광장", "광장 서쪽"];
+  const { outward: westward, loop: witchLoop } = zones[witch];
+  const grid = {};
+  let wx = 0,
+    wy = 0,
+    zoneName = "서양";
+  const place = (name, title) => {
+    rooms[name] ??= { title, exits: {}, extra: [] };
+    witchRooms.push(name);
+    return name;
+  };
+  place((grid["서양 0,0"] = "서양 0,0"), "서양 들판");
+  rooms["광장 서쪽"].go = { 서양이동: "서양 0,0" };
+  for (const dir of [...westward.slice(2), ...witchLoop]) {
+    const from = witchRooms.at(-1);
+    if (dir === "샛길" || dir === "마녀촌") {
+      const to = place(dir === "샛길" ? "샛길" : "마녀촌 0,0", dir === "샛길" ? "샛길" : "마녀촌");
+      rooms[from].extra.push(dir);
+      (rooms[from].go ??= {})[dir] = to;
+      // 샛길 방에도 출구 줄이 있게 막다른 방을 하나 둔다.
+      if (dir === "샛길") {
+        rooms["샛길 끝"] = { title: "샛길", exits: {}, extra: [] };
+        join(to, "북", "샛길 끝");
+      }
+      if (dir === "마녀촌") {
+        zoneName = "마녀촌";
+        wx = wy = 0;
+        grid["마녀촌 0,0"] = to;
+      }
+      continue;
+    }
+    wx += (dir === "동") - (dir === "서");
+    wy += (dir === "북") - (dir === "남");
+    const spot = zoneName + " " + wx + "," + wy;
+    const to = place((grid[spot] ??= spot), zoneName === "서양" ? "서양 들판" : "마녀촌");
+    join(from, dir, to);
+  }
+  if (witchSealed) {
+    const [n, dir] = witchSealed.split(" ");
+    delete rooms[witchRooms[n]].exits[dir];
+  }
   rooms[den].go = { 땅속: "둥지 1" };
   for (const line of burrow.split(/[|\n]/)) {
     const [n, title, ...ways] = line.split(" ");
@@ -175,12 +225,12 @@ export function build({
   const route = lapRoute.flat();
   for (const n of oneWay) delete rooms[lapRooms[n]].exits[back[route[n - 1]]];
   if (brokenRoad) delete rooms[graveRoad[brokenRoad]].exits[lapRoute[0][brokenRoad]];
-  return { rooms, summitRoad, graveRoad, lapRooms, nestRooms };
+  return { rooms, summitRoad, graveRoad, lapRooms, nestRooms, witchRooms };
 }
 
 const people = { 체질개선소: "구루", 수련장: "준후" };
 export function world(options = {}, saved) {
-  const { rooms, summitRoad, graveRoad, lapRooms, nestRooms } = build(options);
+  const { rooms, summitRoad, graveRoad, lapRooms, nestRooms, witchRooms } = build(options);
   const state = saved ?? {
     at: "광장",
     hp: 2860,
@@ -220,6 +270,9 @@ export function world(options = {}, saved) {
       (state.at.startsWith("둥지") && mobHere()
         ? (state.fighting ?? nestMob()) + "가 있다.\n *티셔츠\n"
         : "") +
+      (state.at.startsWith("마녀촌") && mobHere()
+        ? (state.fighting ?? witchMob()) + "가 있다.\n"
+        : "") +
       (visitor() ? visitor() + "\n" : "")
     );
   };
@@ -237,7 +290,12 @@ export function world(options = {}, saved) {
         : 1000;
     return [xp, Math.floor(xp / 10)];
   };
-  const field = () => /^(?:봉분|외딴|둥지)/.test(state.at);
+  const field = () => /^(?:봉분|외딴|둥지|마녀촌)/.test(state.at);
+  const witchMob = () => {
+    if (options.witchMobs?.[state.at]) return options.witchMobs[state.at];
+    const [x, y] = state.at.split(" ")[1].split(",").map(Number);
+    return (x + y) % 2 ? "흑마법사" : "좀비";
+  };
   const mobHere = () =>
     field() &&
     !state.cleared.includes(state.at) &&
@@ -290,7 +348,30 @@ export function world(options = {}, saved) {
     if (cmd === "경험치") return `당신의 남은 경험치 : ${state.xp}\n`;
     if (cmd === "엑토스탭 봐") return "완전한 상태\n";
     if (cmd === "소지품")
-      return `${state.bag ? "1개의 불갈비\n" : ""}영 기 : ${state.spirit}\n${state.coins}개의 동전\n물품의 무게 : 10\n`;
+      return `${state.bag ? "1개의 불갈비\n" : ""}${state.ownBanner ? "1개의 십이지번\n" : ""}영 기 : ${state.spirit}\n${state.coins}개의 동전\n물품의 무게 : 10\n`;
+    if (cmd === "십이지번 착용" && state.ownBanner) {
+      state.banner = true;
+      return "당신은 십이지번을 착용합니다.\n";
+    }
+    if (cmd === "전산학과 오번") {
+      state.recalls = (state.recalls ?? 0) + 1;
+      if (state.recalls <= (options.recallFail ?? 0)) return "아무 일도 일어나지 않았다.\n";
+      if (!state.banner) return "십이지번이 없어 부를 수 없습니다.\n";
+      if (state.fighting) return "전투중엔 할 수 없습니다.\n";
+      if (state.mp < 1160) return "정신력이 모자랍니다.\n";
+      state.mp -= 1160;
+      if (options.unwear) state.banner = false;
+      state.at = "광장";
+      state.cleared = state.cleared.filter((x) => !x.startsWith("마녀촌"));
+      return "커다란 쥐가 나타나 당신을 태우고 광장으로 달려갑니다.\n" + show();
+    }
+    if (cmd === "삼매신수") {
+      if (options.noAssist) return "모르는 명령입니다.\n";
+      if (!state.fighting) return "누구를 공격하나요?\n";
+      state.mp -= 300;
+      state.assisted = (state.assisted ?? 0) + 1;
+      return cast().replace("불줄기가 쏘아져 나가", "물줄기가 뻗어 나갔습니다");
+    }
     if (cmd === "불갈비 구입" && state.at === "한식집") {
       state.bag = 1;
       return "";
@@ -336,7 +417,9 @@ export function world(options = {}, saved) {
       if (options.joins === state.at) state.joined = state.at;
       state.fighting = state.at.startsWith("둥지")
         ? nestMob()
-        : toughHere()
+        : state.at.startsWith("마녀촌")
+          ? witchMob()
+          : toughHere()
           ? "왕역귀"
           : "무덤귀신";
       (state.struck ??= []).push(state.at);
@@ -386,6 +469,10 @@ export function world(options = {}, saved) {
       }
     }
     state.at = next;
+    if (next.startsWith("마녀촌")) {
+      state.witchSteps = (state.witchSteps ?? 0) + 1;
+      if (state.witchSteps === options.witchHurtAt) state.hp = 1200;
+    }
     const ambush = options.ambush?.includes(next) && mobHere();
     if (ambush) state.fighting = nestMob();
     if (state.hunting) {
@@ -429,6 +516,7 @@ export function world(options = {}, saved) {
     graveRoad,
     lapRooms,
     nestRooms,
+    witchRooms,
     key: (name) => {
       const at = state.at;
       state.at = name;
