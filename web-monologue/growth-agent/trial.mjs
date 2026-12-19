@@ -1,6 +1,8 @@
 import { mountain } from "./mountain.mjs";
 import { summit, village } from "./routes.mjs";
 import { entry, resourceGaps } from "./region-advisor.mjs";
+import { ownNames } from "./nest-lap.mjs";
+import { characterName } from "./character.mjs";
 
 // 첫 시험의 최저 체력은 94%였다. 절반은 전투 한 번으로 회차가 끝나지 않고,
 // 돌아오는 길에 전투를 한 번 더 치를 몫이 남는 값이다.
@@ -37,6 +39,16 @@ export function settingNumber(name, value) {
 // 마녀촌은 오번 몫을 남기며 118방을 돌아야 해서 정신력이 이만큼 찬 뒤 떠난다. 시험 5번은 광장에서
 // 70%로 떠나 최저 674/5,800까지 내려갔다.
 export const witchStartMp = 0.9;
+// 마녀촌은 길이 길어 이동력도 최대치의 이만큼 찬 뒤 떠난다. 2026-12-19 전산학과는 이동력 200으로
+// 떠나 3분 만에 50이 되어 10/118방에서 멈췄다.
+export const witchStartMovement = 0.9;
+// 이동력 부족, 응답 확인 실패, 도착 방 미확인처럼 광장에서 회복하고 다시 가면 되는 중단이다.
+// 광장에 돌아왔으면 실패로 세지 않고 보류 없이 다시 떠난다(연달아 maxRetries번까지).
+export const recoverable = (reason = "") =>
+  /이동력|응답 확인 실패|응답 없음|응답 지연|도착 방 미확인|현재 방 미확인|결과 불명|정신력 회복 제한/.test(
+    reason,
+  );
+export const maxRetries = 3;
 // full이면 마녀촌 출발 기준(정신력 witchStartMp)을 쓴다.
 export function lapGaps(stats, full = false) {
   const gaps = resourceGaps(stats).filter(
@@ -44,7 +56,9 @@ export function lapGaps(stats, full = false) {
   );
   if (full && !(stats.mp?.max > 0 && stats.mp.current >= stats.mp.max * witchStartMp))
     gaps.push("정신력 " + Math.round(witchStartMp * 100) + "%");
-  const movement = Math.min(startMovement, stats.movement.max * 0.8);
+  const movement = full
+    ? Math.ceil(stats.movement.max * witchStartMovement)
+    : Math.min(startMovement, stats.movement.max * 0.8);
   if (stats.movement.current < movement) gaps.push("이동력 " + movement);
   if (!(stats.fullness >= startFullness)) gaps.push("포만감 " + startFullness);
   return gaps;
@@ -391,6 +405,15 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
   if (!trial.hunt) book.result = { no: trial.witch, ...r };
   if (r.complete && r.home && r.returned !== "치료소")
     book.proof ??= { at: now, no: trial.witch, hunt: !!trial.hunt };
+  // 광장에 돌아온 복구 가능한 중단은 실패로 세지 않고 보류 없이 다시 떠난다. 시험이면 같은
+  // 번호를 다시 쓴다.
+  if (trial.fault && r.home && r.returned !== "치료소" && recoverable(r.reason) && (book.retries ?? 0) < maxRetries) {
+    book.retries = (book.retries ?? 0) + 1;
+    run.retry = book.retries;
+    if (!trial.hunt && book.no === trial.witch) delete book.no;
+    return run;
+  }
+  book.retries = 0;
   if (!trial.hunt) return run;
   if (trial.fault) {
     book.fails = (book.fails ?? 0) + 1;
@@ -452,6 +475,9 @@ export function newTrial(no, gen, stats, hunt = false, now = Date.now(), nest, w
   };
 }
 
+// 몹 이름으로 세지 않을 이름. 우리 캐릭터나 내 이름이 들어간 싸움 줄은 몹이 아니다.
+export const notMob = (name) =>
+  name === "당신" || name === characterName || ownNames.includes(name);
 const mobLine = [
   /^([가-힣][가-힣 ]{0,11}?)[을를] [^\n]*태워버립니다\. \[\d+\]$/,
   /^당신은 ([가-힣][가-힣 ]{0,11}?)[을를] [^\n]*(?:때렸습니다|후려갈겼다)\. \[\d+\]$/,
@@ -487,7 +513,8 @@ export function track(trial, added) {
       d.max = Math.max(d.max ?? damage, damage);
     }
     const mob = mobLine.map((re) => re.exec(line)?.[1]).find(Boolean);
-    if (mob && (mob in trial.mobs || Object.keys(trial.mobs).length < 30))
+    // 다른 캐릭터의 싸움 줄("영문학과의 공격이 빗나갔다.")과 "당신"은 몹이 아니다.
+    if (mob && !notMob(mob) && (mob in trial.mobs || Object.keys(trial.mobs).length < 30))
       trial.mobs[mob] = (trial.mobs[mob] ?? 0) + 1;
     const total = /^당신 : \d+회차 -?\d+\/\d+ .*총\[(\d+)\]마리/.exec(line)?.[1];
     if (total) trial.kills = Math.max(trial.kills, Number(total));
@@ -524,7 +551,7 @@ export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) 
       strange: trial.strange,
     }),
     ...(trial.witch && { users: trial.users ?? [] }),
-    ...((trial.nest || trial.witch) && trial.own?.length && { own: trial.own, ownDodged: trial.ownDodged ?? 0 }),
+    ...((trial.nest || trial.witch) && trial.own?.length && { own: trial.own }),
     ...(trial.nest && { restMinutes: trial.restMs / 60_000 }),
     ...(trial.witch && { assists: trial.assists }),
     kills: trial.kills,

@@ -81,6 +81,13 @@ export function readView(reply, names, known = [], own = ownNames) {
   const end = vitals.exec(block)?.index ?? block.length;
   const lines = block.slice(0, end).split("\n");
   const last = lines.findLastIndex((line) => /출구는 |갈수 있는 곳은 /.test(line));
+  const ownLine = (line) => {
+    const who = own.find((name) => new RegExp(`^${name}(?:이|가|은|는|의|을|를|도)? `).test(line));
+    if (!who) return false;
+    if (!view.own.includes(who)) view.own.push(who);
+    view.ownLines.push(line.slice(0, 120));
+    return true;
+  };
   const view = {
     users: [],
     userLines: [],
@@ -98,6 +105,11 @@ export function readView(reply, names, known = [], own = ownNames) {
     // "8개의 천공의방열쇠", "구멍"처럼 문장이 아닌 줄은 물건이나 출구라 무시한다(2026-12-19
     // 실서버 마녀촌). 사람과 몹의 줄은 "…다."로 끝난다.
     if (!/[다요][.!]?$/.test(line)) continue;
+    // 우리 캐릭터(OWN_CHARACTERS)의 줄은 몹이나 모르는 대상이 아니다. "영문학과가 헤드리스를
+    // 공격하고 있다!"도 몹 줄로 읽지 않는다. "당신"이 들어간 줄은 내 상태나 싸움 줄이다.
+    if (ownLine(line)) continue;
+    // "…이 당신을 공격하고 있다"는 먼저 덤빈 몹이라 아래에서 따로 본다.
+    if (line.includes("당신") && !/당신을 [^\n]*공격/.test(line)) continue;
     const name = mobOf(line, mob);
     if (name) {
       view.mob = true;
@@ -111,7 +123,9 @@ export function readView(reply, names, known = [], own = ownNames) {
   // 화면을 그린 뒤 들어온 사용자.
   for (const raw of block.slice(end).split("\n")) {
     const line = raw.replace(/\[\d+,\d+,\d+\]/g, "").trim();
-    if (!/도착\s*했습니다/.test(line) || isMob(line)) continue;
+    if (!/도착\s*했습니다/.test(line)) continue;
+    if (ownLine(line)) continue;
+    if (isMob(line)) continue;
     // 방 화면에 몹 설명으로 나온 모르는 이름이 다시 들어온 것이면 사용자로 세지 않는다.
     const who = subject(line);
     if (who && view.strange.some((seen) => new RegExp(`(?:^| )${loose(who)}(?:이|가) `).test(seen)))
@@ -143,7 +157,8 @@ export async function clearRoom({ look, strike, fight, stop, read = readView }, 
   let unclear = 0;
   for (let n = 0; n < maxFights && !stop(); n++) {
     if (view.attacked) await fight(view);
-    else if (view.users.length || view.own?.length || view.strange.length) return view;
+    // 우리 캐릭터만 있는 방은 그냥 사냥한다.
+    else if (view.users.length || view.strange.length) return view;
     else if (!view.mob) return null;
     else {
       const reply = await strike();
