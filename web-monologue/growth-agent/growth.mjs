@@ -598,7 +598,10 @@ export function bagRoom(text) {
 
 // 오번(십이지신술 31)은 십이지번을 착용해야 쓴다. 광장에서 한 번만 부르며, 사지 못하면
 // 이유를 돌려준다. 끝나면 광장이다.
-export async function equipBanner(send, walk) {
+// worn이면 십이지번을 이미 입고 있다는 기록(오번 성공)이 있다. 입은 물건은 소지품에 나오지 않으므로
+// (2026-12-19 전산학과: 소지품에 십이지번·엑토스탭이 없는데 17:36 오번은 정상) 소지품에 없어도
+// 사러 가지 않는다.
+export async function equipBanner(send, walk, worn = false) {
   // 실서버는 "물품의 무게: 수/수" 다음 줄에 부피가 온다. 그 형식이면 부피 줄까지 기다리고,
   // 다른 형식이면 무게 줄에서 멈춰 사지 않는다.
   const bag = () =>
@@ -607,6 +610,8 @@ export async function equipBanner(send, walk) {
       /물품의 무게\s*:\s*\d+\s*\/\s*\d+\s*\n\s*부피\s*:\s*\d+\s*\/\s*\d+|물품의 무게(?!\s*:\s*\d+\s*\/)/,
     );
   let items = await bag();
+  if (!items.includes("십이지번") && worn)
+    return { state: "착용 명령 보냄", worn: true, reason: "소지품에 없음 · 오번 성공 기록으로 착용 중으로 봄" };
   if (!items.includes("십이지번")) {
     const room = bagRoom(items);
     if (!room) return { state: "보류", reason: "소지품 무게·부피 표시 미확인" };
@@ -634,16 +639,19 @@ export async function equipBanner(send, walk) {
     }
     items = await bag();
     await walk(homeward.성구점);
+    // 구입 응답 문구는 실서버에서 확인하지 못했다. 소지품으로만 확인하고, 응답 원문을 이유에 남긴다.
     if (!items.includes("십이지번"))
       return {
         state: "보류",
-        reason: "십이지번 구입 미확인",
+        reason:
+          "십이지번 구입 미확인 · 응답: " +
+          (reply.replace(/\[\d+,\d+,\d+\]/g, "").replace(/\s+/g, " ").trim().slice(-120) || "없음"),
         reply: reply.slice(-300),
       };
   }
   // 착용 응답 문구는 확인하지 못해 그대로 남긴다. 무기(엑토스탭)는 건드리지 않는다.
-  const worn = await send("십이지번 착용", anyPrompt);
-  return { state: "착용 명령 보냄", reply: worn.slice(-300) };
+  const reply = await send("십이지번 착용", anyPrompt);
+  return { state: "착용 명령 보냄", reply: reply.slice(-300) };
 }
 const cross = /<<\s*갈림길\s*>>[\s\S]{0,600}출구는 동 서 남 쪽/;
 const home = [
@@ -2515,9 +2523,19 @@ async function main() {
       await brawl(send);
       await waitForMp(send, await send("봐", anyRoom), recallMp, recallMove);
     }
-    if (here(reply)) return "오번";
+    // 오번이 십이지번이 없다고 거절하면 입고 있다는 기록을 지운다(문구는 실서버 미확인).
+    if (/십이지번[^\n]*(?:없|착용하)/.test(reply)) {
+      memory.bannerLost = Date.now();
+      delete memory.bannerWornAt;
+    }
+    const worn = () => {
+      memory.bannerWornAt = Date.now();
+      delete memory.bannerLost;
+      return "오번";
+    };
+    if (here(reply)) return worn();
     for (const until = Date.now() + recallWaitMs; ; ) {
-      if (here(await send("봐", anyRoom))) return "오번";
+      if (here(await send("봐", anyRoom))) return worn();
       check(
         Date.now() < until,
         "오번 뒤 광장 미확인 · " + (reply.trim().slice(-80) || "응답 없음"),
@@ -2734,21 +2752,27 @@ async function main() {
       let bag = await send("소지품", /물품의 무게/);
       // 배고프면 정신력이 차지 않으므로 먹을 것을 더블백에만 두지 않고 소지품에 꺼내 간다.
       if (!foods.some((food) => countOf(bag, food))) bag = await unpackFood(send, bag);
-      if (!bag.includes("십이지번")) {
+      const wearing = !bag.includes("십이지번") && bannerWorn();
+      if (wearing) status(name + " · 소지품에 십이지번 없음 · 오번 성공 기록으로 착용 중으로 보고 출발");
+      else if (!bag.includes("십이지번")) {
         // 다음에 광장에서 다시 사거나 확인하도록 준비 기록을 보류로 바꾼다.
         memory.banner = { at: Date.now(), state: "보류", reason: "떠날 때 소지품에 십이지번 없음" };
         hold("십이지번 없음");
         status(name + " 보류 · 소지품에 십이지번 없음");
         return false;
       }
-      coven.banner = (await send("십이지번 착용", anyRoom)).trim().slice(-200);
+      if (!wearing) coven.banner = (await send("십이지번 착용", anyRoom)).trim().slice(-200);
       // 옛 혼잣말처럼 떠날 때 호롱불을 한 번 켠다.
       if (hasLamp(bag)) {
         memory.lamp ??= { tries: 0 };
         memory.lamp.has = true;
         await lightLamp(send);
       }
-      memory.banner = { at: Date.now(), state: "착용 명령 보냄", reply: coven.banner };
+      memory.banner = {
+        at: Date.now(),
+        state: "착용 명령 보냄",
+        ...(wearing ? { worn: true, reason: "소지품에 없음 · 오번 성공 기록으로 착용 중으로 봄" } : { reply: coven.banner }),
+      };
       delete coven.holdAt;
       delete coven.holdReason;
       if (kind === "witch") coven.no = witchNo;
@@ -3191,6 +3215,16 @@ async function main() {
   // 오번에 쓸 십이지번. 처음 한 번 준비하고, 보류(소지품이 가득 참 등)나 도중에 멈춘 "시도 중"이면
   // 마녀촌을 켰을 때 광장에서 다시 본다(trial.mjs의 bannerWait). 소지품에 있으면 사지 않고
   // 착용만 보낸다. 다시 접속하면 착용이 풀리므로 마녀촌으로 떠날 때마다 따로 다시 입는다(startLap).
+  // 십이지번을 입고 있다고 볼 근거. 오번이 성공하면 남기고(bannerWornAt), 오번이 십이지번이 없다고
+  // 거절하면 지운다. 이 기록이 생기기 전의 상태 파일은 오번으로 돌아온 마녀촌 회차로 본다.
+  function bannerWorn() {
+    if (memory.bannerLost) return false;
+    return !!memory.bannerWornAt || !!coven.runs?.some((run) => run.returned === "오번");
+  }
+  // 마녀촌 주 사냥을 켜고 완주를 확인했으며 중지되지 않았으면, 차례가 아닐 때 광장에서 기다린다.
+  function squareHold() {
+    return !!(witchHunt && coven.proof && coven.stopped !== witchHunt);
+  }
   function bannerDue(now = Date.now()) {
     const b = memory.banner;
     if (!b) return true;
@@ -3205,7 +3239,7 @@ async function main() {
     save(state, memory);
     phase = "십이지번 준비";
     status("오번에 쓸 십이지번 확인 · 소지품에 있으면 착용, 없으면 3층 성구점에서 구입");
-    const result = await equipBanner(send, walker(send, observe));
+    const result = await equipBanner(send, walker(send, observe), bannerWorn());
     memory.banner = { at: Date.now(), ...result, ...(result.state !== "착용 명령 보냄" && tries && { tries }) };
     save(state, memory);
     status(
@@ -3411,15 +3445,17 @@ async function main() {
       const arrived = running ? roomKey(added) : null;
       const witchTurn = witchNext(view);
       // 소유자 규칙(2026-12-19): 마녀촌 주 사냥(WITCH_HUNT)을 켜면 묘지·둥지 회차를 돌지 않고
-      // 마녀촌 회차만 돈다. 마녀촌이 보류된 동안은 산촌에서 기다린다.
+      // 마녀촌 회차만 돈다. 완주를 확인한 뒤 마녀촌이 보류된 동안은 광장에서 기다린다(squareHold).
       const due =
         witchTurn ??
         (witchHunt
-          ? null
+          ? squareHold()
+            ? "square"
+            : null
           : nestDue(nestNo, memory, selected, view)
             ? "nest"
             : lapDue(trialNo, huntNo, memory, selected, view));
-      const away = due === "nest" || !!witchTurn;
+      const away = due === "nest" || due === "square" || !!witchTurn;
       const trialReady = active && !!due && !!canReturn(c);
       // 산촌 혼잣말은 시작 신호로만 쓴다. 묘지·마녀촌 등 다음 사냥터가 차례면 산촌 회차를 돌지
       // 않고, 산촌 가는 길의 끝(회차가 끝나는 방과 같은 곳)에 닿는 순간 멈춰 기록한 길로 광장에
@@ -3439,7 +3475,9 @@ async function main() {
               ? "회차 완료 후 마녀촌으로 사냥터 전환"
               : due === "witch"
                 ? "회차 완료 후 마녀촌 한 바퀴 시험"
-                : "회차 완료 후 " +
+                : due === "square"
+                  ? "마녀촌 보류 · 광장에서 다시 확인"
+                  : "회차 완료 후 " +
                   (due === "nest" ? "벌레둥지" : "묘지") +
                   " 왕복 확인과 한 바퀴 시험";
       if (added.includes("무거워서 더이상 들 수가 없습니다"))
@@ -3640,7 +3678,10 @@ async function main() {
                   continue;
                 }
                 busy = false;
-                if (nestMain) {
+                // 소유자 규칙: 가장 높은 사냥터만 돈다. 완주를 확인한 마녀촌 주 사냥이 보류되거나
+                // 조건 미달(십이지번 보류 등)이면 산촌으로 가지 않고 광장에서 다시 확인한다.
+                // 연달아 실패해 중지되면 지금처럼 산촌에서 사냥한다.
+                if (nestMain || squareHold()) {
                   // 혼잣말(폐가촌·산촌)로 돌아가지 않고 광장에서 다음 차례를 기다린다.
                   nextProbe = Date.now() + squareWaitMs;
                   phase = "광장 대기";
@@ -3704,7 +3745,7 @@ async function main() {
         status(
           early
             ? "산촌 혼잣말은 시작 신호 · 산촌 회차 없이 " +
-                (witchTurn ? "마녀촌" : due === "nest" ? "벌레둥지" : "묘지") +
+                (witchTurn || due === "square" ? "마녀촌" : due === "nest" ? "벌레둥지" : "묘지") +
                 "에 가러 복귀"
             : view.meal
             ? "포만감 낮음 · 식사하러 복귀"
@@ -3714,6 +3755,8 @@ async function main() {
                 ? "회차 종료, 묘지로 옮기러 복귀"
                 : witchTurn
                   ? "회차 종료, 마녀촌에 가러 복귀"
+                  : due === "square"
+                  ? "회차 종료, 마녀촌 보류 · 광장에서 다시 확인하러 복귀"
                   : due === "nest"
                   ? "회차 종료, 벌레둥지 시험하러 복귀"
                   : "회차 종료, 묘지 시험하러 복귀",
@@ -3733,7 +3776,7 @@ async function main() {
           runTrial &&
           (await (due === "hunt"
             ? prepareLap(() => startLap(gen, due))
-            : witchTurn
+            : witchTurn || due === "square"
               ? tryWitch(gen, view)
               : due === "nest"
                 ? tryNest(gen, view)
@@ -3768,6 +3811,15 @@ async function main() {
             save(state, memory);
             next = summit;
           }
+        }
+        // 마녀촌 주 사냥이 보류된 동안은 산촌을 다시 돌지 않고 광장에서 다시 확인한다.
+        if (squareHold()) {
+          busy = false;
+          last = null;
+          nextProbe = Date.now() + squareWaitMs;
+          phase = "광장 대기";
+          status("광장 대기 · " + squareReason(view));
+          continue;
         }
         await restart(gen, next);
         memory.script = next;

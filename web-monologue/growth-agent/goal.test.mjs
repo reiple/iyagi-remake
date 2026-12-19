@@ -457,7 +457,7 @@ test("채팅이 레벨 계산과 목표 레벨, 십이지신술을 알려준다"
 });
 
 // 십이지번을 사러 가는 모의 게임. 방은 실서버 형식을 흉내 낸 것이고 성구점 배치는 가정이다.
-function shop({ items = "", weight = "555080/593000", volume = "555400/573000", hall = "잡화점 성구점" } = {}) {
+function shop({ items = "", weight = "555080/593000", volume = "555400/573000", hall = "잡화점 성구점", refuse } = {}) {
   const sent = [];
   let bag = items;
   const rooms = {
@@ -474,6 +474,7 @@ function shop({ items = "", weight = "555080/593000", volume = "555400/573000", 
     let reply;
     if (cmd === "소지품")
       reply = `${bag}\n물품의 무게: ${weight}\n       부피: ${volume}\n`;
+    else if (cmd === "십이지번 구입" && refuse) reply = refuse;
     else if (cmd === "십이지번 구입") {
       bag += "\n십이지번";
       reply = "십이지번을 샀습니다.";
@@ -524,6 +525,22 @@ test("이미 있으면 사지 않고 착용만 한다", async () => {
   const s = shop({ items: "1개의 십이지번" });
   assert.equal((await equipBanner(s.send, s.walk)).state, "착용 명령 보냄");
   assert.deepEqual(s.sent, ["소지품", "십이지번 착용"]);
+});
+
+test("소지품에 없어도 입고 있다는 기록(오번 성공)이 있으면 사지 않는다", async () => {
+  const s = shop();
+  const result = await equipBanner(s.send, s.walk, true);
+  assert.equal(result.state, "착용 명령 보냄");
+  assert.equal(result.worn, true);
+  assert.deepEqual(s.sent, ["소지품"]);
+});
+
+test("사지 못하면 구입 응답 원문을 이유에 남기고 광장으로 돌아온다", async () => {
+  const s = shop({ refuse: "주인 : 돈이 모자라는군요." });
+  const result = await equipBanner(s.send, s.walk);
+  assert.equal(result.state, "보류");
+  assert.equal(result.reason, "십이지번 구입 미확인 · 응답: 주인 : 돈이 모자라는군요.");
+  assert.deepEqual(s.sent.slice(-4), ["밖", "서", "승강기", "1층"]);
 });
 
 test("소지품 여유가 모자라거나 성구점이 안 보이면 사지 않고 이유를 남긴다", async () => {

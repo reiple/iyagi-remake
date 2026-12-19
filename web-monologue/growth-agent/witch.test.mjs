@@ -939,3 +939,42 @@ test("광장에 돌아온 복구 가능한 중단은 실패로 세지 않고 보
   assert.equal(trialBook.retries, 1);
 
 });
+
+test("이미 입어 소지품에 없는 십이지번은 오번 성공 기록으로 착용 중으로 보고 사러 가지 않는다", () => {
+  // 2026-12-19 19:11 전산학과: 입고 있는 십이지번이 소지품에 없어 "떠날 때 소지품에 십이지번 없음"으로
+  // 보류된 뒤 성구점에 사러 갔다가 "십이지번 구입 미확인"으로 마녀촌을 미뤘다.
+  const { memory } = proven();
+  assert(memory.bannerWornAt > 0);
+  const r = runAgent(
+    { minutes: 100, world: { start: { banner: true } } },
+    {
+      trial: "0",
+      witch: "1",
+      witchHunt: "1",
+      memory: { ...memory, banner: { at: 0, state: "보류", reason: "떠날 때 소지품에 십이지번 없음" } },
+    },
+  );
+  assert(r.memory.witch.laps >= 1, r.out);
+  assert(!r.sent.some((cmd) => /십이지번 (?:구입|착용)|성구점/.test(cmd)), r.sent.join(","));
+  assert.equal(r.memory.banner.state, "착용 명령 보냄");
+  assert.equal(r.memory.banner.worn, true);
+  assert.match(r.out, /착용 중으로 보고 출발/);
+});
+
+test("완주를 확인한 마녀촌 주 사냥이 보류된 동안은 산촌으로 가지 않고 광장에서 다시 확인한다", () => {
+  const { memory } = proven();
+  const r = runAgent(
+    { minutes: 40, world: { start: { ownBanner: true } } },
+    {
+      trial: "0",
+      witch: "1",
+      witchHunt: "1",
+      memory: { ...memory, witch: { ...memory.witch, fails: 1, failedAt: Date.now() } },
+    },
+  );
+  assert.equal(r.snapshot.witch.label, "보류");
+  // 돌던 산촌 회차를 마치면 광장에 돌아와 산촌을 다시 시작하지 않는다.
+  assert.deepEqual(r.runs.map(([name]) => name), [], r.out);
+  assert.match(r.out, /광장 대기 · 마녀촌 보류 · 지난 회차 실패/);
+  assert(!r.sent.includes("서양이동"));
+});
