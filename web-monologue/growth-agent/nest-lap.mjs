@@ -48,16 +48,26 @@ export function readView(reply, names) {
     if (name) {
       view.mob = true;
       if (view.found && !view.found.includes(name)) view.found.push(name);
-    } else if (standing.test(line)) view.users.push(subject(line) ?? line);
-    else view.strange.push(line.slice(0, 120));
+    } else if (standing.test(line) && !line.includes("당신을"))
+      view.users.push(subject(line) ?? line);
+    else {
+      // "…이 당신을 공격하고 있다"는 사용자가 아니라 먼저 덤빈 모르는 몹이다.
+      if (/당신을 [^\n]*공격하고 있다/.test(line)) view.attacked = true;
+      view.strange.push(line.slice(0, 120));
+    }
   }
   // 화면을 그린 뒤 들어온 사용자.
   for (const raw of block.slice(end).split("\n")) {
     const line = raw.replace(/\[\d+,\d+,\d+\]/g, "").trim();
-    if (/도착\s*했습니다/.test(line) && !isMob(line)) view.users.push(subject(line) ?? line);
+    if (!/도착\s*했습니다/.test(line) || isMob(line)) continue;
+    // 방 화면에 몹 설명으로 나온 모르는 이름이 다시 들어온 것이면 사용자로 세지 않는다.
+    const who = subject(line);
+    if (who && view.strange.some((seen) => new RegExp(`(?:^| )${who}(?:이|가) `).test(seen)))
+      continue;
+    view.users.push(who ?? line);
   }
   // 먼저 덤빈 몹의 문구는 방 이름보다 앞에 나오기도 한다.
-  view.attacked = attackedBy(reply, view.users);
+  view.attacked ||= attackedBy(reply, view.users);
   if (view.attacked) view.strange = view.strange.filter((line) => !/당신을 .*공격한다/.test(line));
   return view;
 }

@@ -112,6 +112,13 @@ const keys = {
   정확도: "accuracy",
   다리힘: "legStrength",
 };
+// 결과에 남길 모르는 줄. limit이 있으면 그 수까지만 남긴다(벌레둥지).
+function noteStrange(trial, lines = [], limit = Infinity) {
+  if (!trial) return;
+  trial.strange ??= [];
+  for (const line of lines)
+    if (trial.strange.length < limit && !trial.strange.includes(line)) trial.strange.push(line);
+}
 function check(ok, message) {
   if (!ok) throw Error(message);
 }
@@ -1936,10 +1943,12 @@ async function main() {
   // 마녀촌에서 먼저 덤비거나 길을 막은 몹과 싸운다. 좀비·흑마법사가 보이면 원본처럼 삼매신수를
   // 쓰고, 삼매신수를 모른다는 응답이면 이번 회차는 멸겁화만 쓴다.
   // 마녀촌 방 화면. 공격하지 않을 숙요마장·하급악마가 보이면 shunned에 남긴다.
-  const witchRoom = (reply) => ({
-    ...readView(reply, witchMobs),
-    shunned: witchMap.shunned(reply),
-  });
+  // 모르는 줄은 새 몹 이름을 모으려고 방마다 중복 없이 모두 결과에 남긴다.
+  const witchRoom = (reply) => {
+    const view = { ...readView(reply, witchMobs), shunned: witchMap.shunned(reply) };
+    noteStrange(memory.trial, view.strange);
+    return view;
+  };
   async function witchFight(send, view) {
     const { trial } = memory;
     trial.fights++;
@@ -2000,7 +2009,7 @@ async function main() {
       if (nestRoom?.shunned.length && witchMap.stops[n]) {
         trial.dodged++;
         const line = nestRoom.shunned.join("·") + " · 공격 금지";
-        if (trial.strange.length < 10 && !trial.strange.includes(line)) trial.strange.push(line);
+        noteStrange(trial, [line]);
         status(line + " · 치지 않고 지나가기");
       }
       // 언제든 오번으로 돌아올 수 있게 새로 공격하기 전에 오번 몫의 정신력을 남긴다.
@@ -2034,11 +2043,14 @@ async function main() {
         if (lapStop()) return true;
         if (avoided) {
           trial.dodged++;
-          for (const line of avoided.strange)
-            if (trial.strange.length < 10 && !trial.strange.includes(line))
-              trial.strange.push(line);
-          status("다른 사용자 또는 모르는 대상 확인 · 공격하지 않고 지나가기");
+          noteStrange(trial, avoided.strange);
+          status(
+            avoided.users.length
+              ? "다른 사용자 확인 · 공격하지 않고 지나가기"
+              : "모르는 대상 확인 · 공격하지 않고 지나가기",
+          );
         }
+        // 모르는 대상은 사용자 겹침으로 세지 않는다.
         trial.crowded = avoided?.users.length ? (trial.crowded ?? 0) + 1 : 0;
         save(state, memory);
         if (n < witchMap.end && trial.crowded >= maxCrowded)
@@ -2219,9 +2231,7 @@ async function main() {
         if (lapStop()) return true;
         if (avoided) {
           trial.dodged++;
-          for (const line of avoided.strange)
-            if (trial.strange.length < 10 && !trial.strange.includes(line))
-              trial.strange.push(line);
+          noteStrange(trial, avoided.strange, 10);
           status("다른 사용자 또는 모르는 대상 확인 · 공격하지 않고 지나가기");
         }
         trial.crowded = avoided?.users.length ? (trial.crowded ?? 0) + 1 : 0;

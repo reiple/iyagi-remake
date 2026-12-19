@@ -635,8 +635,8 @@ export function world(options = {}, saved) {
       // 같은 응답이 되풀이돼도 출력 위치를 구분하도록 줄마다 번호를 붙인다.
       const reply = act(cmd);
       const noise = options.echo ? "" : `바람 소리 ${++replies}\n`;
-      // 방 화면 안에는 사람과 몹, 물건 줄만 있다.
-      return (reply.startsWith("<<") ? noise + reply : reply + noise) + prompt();
+      // 방 화면 안에는 사람과 몹, 물건 줄만 있다. 제목 없는 숲 방도 출구 줄로 화면을 알아본다.
+      return (/^<<|출구는 /.test(reply) ? noise + reply : reply + noise) + prompt();
     },
   };
 }
