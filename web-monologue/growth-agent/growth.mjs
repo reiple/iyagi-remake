@@ -3206,12 +3206,33 @@ async function main() {
     }
     save(state, memory);
   }
+  // 광장에서 수련을 판단할 경험치. 다시 물어도(command가 한 번 재조회) 응답이 없으면 멈추지 않고
+  // 웹 모노로그가 따로 읽어 둔 이 캐릭터의 경험치로 판단한다. 경험치는 사냥으로만 늘고 수련으로만
+  // 줄며, 수련장에서는 수련도 표의 "당신이 가진 경험치"로 다시 확인하므로 오래된 값이어도 잘못
+  // 수련하지 않는다(헛걸음만 할 수 있다). 그것도 없으면 모르는 것으로 두고 이번에는 수련하지 않는다.
+  // 묘지 회차 준비는 지금처럼 응답이 없으면 90초 뒤 다시 준비하고 세 번이면 산촌으로 간다(prepareLap).
+  async function squareXp(c, send) {
+    try {
+      const xp = experience(await send("경험치", /당신의 남은 경험치 *: *\d+\s*\n/));
+      if (xp !== undefined) return xp;
+    } catch (error) {
+      if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+      if (!(witchHunt || nestMain)) throw error;
+    }
+    const s = c.gameStatus?.latest;
+    const xp = s?.name === name && Number.isSafeInteger(s.experience) ? s.experience : undefined;
+    status(
+      xp === undefined
+        ? "경험치 응답 없음 · 이번에는 수련 판단을 건너뜀"
+        : "경험치 응답 없음 · 웹 모노로그 측정값 " + xp + "(" + s.observedAt + ")으로 판단",
+    );
+    return xp;
+  }
   async function trainAfterLap(c, send, stats) {
     await askSkills(send);
+    const ended = !!memory.lapEnd;
     const at = new Date().toISOString();
-    const xp = experience(
-      await send("경험치", /당신의 남은 경험치 *: *\d+\s*\n/),
-    );
+    const xp = await squareXp(c, send);
     const latest = { ...stats, experience: xp, observedAt: at };
     const { goal } = assessment(
       { ...c, gameStatus: { state: "ok", latest } },
@@ -3231,7 +3252,10 @@ async function main() {
     } else if (goal) {
       phase = "복귀 중";
       status(
-        (memory.trial?.witch
+        // 회차를 막 마친 것이 아니면(보류·조건 미달로 기다리거나 떠나기 직전) 광장 기준으로 쓴다.
+        (!ended && (witchHunt || nestMain)
+          ? "광장 · 다음 출발 전"
+          : memory.trial?.witch
           ? "마녀촌 " + (memory.trial.hunt ? "회차" : "시험") + " 종료"
           : memory.trial?.nest
             ? (memory.trial.hunt ? "벌레둥지 방문" : "벌레둥지 시험") + " 종료"
@@ -3694,9 +3718,12 @@ async function main() {
               if (!gaps.length) {
                 busy = true;
                 const moved = await prepareLap(async () => {
-                  // 벌레둥지 주 사냥은 광장에 올 때마다 임무·십이지번·수련도를 본다.
+                  // 벌레둥지·마녀촌 주 사냥은 광장에 올 때마다 임무·십이지번·수련도를 본다.
+                  // 마녀촌 보류·조건 미달로 광장에서 기다리는 동안과 마녀촌으로 떠나기 직전에도
+                  // 수련할 경험치가 있으면 먼저 수련한다(2026-12-20 전산학과는 체력 저하 보류로
+                  // 28분 기다리고 수련 없이 떠났다).
                   const xp =
-                    memory.lapEnd || nestMain
+                    memory.lapEnd || nestMain || witchHunt
                       ? await trainAfterLap(c, send, stats)
                       : undefined;
                   if (xp === null) return true;
