@@ -5,6 +5,7 @@ import { startChat } from "./chat.mjs";
 import { characterId, characterName } from "./character.mjs";
 import { observedSkills, score, experience, masterOf, masterMark } from "./rest.mjs";
 import { estimate } from "./costs.mjs";
+import { keys, levelGate, levelOf, parseTargets, pending } from "./targets.mjs";
 import { measure } from "./metrics.mjs";
 import { mountain } from "./mountain.mjs";
 import { adviseRegion, resourceGaps } from "./region-advisor.mjs";
@@ -104,7 +105,8 @@ const base = "http://127.0.0.1:3000/api/";
 const target = "characters/" + id + "/";
 const log = (...args) =>
   console.log(new Date().toISOString(), name, ...args);
-const stages = [
+// 전산학과 수련 단계. TRAINING_TARGETS의 "기본"이 이 단계들을 가리키고, 비우면 이것만 쓴다.
+export const builtInStages = [
   { 민첩성: 80, 지능: 80, 인내: 60, 정확도: 60, 오행술: 40 },
   { 민첩성: 120, 지능: 120, 정확도: 100, 인내: 80, 다리힘: 70, 오행술: 40 },
   { 민첩성: 150, 지능: 150, 정확도: 120, 인내: 100, 다리힘: 90, 오행술: 40 },
@@ -113,6 +115,8 @@ const stages = [
   // 십이지신술 31은 임무 1-3·1-4의 광장 귀환 기술 오번을 쓰는 몫이다(주술사기술 도움).
   { 민첩성: 240, 지능: 220, 정확도: 180, 인내: 100, 힘: 24, 십이지신술: 31, ...focus },
 ];
+// 캐릭터마다 정하는 수련 단계(targets.mjs). 형식이 틀리면 시작하지 않는다.
+const stages = parseTargets(process.env.TRAINING_TARGETS, builtInStages);
 // Starts only after a visit exchanged 영기 and still lacked coins to train.
 const coinWaitMs = 2 * 60 * 60 * 1000;
 // NEST_MAIN에서 끝나지 않은 임무 1-4를 기념비에서 다시 보는 간격.
@@ -124,14 +128,6 @@ const monumentRetryMs = 30 * 60_000;
 const trainingRetryMs = 30 * 60 * 1000;
 const teacherChecks = 4;
 const teacherWaitMs = 15000;
-const keys = {
-  힘: "strength",
-  민첩성: "agility",
-  지능: "intelligence",
-  인내: "endurance",
-  정확도: "accuracy",
-  다리힘: "legStrength",
-};
 // 결과에 남길 모르는 줄. limit이 있으면 그 수까지만 남긴다(벌레둥지).
 // 우리 캐릭터(OWN_CHARACTERS)로 본 줄. 사용자 겹침과 따로 결과에 남긴다.
 function noteOwn(trial, view) {
@@ -1077,7 +1073,12 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
     };
     let t = await read();
     observe({ rows: t.rows, xp: t.xp, coins });
-    for (let i = 0; i < 40; i++) {
+    // 레벨 조건이 붙은 단계(TRAINING_TARGETS의 레벨=)는 그 레벨에 닿으면 더 올리지 않는다.
+    const gate = skill ? undefined : levelGate(goal);
+    const reached = () =>
+      gate !== undefined &&
+      levelOf(Object.fromEntries(Object.keys(keys).map((k) => [k, t.rows[k]?.value]))) >= gate;
+    for (let i = 0; i < 40 && !reached(); i++) {
       const k = choose(skill ? arts : abilities, t, coins);
       if (!k) break;
       const row = t.rows[k];
@@ -1162,33 +1163,30 @@ export function plan(c, threshold, skill, zodiac) {
   if (canReturn(c) && s.experience >= threshold) return stage(s, skill, zodiac);
 }
 
-// 초보메뉴얼: 레벨은 여섯 능력치를 합친 값에서 120을 빼고 6으로 나눈 뒤 1을 더한 수다.
-// 하나라도 모르면 계산하지 않는다.
-export function levelOf(stats) {
-  const values = Object.keys(keys).map((k) => stats?.[k]);
-  if (!values.every(Number.isInteger)) return undefined;
-  return Math.floor((values.reduce((a, b) => a + b, 0) - 120) / 6) + 1;
-}
-// 지금 능력치와, 마지막 수련 목표를 모두 채웠을 때의 레벨.
-export function levelPlan(stats) {
-  const goal = stages.at(-1);
-  const done = Object.fromEntries(
-    Object.keys(keys).map((k) => [k, Math.max(stats?.[k], goal[k] ?? 0)]),
-  );
-  return { now: levelOf(stats), goal: levelOf(done) };
+export { levelOf };
+// 지금 능력치와, 수련 단계를 모두 채웠을 때의 레벨. 레벨 조건이 붙은 단계는 그 레벨까지만 센다.
+export function levelPlan(stats, list = stages) {
+  const done = { ...stats };
+  let floor = 0;
+  for (const goal of list) {
+    const gate = levelGate(goal);
+    if (gate !== undefined) floor = Math.max(floor, gate);
+    else
+      for (const k of Object.keys(keys))
+        done[k] = Math.max(done[k], goal[k] ?? 0);
+  }
+  const goal = levelOf(done);
+  return { now: levelOf(stats), goal: goal === undefined ? goal : Math.max(goal, floor) };
 }
 
-// 오행술은 점수에 나오지 않아 모를 수 있다. 모르면 비싼 마지막 목표로 넘어가지 않고
-// focus에 머물러 주술학원에서 확인한다. 앞 단계는 능력치만으로 넘긴다.
-// 십이지신술도 점수에 나오지 않는다. 모르면 아직 못 채운 것으로 보고 수련장에서 읽는다.
-function stage(s, skill, zodiac) {
-  return stages.find(
-    (goal) =>
-      Object.keys(keys).some((k) => goal[k] > s.stats[keys[k]]) ||
-      (skill === undefined ? goal === focus : goal.오행술 > skill) ||
-      (goal.십이지신술 !== undefined && !(zodiac >= goal.십이지신술)),
+// 앞에서부터 아직 채우지 못한 첫 단계(targets.mjs의 pending). 다 채우면 undefined.
+export function stageOf(s, skill, zodiac, list = stages) {
+  const stats = Object.fromEntries(
+    Object.entries(keys).map(([k, v]) => [k, s?.stats?.[v]]),
   );
+  return list.find((goal) => pending(goal, stats, skill, zodiac, focus));
 }
+const stage = (s, skill, zodiac) => stageOf(s, skill, zodiac);
 
 export function overview(c, threshold, skill, zodiac) {
   const s = c.gameStatus?.latest;
@@ -1219,7 +1217,12 @@ export function overview(c, threshold, skill, zodiac) {
         ? {
             levels: levelPlan(stats),
             // focus는 일부 목표뿐이므로 보류 중인 마지막 목표까지 함께 보여 준다.
-            targets: next && next !== focus ? next : stages.at(-1),
+            // 다 채우면 마지막 능력치 단계를 보여 준다(레벨 조건 단계의 힘·다리힘 상한은 목표가 아니다).
+            targets:
+              next && next !== focus
+                ? next
+                : (stages.findLast((goal) => levelGate(goal) === undefined) ??
+                  stages.at(-1)),
             focus: next === focus ? focus : null,
           }
         : {
@@ -3229,13 +3232,13 @@ async function main() {
       phase = "복귀 중";
       status(
         (memory.trial?.witch
-          ? "마녀촌 " + (memory.trial.hunt ? "회차" : "시험")
+          ? "마녀촌 " + (memory.trial.hunt ? "회차" : "시험") + " 종료"
           : memory.trial?.nest
-            ? memory.trial.hunt
-              ? "벌레둥지 방문"
-              : "벌레둥지 시험"
-            : "묘지 회차") +
-          " 종료 · 영기 교환과 수련 시작",
+            ? (memory.trial.hunt ? "벌레둥지 방문" : "벌레둥지 시험") + " 종료"
+            : memory.trial
+              ? "묘지 회차 종료"
+              : "광장 복귀") +
+          " · 영기 교환과 수련 시작",
       );
       const walk = walker(send, observe);
       await walk([["봐", square]]);

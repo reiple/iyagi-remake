@@ -7,6 +7,8 @@ services:
     environment:
       STATUS_DIR: /state
       MIN_XP: "${MIN_XP:-50000}"
+      # 전산학과 수련 단계: 기본(마녀촌까지) → 폐허수도원(tip 9, 체력 보강 인내 150) → 카타1층(tip 10·11).
+      TRAINING_TARGETS: "${TRAINING_TARGETS:-기본 / 민첩성=280,정확도=230,인내=150,지능=260 / 민첩성=300,정확도=260,인내=250,지능=300}"
       MOUNTAIN_TRIAL: "${MOUNTAIN_TRIAL:-1}"
       GRAVEYARD_TRIAL: "${GRAVEYARD_TRIAL:-0}"
       GRAVEYARD_HUNT: "${GRAVEYARD_HUNT:-0}"
