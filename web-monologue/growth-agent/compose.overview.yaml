@@ -1,0 +1,38 @@
+# 세 캐릭터 통합 성장 대시보드(읽기 전용). 성장 에이전트와 따로 띄우며 사냥에 영향을 주지 않는다.
+#   docker compose -f compose.overview.yaml up -d --build
+# 세 상태 볼륨(성장 에이전트가 먼저 만들어 둔 것)을 읽기 전용으로만 연결한다.
+name: iyagi-growth-overview
+services:
+  overview:
+    image: iyagi-growth-overview:local
+    container_name: iyagi-growth-overview
+    build:
+      context: .
+      dockerfile: overview/Dockerfile
+    environment:
+      OVERVIEW_PORT: "${OVERVIEW_PORT:-3020}"
+    ports:
+      - "127.0.0.1:${OVERVIEW_PORT:-3020}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - { type: volume, source: computing, target: /state/computing, read_only: true, volume: { nocopy: true } }
+      - { type: volume, source: english, target: /state/english, read_only: true, volume: { nocopy: true } }
+      - { type: volume, source: psychology, target: /state/psychology, read_only: true, volume: { nocopy: true } }
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get({host:'127.0.0.1',port:8080,path:'/',headers:{host:'127.0.0.1:'+(process.env.OVERVIEW_PORT||3020)}},r=>process.exit(r.statusCode===200?0:1))"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+volumes:
+  computing: { external: true, name: iyagi-growth_status }
+  english: { external: true, name: iyagi-growth-english_status }
+  psychology: { external: true, name: iyagi-growth-psychology_status }
