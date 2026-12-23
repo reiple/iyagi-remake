@@ -1,0 +1,133 @@
+/* 학과 게시판: 세 학과를 같은 행에 나란히 놓는 대장(臺帳). 학과 색은 검증한 범주 색 1~3번이다. */
+:root {
+  --page: #e9edf2;
+  --surface: #ffffff;
+  --ink: #16202c;
+  --muted: #566372;
+  --rule: #d3dae3;
+  --track: #e4e9f0;
+  --critical: #c22f2f;
+  --warning: #8a5a00;
+  --warning-bg: #fdf0cf;
+  --critical-bg: #fbe3e3;
+  --good: #0b6b2f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #10141a;
+    --surface: #191f28;
+    --ink: #e9eef5;
+    --muted: #9aa7b7;
+    --rule: #2f3947;
+    --track: #2a3341;
+    --critical: #ff8a86;
+    --warning: #f2c14e;
+    --warning-bg: #3a2f12;
+    --critical-bg: #41201f;
+    --good: #5fd68a;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 0 16px 32px;
+  background: var(--page);
+  color: var(--ink);
+  font: 14px/1.55 Pretendard, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+  font-variant-numeric: tabular-nums;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+header, #summary, main, footer { max-width: 1240px; margin-inline: auto; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; padding: 20px 0 12px; }
+h1, h2 { font-family: "Batang", "AppleMyungjo", "Noto Serif KR", serif; margin: 0; }
+h1 { font-size: 24px; }
+h2 { font-size: 22px; }
+h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); }
+h4 { font-size: 13px; margin: 14px 0 4px; }
+p { margin: 4px 0; }
+#sync, footer, .muted { color: var(--muted); }
+.muted { font-size: 12px; }
+footer { padding-top: 16px; font-size: 12px; }
+.offline #sync { color: var(--critical); font-weight: 700; }
+.offline main, .offline #summary { opacity: 0.55; }
+
+#summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px; }
+#summary a { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; padding: 8px 12px; border-radius: 6px; background: var(--surface); color: inherit; text-decoration: none; border: 2px solid transparent; }
+#summary a.critical { background: var(--critical-bg); border-color: var(--critical); }
+#summary a.warning { background: var(--warning-bg); }
+a:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+.computing { --hue: #257de0; }
+.english { --hue: #f47230; }
+.psychology { --hue: #00b894; }
+@media (prefers-color-scheme: dark) {
+  .computing { --hue: #338ced; }
+  .english { --hue: #e76624; }
+  .psychology { --hue: #00a888; }
+}
+
+/* 일곱 칸의 높이를 세 열이 함께 써서 같은 항목이 같은 줄에 온다. */
+main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
+article { display: grid; grid-row: span 7; grid-template-rows: subgrid; row-gap: 0; background: var(--surface); border-top: 6px solid var(--hue); border-radius: 0 0 6px 6px; }
+article > * { min-width: 0; padding: 12px 14px; }
+article > section { border-top: 1px solid var(--rule); }
+/* 예상 모습은 상태 문구 오른쪽의 좁은 칸에 두어 수치를 밀어내지 않는다. */
+.head { display: grid; grid-template-columns: minmax(0, 1fr) 132px; grid-template-rows: auto auto 1fr; align-content: start; align-items: start; column-gap: 8px; scroll-margin-top: 12px; }
+.head h2 { grid-column: 1; }
+.head .badge { grid-column: 1; grid-row: 2; justify-self: start; margin-top: 4px; }
+.head figure { grid-column: 2; grid-row: 1 / span 3; margin: 0; text-align: center; }
+.head .doing { grid-column: 1; grid-row: 3; }
+.head > p.muted { grid-column: 1 / -1; }
+.stage { width: 132px; height: 160px; display: grid; place-items: center; }
+.stage svg { width: 60px; height: 72px; }
+.stage canvas { width: 132px; height: 160px; }
+figcaption { display: inline-block; font-size: 11px; color: var(--muted); border-bottom: 1px dotted var(--muted); }
+.badge { font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 99px; border: 1px solid currentColor; }
+.badge.critical { color: var(--critical); background: var(--critical-bg); }
+.badge.warning { color: var(--warning); background: var(--warning-bg); }
+.badge.ok { color: var(--good); }
+ul { margin: 0; padding: 0; list-style: none; }
+.alerts li { padding: 6px 8px; border-radius: 4px; margin-bottom: 4px; }
+.alerts li.critical { background: var(--critical-bg); }
+.alerts li.critical b { color: var(--critical); }
+.alerts li.warning { background: var(--warning-bg); }
+.alerts li.warning b { color: var(--warning); }
+.alerts li.note { border: 1px solid var(--rule); }
+
+.level strong, .big { font-size: 30px; line-height: 1.1; font-weight: 700; }
+.meter { display: grid; grid-template-columns: 4.5em minmax(40px, 1fr) minmax(7.5em, auto); gap: 8px; align-items: center; margin: 3px 0; }
+.meter svg { width: 100%; height: 6px; }
+.meter.stat svg { height: 10px; }
+.meter .v { text-align: right; }
+.meter.low .v { color: var(--critical); font-weight: 700; }
+.track { fill: var(--track); }
+.fill { fill: var(--hue); }
+.fill.part { opacity: 0.45; }
+.goal { fill: var(--ink); }
+svg.line, svg.bars { display: block; width: 100%; height: auto; margin: 10px 0 2px; overflow: visible; }
+svg.line path { fill: none; stroke: var(--hue); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.hit { fill: transparent; }
+.hit:hover { fill: var(--ink); fill-opacity: 0.08; }
+.base { stroke: var(--rule); }
+.cross { fill: var(--critical); font-size: 11px; text-anchor: middle; }
+.axis { display: flex; justify-content: space-between; gap: 6px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 8px 0 0; }
+dt { color: var(--muted); }
+dd { margin: 0; text-align: right; }
+.goals li { margin-bottom: 6px; }
+.mission { display: inline-block; margin: 0 4px 4px 0; padding: 0 8px; border: 1px dashed var(--muted); border-radius: 4px; font-size: 12px; }
+.mission.done { border-style: solid; border-color: var(--good); color: var(--good); }
+details { margin-top: 6px; }
+summary { cursor: pointer; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { text-align: left; padding: 3px 4px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+#tip { position: absolute; max-width: min(320px, 92vw); padding: 6px 10px; border-radius: 4px; background: var(--ink); color: var(--surface); font-size: 12px; pointer-events: none; }
+
+@media (max-width: 900px) {
+  body { padding-inline: 10px; }
+  #summary { gap: 6px; }
+  #summary a { flex-direction: column; padding: 6px 8px; font-size: 13px; }
+  main { display: block; }
+  article { display: block; margin-bottom: 14px; }
+}
