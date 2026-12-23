@@ -49,6 +49,9 @@ export const recoverable = (reason = "") =>
     reason,
   );
 export const maxRetries = 3;
+// 불이 없어 어두운 방을 못 지난 중단. 위험한 실패가 아니므로 중지 횟수에 세지 않고 failHoldMs만
+// 광장에서 기다린다.
+export const unlit = (reason = "") => /^어두운 방 · [^\n]*없음$/.test(reason);
 // full이면 마녀촌 출발 기준(정신력 witchStartMp)을 쓴다.
 export function lapGaps(stats, full = false) {
   const gaps = resourceGaps(stats).filter(
@@ -424,6 +427,10 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
   }
   book.retries = 0;
   if (!trial.hunt) return run;
+  if (trial.fault && r.home && unlit(r.reason)) {
+    book.failedAt = now;
+    return run;
+  }
   if (trial.fault) {
     book.fails = (book.fails ?? 0) + 1;
     book.failedAt = now;

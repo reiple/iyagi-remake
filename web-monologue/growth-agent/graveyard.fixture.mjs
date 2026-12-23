@@ -60,7 +60,9 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //     가는 방(기본 광장 서쪽). forestBite: 마녀촌 길의 이 번호 방에 처음 들어가면 흡혈박쥐가 덤빈다.
 //     roadHurtAt: 마녀촌 길의 이 번호 방에 들어가면 체력이 낮다. grabOnLeave { 방: 몹 } 그 방을
 //     처음 떠나려 하면 그 몹이 덤빈다. lampSeller: 이 방에 호롱불장수가 있다. lampPoor면 돈이 모자란다.
-//     darkRoom: 이 방은 호롱불을 켜기 전까지 어둡다. darkAlways면 켜도 어둡다. start.lamp: 호롱불을 갖고 시작한다.
+//     darkRoom: 이 방(또는 방 목록)은 불을 켜기 전까지 어둡다. darkAlways면 켜도 어둡다. start.lamp: 호롱불을 갖고 시작한다.
+//     start.torch: 관솔불을 갖고 시작하며 값은 남은 횟수다. torchBurnAt: 마녀촌 안 이 이동에서 관솔불이 다 탄다. torchOutAt이면 꺼지기만 한다.
+//     start.fullness가 0이고 weak면 먹기 전까지 "굶주린 나머지"로 이동이 거절된다.
 //   배고픔: starve { at } 둥지 안 이 이동에서 포만감 0, 정신력 100이 되고 먹기 전까지 정신력이
 //     차지 않으며 멸겁화는 "정신력이 모자라"로 거절된다. doubleBag { 음식: 개수 } 더블백에 든 음식.
 //     foodSize: 닭고기·개떡 하나의 포만감(기본 10).
@@ -316,7 +318,7 @@ export function world(options = {}, saved) {
   const prompt = () => `\n[${state.hp},${state.mp},${state.movement}] `;
   const show = () => {
     // 어두운 방. 문구는 실서버에서 확인하지 못해 지었다.
-    if (state.at === options.darkRoom && (!state.lit || options.darkAlways))
+    if ([options.darkRoom].flat().includes(state.at) && (!state.lit || options.darkAlways))
       return "너무 어두워서 아무것도 보이지 않습니다.\n";
     const room = rooms[state.at];
     const ways = order.filter((dir) => room.exits[dir]);
@@ -418,7 +420,7 @@ export function world(options = {}, saved) {
       if (options.wearStarve) state.starving = true;
     }
     if (cmd === "소지품")
-      return `${state.bag ? "1개의 불갈비\n" : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${Object.entries(
+      return `${state.bag ? "1개의 불갈비\n" : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${Object.entries(
         state.food ?? {},
       )
         .filter(([, n]) => n)
@@ -445,6 +447,22 @@ export function world(options = {}, saved) {
     if (cmd === "호롱불 가져" && !state.lamp) {
       state.lamp = true;
       return "호롱불을 가졌습니다.\n";
+    }
+    // 관솔불. "불켜"와 "관솔불 봐"의 응답은 2026-12-23 실서버 문구다. 켜져 있거나 다 썼을 때와
+    // "불꺼"의 응답은 지었다.
+    if (cmd === "관솔불 봐")
+      return state.torch === undefined
+        ? "그런 것은 보이지 않는다.\n"
+        : `'불켜'로 켜고 '불꺼'로 끈다.\n불을 켤 수 있는 횟수 : ${state.torch} 번\n`;
+    if (cmd === "불켜") {
+      if (!state.torch) return "켤 것이 없습니다.\n";
+      state.torch--;
+      state.lit = true;
+      return "당신은 관솔불에 불을 붙입니다.\n관솔불로 인해 주위가 밝아지는 것을 느낄수 있습니다.\n";
+    }
+    if (cmd === "불꺼") {
+      state.lit = false;
+      return "불을 껐습니다.\n";
     }
     // 호롱불장수. 응답 문구는 실서버에서 확인하지 못해 지었다.
     if (cmd === "호롱불 사") {
@@ -620,6 +638,7 @@ export function world(options = {}, saved) {
       state.fighting = options.grabOnLeave[state.at];
     }
     if (state.fighting) return "전투중엔 움직일수 없습니다!\n";
+    if (options.weak && state.fullness === 0) return "굶주린 나머지 걸음 옮기기도 어렵습니다.\n";
     const said = rooms[state.at].say?.[cmd] ?? "";
     const quiet = !!rooms[state.at].quiet?.includes(cmd);
     if (!next) return "그 방향은 없습니다.\n";
@@ -649,6 +668,11 @@ export function world(options = {}, saved) {
       state.witchSteps = (state.witchSteps ?? 0) + 1;
       // witchDrainAt { at, movement }: 마녀촌 안 이 이동 뒤 이동력이 이 값이 된다.
       if (state.witchSteps === options.witchDrainAt?.at) state.movement = options.witchDrainAt.movement;
+      if (state.witchSteps === options.torchOutAt) state.lit = false;
+      if (state.witchSteps === options.torchBurnAt) {
+        delete state.torch;
+        state.lit = false;
+      }
       if (state.witchSteps === options.witchHurtAt) state.hp = options.witchHurtHp ?? 1200;
     }
     const ambush =
@@ -1087,6 +1111,6 @@ if (process.env.GRAVEYARD_SCENARIO) {
   // 산촌 길의 방 기록은 시나리오가 직접 만들지 않고 가짜 지도에서 가져온다.
   const growthFile = process.env.STATUS_DIR + "/growth.json";
   const memory = JSON.parse(fs.readFileSync(growthFile, "utf8"));
-  if (!scenario.idle) memory.trail ??= game.summitRoad.map((name) => roomKey(game.key(name)));
+  if (!scenario.idle || scenario.idle.trail) memory.trail ??= game.summitRoad.map((name) => roomKey(game.key(name)));
   write(growthFile, JSON.stringify(memory));
 }

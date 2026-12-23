@@ -7,7 +7,7 @@ import { ownList, ownNames, readView } from "./nest-lap.mjs";
 import { runAgent } from "./agent.fixture.mjs";
 import { build, world } from "./graveyard.fixture.mjs";
 import { direct } from "./chat.mjs";
-import { lapGaps, notMob, recordWitch, recoverable, track, witchDue, witchView } from "./trial.mjs";
+import { lapGaps, notMob, recordWitch, recoverable, track, unlit, witchDue, witchView } from "./trial.mjs";
 
 const source = fs.readFileSync(new URL("../OLD-UTF8/" + witch, import.meta.url), "utf8");
 const bundles = [...source.matchAll(/방목록\[\d+\] = "([^"]+)"/g)].map((m) =>
@@ -709,7 +709,7 @@ test("호롱불이 있으면 떠날 때 켜고, 어두운 방에서는 켜고 �
   assert.equal(count(blind.sent, "호롱불켜"), 3);
   // 호롱불이 없으면 바로 돌아온다.
   const none = go({ world: { darkRoom } });
-  assert.equal(none.memory.trial.result.reason, "어두운 방 · 호롱불 없음", none.out);
+  assert.equal(none.memory.trial.result.reason, "어두운 방 · 호롱불·관솔불 없음", none.out);
   assert.equal(count(none.sent, "호롱불켜"), 0);
 });
 
@@ -1020,4 +1020,83 @@ test("지난 '십이지번 구입 미확인' 보류는 기다리지 않고 다�
   assert.match(r.out, /십이지번 구입 확인 · 다시 사지 않고/);
   assert.equal(r.memory.trial.result.complete, true, r.out);
   assert.equal(r.memory.banner.state, "착용함");
+});
+
+// 2026-12-23 실서버: 마녀촌 가는 길 5/24칸의 어두운 방에서 호롱불 없이 두 번 실패해 중지됐다.
+// 소지품에는 관솔불이 있었다.
+const torchWorld = (extra = {}, start = {}) => ({
+  darkRoom: build({}).witchRooms[5],
+  ...extra,
+  start: { torch: 9, ...start },
+});
+
+test("호롱불이 없으면 어두운 방에서만 관솔불을 켜고, 광장에 돌아오면 끈다", () => {
+  const r = go({ world: torchWorld() });
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.equal(count(r.sent, "불켜"), 1, r.out);
+  assert(r.sent.indexOf("불켜") > r.sent.indexOf("서양이동"));
+  assert.equal(r.sent[r.sent.indexOf("불켜") - 1], "관솔불 봐");
+  assert.equal(count(r.sent, "불꺼"), 1);
+  assert(r.sent.indexOf("불꺼") > r.sent.indexOf("전산학과 오번"));
+  assert.equal(r.saved.game.torch, 8);
+  assert.equal(r.memory.torch.left, 9);
+  // 어둡지 않으면 켜지 않는다.
+  const bright = go({ world: { start: { torch: 9 } } });
+  assert.equal(count(bright.sent, "불켜"), 0, bright.out);
+  assert.equal(count(bright.sent, "불꺼"), 0);
+});
+
+test("관솔불이 다 타면 다음 어두운 방에서 '불 없음'으로 돌아오고, 남아 있으면 다시 켠다", () => {
+  const { witchRooms } = build({});
+  const darkRoom = [witchRooms[5], witchRooms[map.gate + 6]];
+  const burnt = go({ world: torchWorld({ darkRoom, torchBurnAt: 2 }) });
+  const stop = burnt.memory.trial.result;
+  assert.equal(stop.reason, "어두운 방 · 호롱불·관솔불 없음", burnt.out);
+  assert.equal(stop.home, true);
+  // 타지 않고 꺼지기만 했으면 다음 어두운 방에서 다시 켠다.
+  const out = go({ world: torchWorld({ darkRoom, torchOutAt: 2 }) });
+  assert.equal(out.memory.trial.result.complete, true, out.out);
+  assert.equal(count(out.sent, "불켜"), 2);
+});
+
+test("관솔불의 남은 횟수가 없으면 상태에 남기고 켜지 않는다", () => {
+  const r = go({ world: torchWorld({}, { torch: 0 }) });
+  assert.equal(r.memory.trial.result.reason, "어두운 방 · 관솔불 남은 횟수 없음", r.out);
+  assert.equal(count(r.sent, "불켜"), 0);
+  assert.equal(r.memory.torch.left, 0);
+  assert.match(r.out, /관솔불 남은 횟수 없음/);
+});
+
+test("불이 없어 실패한 것은 중지 횟수에 세지 않고 광장에서 기다리며, 지난 중지 기록도 푼다", () => {
+  const book = {};
+  const dark = (reason) => ({
+    hunt: true,
+    witch: "회차",
+    fault: true,
+    result: { complete: false, home: true, returned: "오번", reason, xp: null, minutes: 1 },
+  });
+  for (let i = 0; i < 3; i++) recordWitch(book, dark("어두운 방 · 호롱불·관솔불 없음"), 1, 1000 + i);
+  assert.equal(book.stopped, undefined);
+  assert.equal(book.fails ?? 0, 0);
+  assert.equal(book.failedAt, 1002);
+  // 체력 저하 같은 위험한 실패는 지금처럼 두 번이면 중지한다.
+  for (let i = 0; i < 2; i++) recordWitch(book, dark("체력 저하 · 1309 < 1430"), 1, 2000 + i);
+  assert.equal(book.stopped, 1);
+  assert(!unlit("호롱불을 켜도 어두운 방"));
+
+  const before = structuredClone(proven().memory);
+  Object.assign(before.witch, {
+    stopped: "1",
+    fails: 2,
+    failedAt: Date.now(),
+    runs: [{ reason: "어두운 방 · 호롱불 없음" }, { reason: "어두운 방 · 호롱불 없음" }],
+  });
+  before.witch.stopped = 1;
+  const r = runAgent(
+    { minutes: 20, idle: { file: summit, trail: true }, world: { start: { ownBanner: true } } },
+    { trial: "0", witchHunt: "1", memory: { ...before, script: summit, agentStop: "manual-0" } },
+  );
+  assert.equal(r.memory.witch.stopped, undefined, r.out);
+  assert(r.sent.includes("서양이동"), r.out);
 });

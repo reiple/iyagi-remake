@@ -44,6 +44,7 @@ import {
   lapDue,
   lapGaps,
   lapLimitMs,
+  maxFails,
   maxPrepRetries,
   maxReturns,
   minFullness,
@@ -77,6 +78,7 @@ import {
   bannerBought,
   bannerReady,
   bannerUnchecked,
+  unlit,
 } from "./trial.mjs";
 import * as yardMap from "./graveyard-map.mjs";
 import * as nestMap from "./nest-map.mjs";
@@ -1422,6 +1424,13 @@ async function main() {
     delete coven.failedAt;
     coven.fails = 0;
   }
+  // 불이 없어 연달아 실패한 것만으로 중지된 기록(2026-12-23 전산학과)은 푼다. 불 없음은 이제
+  // 실패로 세지 않는다(recordWitch).
+  if (coven.stopped && coven.runs?.length >= maxFails && coven.runs.slice(0, maxFails).every((r) => unlit(r.reason))) {
+    delete coven.stopped;
+    delete coven.failedAt;
+    coven.fails = 0;
+  }
   const den = (memory.nest ??= {});
   den.keys ??= {};
   den.links ??= [];
@@ -1999,7 +2008,8 @@ async function main() {
   // 배고픔. 2026-12-19 실서버의 벌레둥지 22/28에서 "배가 너무 고파서 현기증이 납니다."가 나온 뒤
   // 정신력이 차지 않아 거대풍뎅이에게 "정신력이 모자라"만 되풀이했다. 먹을 것은 더블백에 있었다.
   // 그래서 이 문구가 보이거나 포만감이 낮으면 바로 먹고, 소지품에 없으면 더블백에서 꺼낸다.
-  const hungerSign = /배가\s*너무\s*고파서/;
+  // 굶주림 단계의 문구는 산촌 혼잣말(USE_SKILL.H)의 대기문구와 2026-12-23 실서버에서 가져왔다.
+  const hungerSign = /배가\s*너무\s*고파서|배가\s*고파\s*힘이|굶주린\s*나머지|허리가\s*휠/;
   // 호롱불장수. 돌아다니는 NPC로, 옛 혼잣말(백금사냥_주술사 test.scs)에 "호롱불장수 : 어두운
   // 밤에도 다닐 수 있는 호롱불 안사시려우?"로 나온다. 소유자 지시(2026-12-19): 만나면 호롱불을
   // 산다. 사용자도 몹도 아니다(witchMap.passBy). 켜는 것은 아직 하지 않는다.
@@ -2025,8 +2035,32 @@ async function main() {
     save(state, memory);
     return true;
   }
-  // 이동 응답이 어두운 방이면 호롱불을 켜고 다시 본다. 켜도 어두우면 한 번만 더 켜 보고, 그래도
-  // 어두우면 회차를 멈추도록 오류를 던진다. 원문은 모르는 줄에 남긴다.
+  // 호롱불이 없으면 관솔불을 켠다. 관솔불은 켤 수 있는 횟수가 정해져 있고 켜 두어도 닳으므로
+  // 어두운 방에서만 켜고 광장에 돌아오면 끈다. 2026-12-23 실서버: "불켜" → "당신은 관솔불에 불을
+  // 붙입니다. / 관솔불로 인해 주위가 밝아지는 것을 느낄수 있습니다.", "관솔불 봐" → "불을 켤 수
+  // 있는 횟수 : 9 번". 다 탔을 때와 이미 켜져 있을 때의 응답은 확인하지 못했다. 다 타면 땅에
+  // 떨어지므로 소지품에서 사라진 것으로 본다. 못 켜면 까닭을, 켰으면 확인 여부를 돌려준다.
+  const torchBright = /관솔불에\s*불을\s*붙|관솔불로\s*인해\s*주위가\s*밝아/;
+  async function lightTorch(send) {
+    if (!(await send("소지품", /물품의 무게/)).includes("관솔불"))
+      return { failed: "호롱불·관솔불 없음" };
+    const count = /횟수\s*:\s*(\d+)\s*번/.exec(await send("관솔불 봐", anyPrompt))?.[1];
+    const left = count === undefined ? null : Number(count);
+    if (left === 0) {
+      memory.torch = { at: Date.now(), left };
+      status("관솔불 남은 횟수 없음");
+      return { failed: "관솔불 남은 횟수 없음" };
+    }
+    const reply = (await send("불켜", anyPrompt)).trim().slice(-200);
+    memory.torch = { at: Date.now(), left, reply };
+    memory.trial.torchLit = true;
+    status("관솔불 켬 · 켜기 전 남은 횟수 " + (left ?? "미확인"));
+    save(state, memory);
+    return { bright: torchBright.test(reply) };
+  }
+  // 이동 응답이 어두운 방이면 호롱불(없으면 관솔불)을 켜고 다시 본다. 켜도 어두우면 한 번만 더 켜
+  // 보고(관솔불은 켜졌다는 응답을 받았으면 다시 켜지 않는다), 그래도 어두우면 회차를 멈추도록
+  // 오류를 던진다. 원문은 모르는 줄에 남긴다.
   async function seeInDark(send, reply, keyOf) {
     const { trial } = memory;
     // 어두운 문구가 든 줄만 남긴다. 없으면 상태 줄을 뺀 끝부분이다.
@@ -2039,14 +2073,21 @@ async function main() {
     note(reply);
     // 켜도 어두웠던 회차에서는(돌아오는 길 등) 다시 켜지 않는다.
     if (trial.darkFailed) throw Error(trial.darkFailed);
-    status("어두운 방 · 호롱불 켜기");
-    for (let i = 0; i < 2; i++) {
-      if (!(await lightLamp(send))) throw Error((trial.darkFailed = "어두운 방 · 호롱불 없음"));
+    status("어두운 방 · 불 켜기");
+    let source = "호롱불",
+      bright = false;
+    for (let i = 0; i < 2 && !bright; i++) {
+      if (!(await lightLamp(send))) {
+        source = "관솔불";
+        const torch = await lightTorch(send);
+        if (torch.failed) throw Error((trial.darkFailed = "어두운 방 · " + torch.failed));
+        bright = torch.bright;
+      }
       const look = await send("봐", witchMap.arrival);
       if (keyOf(look)) return look;
       note(look);
     }
-    throw Error((trial.darkFailed = "호롱불을 켜도 어두운 방"));
+    throw Error((trial.darkFailed = source + "을 켜도 어두운 방"));
   }
   // 호롱불장수를 봤을 때 부른다. 소지품과 더블백에 호롱불이 없으면 "호롱불 사"를 한 번 보내고
   // 결과를 memory.lamp와 상태에 남긴다.
@@ -2096,8 +2137,7 @@ async function main() {
     return send("소지품", /물품의 무게/);
   }
   // 먹고 나서 포만감을 trial.fullness에 남긴다. 먹을 것이 없으면 trial.noFood를 세운다.
-  async function feed(send) {
-    const { trial } = memory;
+  async function feed(send, trial = memory.trial) {
     if (!trial.hungry && Date.now() - (trial.fedAt ?? 0) < feedGapMs) return;
     trial.fedAt = Date.now();
     trial.hungry = false;
@@ -2134,6 +2174,95 @@ async function main() {
       status("식사 확인 실패 · " + error.message);
     }
   }
+  // 산촌은 혼잣말이 돌아 회차 안의 식사(keepFed)가 없다. 혼잣말(USE_SKILL.H의 밥먹기)은 허기
+  // 문구를 놓칠 수 있고 개떡은 먹지 않아, 2026-12-23 전산학과는 음식 2,800개를 두고 포만감 0으로
+  // 멈췄다. 그래서 에이전트가 산촌에서 사냥 중이거나 멈춰 있을 때도 직접 먹인다.
+  const summitFeedGapMs = 90_000;
+  const summitNoFoodMs = 30 * 60_000;
+  // heard는 새로 온 출력이다. 측정값은 마지막 식사 뒤에 읽은 것만 믿는다.
+  function summitHungry(c, heard, below = minFullness) {
+    const book = memory.summitFood ?? {};
+    const now = Date.now();
+    if (now - book.fedAt < (book.noFood ? summitNoFoodMs : summitFeedGapMs)) return false;
+    if (hungerSign.test(heard)) return true;
+    const s = c.gameStatus?.latest;
+    const at = Date.parse(s?.observedAt);
+    return (
+      c.gameStatus?.state === "ok" &&
+      s?.name === name &&
+      now - at < 120000 &&
+      !(at <= book.fedAt) &&
+      Number.isInteger(s.fullness) &&
+      s.fullness < below
+    );
+  }
+  async function eatAtSummit(send) {
+    const book = (memory.summitFood ??= {});
+    // hungry면 feed의 자체 간격을 건너뛴다. 간격은 summitHungry가 지킨다.
+    Object.assign(book, { hungry: true, noFood: false });
+    await feed(send, book);
+    book.fedAt = Date.now();
+    save(state, memory);
+  }
+  // 혼잣말은 한 줄을 여러 번에 나눠 보내기도 한다(정보출력의 "|1회차 5/50 …"). 그 사이에 에이전트
+  // 명령이 끼면 줄이 섞이므로, 진행 줄이 방금 끝났거나(그 뒤 2초를 쉰다) 출력이 2.5초 동안 그대로일
+  // 때만 보낸다.
+  const summitStatus = /당신 : \d+회차 \d+\/50 [^\n]*\n(?:\[\d+,\d+,\d+\]|\s)*$/;
+  const quietMs = 2500;
+  const windowMs = 60_000;
+  async function scriptPause(gen) {
+    let last = (await output()).text,
+      since = Date.now();
+    for (const until = since + windowMs; Date.now() < until; ) {
+      await wait(300);
+      const now = await output();
+      guard(now.character, gen, "running", summit);
+      if (now.text === last) {
+        if (Date.now() - since >= quietMs) return true;
+        continue;
+      }
+      try {
+        if (summitStatus.test(delta(last, now.text))) return true;
+      } catch {
+        // 이어지는 부분을 가릴 수 없으면 다음 출력부터 다시 본다.
+      }
+      last = now.text;
+      since = Date.now();
+    }
+    return false;
+  }
+  // 혼잣말이 도는 동안의 명령. 혼잣말의 응답이 섞여 오므로 내용을 검사해 멈추지 않고, 원하는 답이
+  // 보이면 1초 더 받아 돌려준다. 보지 못하면 MissingReply다(다시 보내지 않는다).
+  const runningSend = (gen, scriptToken) => async (cmd, pattern) => {
+    await paceQuery(cmd);
+    if (!(await scriptPause(gen))) throw new MissingReply(cmd);
+    const prev = await output();
+    guard(prev.character, gen, "running", summit);
+    await api(target + "send", { text: cmd, scriptToken, connectionGeneration: gen });
+    const echo = "\n> " + cmd + "\n";
+    const read = async () => {
+      const now = await output();
+      guard(now.character, gen, "running", summit);
+      const added = delta(prev.text, now.text);
+      const at = added.indexOf(echo);
+      return at < 0 ? null : added.slice(at + echo.length);
+    };
+    for (const until = Date.now() + 6500; Date.now() < until; ) {
+      await wait(350);
+      const body = await read();
+      if (body === null || !pattern.test(body)) continue;
+      await wait(1000);
+      return await read();
+    }
+    throw new MissingReply(cmd);
+  };
+  // 산촌에서 멈춘 곳이 확인된 복귀 지점이 아니면 오번으로 광장에 돌아온다. 오번(십이지신술 31)과
+  // 십이지번이 있어야 한다. 실패하면 10분 뒤에 다시 해 본다.
+  const summitRecallMs = 10 * 60_000;
+  const canRecall = () =>
+    memory.prices.십이지신술?.value >= 31 &&
+    (bannerReady(memory.banner) || bannerWorn()) &&
+    !(Date.now() - memory.summitRecallAt < summitRecallMs);
   // 사냥 중 포만감을 확인한다. 먹었으면 그 값을, 아니면 웹 모노로그가 잰 값을 쓴다.
   // 멈춰야 하면 그 까닭을 돌려준다.
   async function keepFed(send, s, measured) {
@@ -3120,6 +3249,11 @@ async function main() {
         check(isSquare(walk.key), "중앙광장 확인 실패");
       }
       await send("봐", square);
+      // 켜 두어도 닳으므로 끈다("불꺼", 응답 문구는 확인하지 못했다).
+      if (trial.torchLit) {
+        await send("불꺼", anyPrompt);
+        delete trial.torchLit;
+      }
       endTrial(null, true);
     } catch (error) {
       const latest = await output();
@@ -3571,6 +3705,25 @@ async function main() {
       }
       const clinicRoom = atClinic(text);
       if (!clinicRoom) memory.clinicAttempt = null;
+      // 회차 완료를 본 차례에는 광장에 돌아가 먹으므로 건너뛴다.
+      if (
+        active &&
+        running &&
+        selected === summit &&
+        !fresh &&
+        !early &&
+        !clinicRoom &&
+        !c.secret &&
+        !c.pendingInput &&
+        c.loginState === "ready" &&
+        summitHungry(c, continuous ? added : "")
+      ) {
+        status("산촌 사냥 중 배고픔 · 혼잣말을 멈추지 않고 식사");
+        await eatAtSummit(runningSend(gen, c.scriptToken));
+        continue;
+      }
+      if (memory.summitFood?.noFood && selected === summit)
+        data.metrics.warnings.push("먹을 것 없음 · 소지품과 더블백 확인");
       if (
         active &&
         clinicRoom &&
@@ -3661,6 +3814,11 @@ async function main() {
           nextProbe = 0;
           status("멈춘 사냥 넘겨받음 · 현재 위치 확인");
         } else if (action === "manual") {
+          // 수동으로 멈춰 있으면 움직이지 않고, 산촌 혼잣말이 지정된 채 굶을 때 먹이기만 한다.
+          if (selected === summit && summitHungry(c, "")) {
+            status("산촌 정지 중 배고픔 · 식사");
+            await eatAtSummit((cmd, re) => command(gen, cmd, re, false, status, c.scriptToken));
+          }
           phase = "사냥 정지";
           status(
             "수동 또는 출처 미확인 정지 · 실행 대기" +
@@ -3691,6 +3849,27 @@ async function main() {
               );
               await recallHome(send, c.name, true);
               reply = await send("봐", roomReply);
+            }
+            // 산촌 안에서 멈췄으면 먼저 먹는다. 굶으면 걷지 못하고 정신력도 차지 않는다.
+            // 확인된 복귀 지점이 아니면 회복한 뒤 오번으로 돌아온다(2026-12-23 전산학과).
+            if (
+              selected === summit &&
+              (!from || from === "산촌") &&
+              !square.test(reply) &&
+              !clinic.test(reply)
+            ) {
+              if (summitHungry(c, reply, startFullness)) {
+                status("산촌 정지 중 배고픔 · 식사");
+                await eatAtSummit(send);
+              }
+              if (!from && canRecall()) {
+                status("산촌에서 복귀 경로 미확인 · 회복 뒤 오번으로 광장 복귀");
+                memory.summitRecallAt = Date.now();
+                save(state, memory);
+                await recallHome(send, c.name, true);
+                delete memory.summitRecallAt;
+                reply = await send("봐", roomReply);
+              }
             }
             if (square.test(reply)) {
               delete coven.stranded;
