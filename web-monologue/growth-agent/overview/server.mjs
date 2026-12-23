@@ -16,9 +16,9 @@ const files = new Map([
   ]),
 ]);
 
-export function createOverview({ collect, port }) {
-  // DNS 재결합을 막으려고 이 PC의 주소로 온 요청만 받는다.
-  const hosts = ["localhost:" + port, "127.0.0.1:" + port];
+export function createOverview({ collect, port, allowedHosts = [] }) {
+  // DNS 재결합을 막으려고 이 PC의 주소와 지정한 주소로 온 요청만 받는다. 주소와 포트가 정확히 같아야 한다.
+  const hosts = ["localhost", "127.0.0.1", ...allowedHosts].map((h) => h.toLowerCase() + ":" + port);
   return createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -30,7 +30,7 @@ export function createOverview({ collect, port }) {
       res.writeHead(status, type && { "Content-Type": type + "; charset=utf-8" });
       res.end(body);
     };
-    if (!hosts.includes(req.headers.host)) return reply(403);
+    if (!hosts.includes(req.headers.host?.toLowerCase())) return reply(403);
     if (req.method !== "GET") return reply(405);
     try {
       if (req.url === "/favicon.ico") return reply(204);
@@ -54,5 +54,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // 화면을 열지 않아도 경험치 흐름이 쌓이게 1분마다 읽는다.
   setInterval(() => collect().catch(() => {}), 60_000);
   collect().catch(() => {});
-  createOverview({ collect, port }).listen(8080, "0.0.0.0");
+  // 웹 모노로그의 WEB_ALLOWED_HOSTS처럼 포트와 http:// 없이 쉼표로 구분한다.
+  const allowedHosts = (process.env.OVERVIEW_ALLOWED_HOSTS || "")
+    .split(",")
+    .map((host) => host.trim())
+    .filter(Boolean);
+  createOverview({ collect, port, allowedHosts }).listen(8080, "0.0.0.0");
 }

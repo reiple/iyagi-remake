@@ -216,6 +216,26 @@ function alertsOf({ agent, connection, measured, activity, stuckSince, runs, now
   return alerts.sort((a, b) => (a.level === b.level ? 0 : a.level === "critical" ? -1 : 1));
 }
 
+// 오류 문구에는 게임 서버 주소나 파일 경로가 섞일 수 있다. 대시보드는 로그인 없이
+// 다른 기기에도 보이므로 URL, IP, 호스트명, 절대 경로를 가린다.
+const addresses = [
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s)"']+/gi,
+  /\[[0-9a-f]*:[0-9a-f:.]+\](:\d+)?/gi,
+  /(?<![\d.])(\d{1,3}\.){3}\d{1,3}(:\d+)?(?!\d|\.\d)/g,
+  /\b([a-z0-9-]+\.)+(com|net|org|kr|io|local|lan|internal)\b(:\d+)?/gi,
+  /\blocalhost\b(:\d+)?/gi,
+];
+export function scrub(value) {
+  if (typeof value === "string")
+    return addresses
+      .reduce((text, pattern) => text.replace(pattern, "(주소 가림)"), value)
+      .replace(/(^|[\s('"])(\/[\w.-]+){2,}(:\d+)*/g, "$1(경로 가림)");
+  if (Array.isArray(value)) return value.map(scrub);
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v)]));
+  return value;
+}
+
 // agent·memory는 파일을 못 읽으면 null, web은 웹 모노로그에 닿지 못하면 null이다.
 export function summarize({ key, name, id }, { agent, memory, web }, now = Date.now()) {
   // 다른 캐릭터의 파일을 잘못 연결했으면 쓰지 않는다.
@@ -240,7 +260,7 @@ export function summarize({ key, name, id }, { agent, memory, web }, now = Date.
   if (agent && now - agent.at > staleAgentMs) activity.kind = "미확인";
   const stuckSince = activity.kind === "멈춤" ? since(agent.events, "멈춤") : null;
   const runs = runsOf(memory);
-  return {
+  return scrub({
     key,
     name,
     agentAt: num(agent?.at),
@@ -258,5 +278,5 @@ export function summarize({ key, name, id }, { agent, memory, web }, now = Date.
       .filter(([, r]) => Number.isFinite(r?.xpPerHour))
       .map(([site, r]) => ({ site, xpPerHour: r.xpPerHour, minutes: num(r.minutes) })),
     alerts: alertsOf({ agent, connection, measured, activity, stuckSince, runs, now }),
-  };
+  });
 }

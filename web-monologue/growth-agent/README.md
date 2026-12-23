@@ -115,7 +115,7 @@ docker logs --tail 20 -f iyagi-growth-psychology
 
 ## 세 캐릭터 통합 대시보드
 
-전산학과·영문학과·심리학과의 상태, 능력치, 경험치, 최근 사냥 회차, 다음 수련·사냥 계획을 나란히 봅니다. 이 PC에서 <http://127.0.0.1:3020/>을 엽니다. 세 성장 에이전트를 한 번 이상 띄워 상태 볼륨(`iyagi-growth_status`, `iyagi-growth-english_status`, `iyagi-growth-psychology_status`)이 있어야 합니다.
+전산학과·영문학과·심리학과의 상태, 능력치, 경험치, 최근 사냥 회차, 다음 수련·사냥 계획을 나란히 봅니다. 이 PC에서 <http://127.0.0.1:3020/>을 엽니다([다른 기기](#같은-공유기-안의-다른-기기에서-열기)). 세 성장 에이전트를 한 번 이상 띄워 상태 볼륨(`iyagi-growth_status`, `iyagi-growth-english_status`, `iyagi-growth-psychology_status`)이 있어야 합니다.
 
 ```powershell
 cd web-monologue/growth-agent
@@ -128,6 +128,36 @@ docker compose -f compose.overview.yaml down               # 내리기(상태 �
 - **확인 필요**: 에이전트 기록이 3분 넘게 끊김, 접속 끊김, 5분 넘게 멈춤, 체력 50% 미만, 마녀촌 중지. **주의**: 10분 넘은 측정값, 포만감 30 이하, 같은 이유의 연속 중단 등. 값을 모르면 **미확인**으로 둡니다.
 - 보유 경험치 흐름은 대시보드가 켜진 동안의 값(최대 24시간)만 메모리에 둡니다. 회차 기록은 상태 파일의 최근 마녀촌 회차와 벌레둥지 방문입니다(묘지·산촌은 회차별 기록이 없습니다).
 - 예상 완료 시간은 계산하지 않습니다. 지금 단계 다음의 수련 목표는 상태 파일에 없어 보여 주지 않습니다.
+
+### 같은 공유기 안의 다른 기기에서 열기
+
+설정하지 않으면 지금처럼 이 PC(`127.0.0.1`)에서만 열립니다. **대시보드에는 로그인이 없습니다.** LAN에 열면 그 서브넷의 누구나 캐릭터 상태를 볼 수 있습니다(읽기 전용이라 게임에 명령을 보내지는 못합니다). 암호화하지 않는 HTTP이며, 공유기 포트 포워딩 등으로 인터넷에는 열지 마세요.
+
+| 환경 변수 | 뜻 |
+|---|---|
+| `OVERVIEW_BIND_HOST` | 컨테이너 포트를 더 묶을 이 PC의 LAN IPv4 주소 하나. `0.0.0.0`은 쓰지 않습니다 |
+| `OVERVIEW_ALLOWED_HOSTS` | 받아들일 Host. 웹 모노로그의 `WEB_ALLOWED_HOSTS`처럼 포트와 `http://` 없이 쉼표로 구분합니다 |
+| `OVERVIEW_PORT` | 포트(기본 3020) |
+
+`localhost`와 `127.0.0.1`은 항상 받습니다. 그 밖에는 적은 주소와 `OVERVIEW_PORT`가 정확히 같은 요청만 받고 나머지는 403입니다(와일드카드 없음). 예를 들어 이 PC가 `192.168.0.3`이면 다음과 같이 띄우고, 다른 기기에서 <http://192.168.0.3:3020/>을 엽니다.
+
+```powershell
+cd web-monologue/growth-agent
+$env:OVERVIEW_BIND_HOST = '192.168.0.3'
+$env:OVERVIEW_ALLOWED_HOSTS = '192.168.0.3'
+docker compose -f compose.overview.yaml -f compose.overview.lan.yaml up -d --build
+```
+
+갱신할 때도 같은 환경 변수와 두 파일을 씁니다. `compose.overview.yaml`만으로 다시 띄우면 LAN 게시가 닫힙니다. 이 PC의 LAN 주소가 바뀌면 컨테이너가 시작하지 못할 수 있으니 공유기에서 주소를 예약하세요.
+
+방화벽은 최초 한 번 **관리자 PowerShell**에서 허용합니다. 웹 모노로그의 스크립트를 포트만 바꿔 쓰며, 그 주소의 TCP 3020에 같은 서브넷(`LocalSubnet`)에서 오는 연결만 허용합니다(규칙 이름은 `IyagiMonologue-LAN-192-168-0-3-3020`).
+
+```powershell
+cd web-monologue
+.\enable-lan-firewall.ps1 -LanAddress 192.168.0.3 -Port 3020
+```
+
+응답에 섞인 오류 문구의 URL·IP·호스트명·파일 경로는 가려서 보냅니다.
 
 ### 예상 모습
 

@@ -1,0 +1,8 @@
+# 통합 대시보드를 LAN 주소 하나에도 연다. 127.0.0.1 게시는 그대로 두고 더한다.
+# 로그인이 없으므로 방화벽은 같은 서브넷(LocalSubnet)만 허용한다. README 참고.
+#   OVERVIEW_BIND_HOST=<이 PC의 LAN IPv4>  OVERVIEW_ALLOWED_HOSTS=<같은 주소>
+#   docker compose -f compose.overview.yaml -f compose.overview.lan.yaml up -d --build
+services:
+  overview:
+    ports:
+      - "${OVERVIEW_BIND_HOST:?이 PC의 LAN IPv4 주소를 지정하세요. 0.0.0.0은 쓰지 않습니다}:${OVERVIEW_PORT:-3020}:8080"
