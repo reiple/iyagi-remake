@@ -11,6 +11,8 @@ services:
       dockerfile: overview/Dockerfile
     environment:
       OVERVIEW_PORT: "${OVERVIEW_PORT:-3020}"
+      # 127.0.0.1 말고 받을 주소(포트 없이 쉼표 구분). LAN에 열 때는 compose.overview.lan.yaml도 쓴다.
+      OVERVIEW_ALLOWED_HOSTS: ${OVERVIEW_ALLOWED_HOSTS:-}
     ports:
       - "127.0.0.1:${OVERVIEW_PORT:-3020}:8080"
     extra_hosts:

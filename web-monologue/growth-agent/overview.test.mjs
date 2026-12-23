@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { createServer, get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { characters, summarize, activityOf, waits, staleAgentMs } from "./overview/interpret.mjs";
+import { characters, summarize, activityOf, waits, staleAgentMs, scrub } from "./overview/interpret.mjs";
 import { createCollector } from "./overview/collect.mjs";
 import { createOverview } from "./overview/server.mjs";
 import { holdMs, failHoldMs } from "./trial.mjs";
@@ -207,4 +207,47 @@ test("한 캐릭터를 못 읽어도 나머지는 보이고 토큰은 응답에 
   assert.equal((await fetchText(port, "/../server.mjs", "127.0.0.1:3020")).status, 404);
   assert.equal((await fetchText(port, "/api/overview", "evil.example")).status, 403);
   assert.equal((await fetchText(port, "/api/overview", "127.0.0.1:3020", "POST")).status, 405);
+});
+
+test("기본값은 LAN Host를 거절하고, 지정한 주소와 포트만 더 받는다", async (t) => {
+  const open = async (allowedHosts) => {
+    const server = createOverview({ collect: async () => ({}), port: 3020, allowedHosts });
+    const port = await listen(server);
+    t.after(() => server.close());
+    return async (host) => (await fetchText(port, "/api/overview", host)).status;
+  };
+  const local = await open();
+  assert.equal(await local("127.0.0.1:3020"), 200);
+  assert.equal(await local("localhost:3020"), 200);
+  assert.equal(await local("192.168.0.3:3020"), 403);
+  const lan = await open(["192.168.0.3", "Mud-PC"]);
+  for (const host of ["192.168.0.3:3020", "mud-pc:3020", "127.0.0.1:3020", "localhost:3020"])
+    assert.equal(await lan(host), 200, host);
+  for (const host of [
+    "192.168.0.4:3020",
+    "192.168.0.30:3020",
+    "192.168.0.3:3000",
+    "192.168.0.3",
+    "192.168.0.3.evil.example:3020",
+    "evil.example:3020",
+  ])
+    assert.equal(await lan(host), 403, host);
+  const star = await open(["*", "192.168.0.0/24"]);
+  assert.equal(await star("192.168.0.3:3020"), 403);
+});
+
+test("오류 문구의 접속 주소와 경로는 응답에서 가린다", () => {
+  const card = summarize(
+    computing,
+    {
+      agent: agent({ phase: "복구 대기", msg: "connect ECONNREFUSED 203.0.113.7:6666" }),
+      web: web({ error: "getaddrinfo ENOTFOUND mud.example.com, http://10.0.0.2:3000/api 실패" }),
+    },
+    now,
+  );
+  assert.doesNotMatch(JSON.stringify(card), /203\.0\.113|example\.com|10\.0\.0|6666/);
+  assert.match(card.activity.message, /ECONNREFUSED \(주소 가림\)/);
+  assert.equal(scrub("열기 실패 /app/data/x/growth.json"), "열기 실패 (경로 가림)");
+  for (const text of ["산촌 3/50, 체력 저하 1309 < 1430", "2번 방 도착 미확인. 3.5분"])
+    assert.equal(scrub(text), text);
 });
