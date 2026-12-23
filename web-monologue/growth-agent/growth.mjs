@@ -94,6 +94,7 @@ import {
   restTotalMs,
   stepCost,
 } from "./nest-lap.mjs";
+import { tendWeapon } from "./weapon.mjs";
 
 export const id = characterId;
 export const name = characterName;
@@ -293,7 +294,7 @@ export class MissingReply extends Error {
 }
 // The server answered, but the command did not do what was asked.
 export class CommandFailed extends Error {}
-const queries = new Set(["봐", "소지품", "수련도", "점수", "경험치"]);
+const queries = new Set(["봐", "소지품", "수련도", "점수", "경험치", "나 봐", "엑토스탭 봐"]);
 
 // 실서버는 몇 초 안에 들어온 세 번째 점수에 답하지 않았다. 1분마다 조회하는 웹 모노로그의
 // 점수·경험치도 함께 세어, 같은 조회는 이 시간 안에 두 번까지만 보낸다.
@@ -1673,6 +1674,7 @@ async function main() {
         (key) => memory.missions[key] === "완료",
       ),
       banner: memory.banner,
+      weapon: memory.weapon,
       trial: trialView(memory.trial),
       graveyard: huntView(huntNo, yard, at),
       witch: witchView(witchNo, witchHunt, memory, selected, witchStats(data), at),
@@ -2275,13 +2277,19 @@ async function main() {
     if (trial.noFood) return "먹을 것 없음 · 포만감 " + (known() ?? "미확인");
     return low() ? "포만감 부족 · " + known() : null;
   }
+  // 회차 중 정신력을 기다린 시간은 결과에 남긴다.
+  async function waitMp() {
+    const { trial } = memory;
+    trial.mpWaitMs = (trial.mpWaitMs ?? 0) + 15_000;
+    await wait(15_000);
+  }
   // 정신력이 모자라 기술이 연달아 거절되면 먹고 기다린다.
   async function shortOfMp(send) {
     const { trial } = memory;
     trial.shortRuns = (trial.shortRuns ?? 0) + 1;
     status("정신력 모자람 반복 · 같은 기술을 멈추고 식사 확인 뒤 대기");
     await feed(send);
-    await wait(15_000);
+    await waitMp();
   }
   // 사냥 중의 전투. 정신력이 모자라면 shortOfMp로 넘긴다.
   const brawl = (send, limit = stallLimitMs, stop = () => false, spell = "멸겁화") =>
@@ -2656,7 +2664,8 @@ async function main() {
       if (Date.now() >= until)
         throw new StayedPut("정신력 회복 제한 시간 초과 · " + mpOf(room) + " · 이동력 " + move);
       status(`오번 정신력 대기 · ${mpOf(room)}/${needMp}` + (needMove ? ` · 이동력 ${move}/${needMove}` : ""));
-      await wait(15_000);
+      if (mpOf(room) < needMp) await waitMp();
+      else await wait(15_000);
     }
   }
   const recallReply = /광장으로\s*왔습니다|사용할 수 없습니다|\[\d+,\d+,\d+\]/;
@@ -2912,6 +2921,9 @@ async function main() {
       status(name + " 보류 · " + gaps.join(", "));
       return false;
     }
+    // 착용 목록에 십이지번이 보이면 입고 있는 것이 확실하다.
+    const bannerSeen = await checkWeapon(send);
+    if (bannerSeen) delete memory.bannerLost;
     if (inWitch) {
       // 오번은 십이지번을 입어야 쓴다. 소지품에 있으면(다시 접속해 풀렸거나 새로 산 것) 광장을
       // 벗어난 숲속의 공터에서 입는다(광장에서는 "광장에서는 이러지 맙시다."로 거절된다). 입은
@@ -2920,7 +2932,8 @@ async function main() {
       // 배고프면 정신력이 차지 않으므로 먹을 것을 더블백에만 두지 않고 소지품에 꺼내 간다.
       if (!foods.some((food) => countOf(bag, food))) bag = await unpackFood(send, bag);
       const inBag = hasBanner(bag);
-      const wearing = !inBag && (bannerWorn() || memory.banner?.state === "착용함");
+      const wearing =
+        !inBag && (bannerSeen || bannerWorn() || memory.banner?.state === "착용함");
       // 구입 응답은 확인했는데 소지품에 보이지 않으면 입어 보고 그 응답으로 확인한다.
       const bought = !inBag && !wearing && !!memory.banner?.bought && bannerReady(memory.banner);
       if (wearing) status(name + " · 소지품에 십이지번 없음 · 착용 중으로 보고 출발");
@@ -2973,6 +2986,9 @@ async function main() {
       inWitch ? (hunt ? "회차" : witchNo) : undefined,
     ));
     if (main) trial.main = true;
+    // 회차끼리 비교할 수 있게 떠날 때의 무기를 남긴다.
+    const { wielded = null, condition = null } = memory.weapon ?? {};
+    trial.weapon = { wielded, condition };
     // 묘지 회차 사이에도 시작하므로 왕복 확인 중에는 지금 지정된 혼잣말을 따른다.
     if (driven) trial.script = selected;
     save(state, memory);
@@ -3455,6 +3471,42 @@ async function main() {
         (memory.banner.reason ? " · " + memory.banner.reason : ""),
     );
     return true;
+  }
+  // 사냥터로 떠나기 전 광장에서 무기(엑토스탭) 착용과 강도를 본다. 얻지 못해도 사냥은 계속하고
+  // 이유를 상태에 남긴다. 착용 목록에서 본 십이지번 여부를 돌려준다(못 봤으면 null).
+  async function checkWeapon(send) {
+    const book = (memory.weapon ??= {});
+    const optional = (error) =>
+      error instanceof MissingReply || error instanceof CommandFailed || error instanceof StayedPut;
+    const ask = async (cmd, pattern) => {
+      try {
+        return await send(cmd, pattern);
+      } catch (error) {
+        if (!optional(error)) throw error;
+        return null;
+      }
+    };
+    const walk = walker(send, observe);
+    const before = book.reason;
+    let banner = null;
+    try {
+      ({ banner } = await tendWeapon({
+        ask,
+        square,
+        south: () => walk([["남", reception, "접수계 앞"]]),
+        north: () => walk([["북", square, "광장"]]),
+        book,
+      }));
+    } catch (error) {
+      // 광장을 벗어난 채로는 사냥을 시작하지 않는다.
+      const room = await ask("봐", anyPrompt);
+      if (room === null || !square.test(room)) throw error;
+      Object.assign(book, { at: Date.now(), reason: "확인 실패 · " + error.message });
+    }
+    save(state, memory);
+    if (book.reason) status("무기 확인 · " + book.reason);
+    else if (before) status("무기 확인 · " + book.condition);
+    return banner;
   }
   async function canRunLap() {
     const { scripts: catalog, singleLap } = await api("scripts");
@@ -3944,6 +3996,7 @@ async function main() {
                   await wait(2000);
                   continue;
                 }
+                await checkWeapon(send);
                 await send("봐", square);
                 phase = "사냥 재개 확인";
                 status("중앙광장·자원 확인 · 이동 또는 전투 응답 대기");
@@ -4076,6 +4129,7 @@ async function main() {
           status("광장 대기 · " + squareReason(view));
           continue;
         }
+        await checkWeapon(send);
         await restart(gen, next);
         memory.script = next;
         phase = "사냥 중";

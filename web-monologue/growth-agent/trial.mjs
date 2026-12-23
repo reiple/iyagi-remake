@@ -156,6 +156,11 @@ export function lapForNest(nest) {
 export function visitDue(on, memory, yardNext, stats) {
   return !!(on && memory.nest?.visitDue && yardNext && !fits(memory, stats).length);
 }
+// 무기 착용에 따른 차이를 비교할 값. casts는 피해가 확인된 주술 횟수다.
+const weaponUse = (r) =>
+  r.weapon
+    ? { weapon: r.weapon, casts: r.damage?.count ?? 0, mpWaitMinutes: r.mpWaitMinutes }
+    : {};
 export function recordVisit(nest, trial) {
   const r = trial.result;
   const crowded = /겹침/.test(r.reason ?? "") || r.dodged >= crowdedDodges;
@@ -173,6 +178,7 @@ export function recordVisit(nest, trial) {
     restMinutes: r.restMinutes,
     strange: r.strange,
     ...(r.own?.length && { own: r.own }),
+    ...weaponUse(r),
   };
   nest.visits = [visit, ...(nest.visits ?? [])].slice(0, keepVisits);
   const total = (nest.total ??= { visits: 0, xp: 0, minutes: 0 });
@@ -406,6 +412,7 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
     ...(r.own?.length && { own: r.own }),
     lowHp: r.lowHp,
     maxHp: r.maxHp,
+    ...weaponUse(r),
   };
   book.runs = [run, ...(book.runs ?? [])].slice(0, keepVisits);
   const total = (book.total ??= { runs: 0, xp: 0, minutes: 0 });
@@ -568,6 +575,10 @@ export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) 
     }),
     ...(trial.witch && { users: trial.users ?? [] }),
     ...((trial.nest || trial.witch) && trial.own?.length && { own: trial.own }),
+    ...(trial.weapon && {
+      weapon: trial.weapon,
+      mpWaitMinutes: (trial.mpWaitMs ?? 0) / 60_000,
+    }),
     ...(trial.nest && { restMinutes: trial.restMs / 60_000 }),
     ...(trial.witch && { assists: trial.assists }),
     kills: trial.kills,

@@ -295,7 +295,8 @@ function runAgent(scenario, memory = {}) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-const resumed = ["봐", "점수", "봐", "사냥 시작"];
+// 사냥을 재개하기 전에 광장에서 무기를 확인한다.
+const resumed = ["봐", "점수", "나 봐", "엑토스탭 봐", "봐", "사냥 시작"];
 
 test("체질개선소에서 다시 시작하면 광장으로 돌아와 사냥을 재개한다", () => {
   const r = runAgent(
