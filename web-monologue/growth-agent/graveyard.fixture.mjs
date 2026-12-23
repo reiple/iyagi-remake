@@ -313,6 +313,8 @@ export function world(options = {}, saved) {
     sent: [],
     ...options.start,
   };
+  // 무기. 기본은 완전한 엑토스탭을 들고 있다.
+  state.weapon ??= { hand: true, bag: 0, condition: "완전한 상태", bird: false, ...options.weapon };
   // 예전 시나리오는 start.stats에 힘을 넣지 않는다. 이미 맞춘 힘 24로 둔다.
   state.stats.힘 ??= 24;
   const prompt = () => `\n[${state.hp},${state.mp},${state.movement}] `;
@@ -337,6 +339,7 @@ export function world(options = {}, saved) {
         : "") +
       (inWitch() && mobHere() ? (state.fighting ?? witchMob()) + "가 있다.\n" : "") +
       (state.fighting === "흡혈박쥐" ? "흡혈박쥐가 있다.\n" : "") +
+      (state.at === "광장" && state.weapon.bird ? "파랑새가 있다.\n" : "") +
       (visitor() ? visitor() + "\n" : "")
     );
   };
@@ -411,7 +414,41 @@ export function world(options = {}, saved) {
         "| 레 벨 | 101 | 등 급 | 화전자 |\n"
       );
     if (cmd === "경험치") return `당신의 남은 경험치 : ${state.xp}\n`;
-    if (cmd === "엑토스탭 봐") return "완전한 상태\n";
+    // 무기 응답은 2026-12-23 실서버 문구다. 재활용 응답은 확인되지 않아 지었다.
+    const weapon = state.weapon;
+    if (cmd === "나 봐")
+      return (
+        "당신이 사용하고 있는 물품:\n" +
+        (state.banner ? "[상  체] : 십이지번.\n" : "") +
+        (weapon.hand ? "[오른손] : 축복받은 엑토스탭.\n" : "")
+      );
+    if (cmd === "엑토스탭 봐")
+      return weapon.hand || weapon.bag
+        ? `현재  강도 : 엑토스탭은 ${weapon.condition}입니다.\n`
+        : "그런 것은 보이지 않는다.\n";
+    if (cmd === "엑토스탭 무장") {
+      if (options.weapon?.wieldRefuse) return options.weapon.wieldRefuse + "\n";
+      if (!weapon.bag) return "당신은 엑토스탭을 갖고 있지 않습니다.\n";
+      weapon.bag--;
+      weapon.hand = true;
+      return "당신은 축복받은 엑토스탭을 무장했습니다.\n당신은 허리에 차고 있던 엑토스탭을 손에 쥡니다.\n";
+    }
+    if (cmd === "엑토스탭주세요") {
+      if (!(state.at === "광장" && weapon.bird)) return "아무 일도 일어나지 않았습니다.\n";
+      weapon.bird = false;
+      weapon.bag++;
+      weapon.condition = "완전한 상태";
+      return "당신은 파랑새에게 소원을 빕니다.\n파랑새가 당신에게 엑토스탭을 선물하고 돌아갑니다.\n";
+    }
+    if (cmd === "엑토스탭 재활용") {
+      weapon.recycledAt = state.at;
+      if (options.weapon?.recycleRefuse) return options.weapon.recycleRefuse + "\n";
+      if (weapon.bag) weapon.bag--;
+      else weapon.hand = false;
+      // birdGone: 재활용하는 사이에 파랑새가 떠난다.
+      if (options.weapon?.birdGone) weapon.bird = false;
+      return "당신은 엑토스탭을 재활용합니다.\n";
+    }
     // wearDrain: 광장에서 처음 소지품을 볼 때(떠나기 직전 준비) 정신력이 이만큼으로 떨어진다(출발 직전
     // 정신력 확인 시험). wearStarve면 그 뒤 정신력이 차지 않는다.
     if (cmd === "소지품" && state.at === "광장" && options.wearDrain !== undefined && !state.drained) {
@@ -420,7 +457,7 @@ export function world(options = {}, saved) {
       if (options.wearStarve) state.starving = true;
     }
     if (cmd === "소지품")
-      return `${state.bag ? "1개의 불갈비\n" : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${Object.entries(
+      return `${state.bag ? "1개의 불갈비\n" : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${state.weapon.bag ? `${state.weapon.bag}개의 엑토스탭\n` : ""}${Object.entries(
         state.food ?? {},
       )
         .filter(([, n]) => n)

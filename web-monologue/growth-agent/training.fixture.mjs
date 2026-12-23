@@ -93,6 +93,10 @@ export function game({ room = "광장", absent = {}, train, combat } = {}) {
     }
     if (cmd === "봐") return look();
     if (cmd === "점수") return full + prompt();
+    // 완전한 엑토스탭을 들고 있다.
+    if (cmd === "나 봐")
+      return "당신이 사용하고 있는 물품:\n[오른손] : 축복받은 엑토스탭.\n" + prompt();
+    if (cmd === "엑토스탭 봐") return "현재  강도 : 엑토스탭은 완전한 상태입니다." + prompt();
     if (cmd === "소지품")
       return `영 기 : ${spirit}\n500000개의 동전\n물품의 무게${prompt()}`;
     if (cmd === "접수" && state.room === "접수계") {

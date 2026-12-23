@@ -208,6 +208,19 @@ function alertsOf({ agent, connection, measured, activity, stuckSince, runs, now
     if (measured.fullness !== null && measured.fullness <= 30)
       add("warning", `포만감 ${measured.fullness} / 100`);
   }
+  const weapon = agent?.weapon;
+  if (weapon?.wielded === false)
+    add(
+      "warning",
+      "무기 없음: 엑토스탭을 들고 있지 않습니다. " + (weapon.reason ?? ""),
+      weapon.at,
+    );
+  else if (weapon?.stage && weapon.stage !== "완전")
+    add(
+      "warning",
+      "무기 낡음: " + weapon.condition + (weapon.reason ? " " + weapon.reason : ""),
+      weapon.at,
+    );
   if (agent?.witch?.label === "중지") add("critical", "마녀촌 사냥 중지: " + agent.witch.reason);
   // 최근 두 회차가 같은 이유로 일찍 끝났다.
   const witch = runs.filter((r) => r.site === "마녀촌");
