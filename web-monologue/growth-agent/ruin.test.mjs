@@ -136,6 +136,33 @@ test("시험을 마치면 마녀촌 주 사냥을 그대로 잇는다", () => {
   assert(r.memory.witch.runs.some((run) => run.hunt), r.out);
 });
 
+// 한 바퀴의 첫 몹 찾는 방.
+const firstStop = () =>
+  "폐허 " +
+  zones[ruin].bundles[0]
+    .reduce(([a, b], d) => [a + (d === "동") - (d === "서"), b + (d === "북") - (d === "남")], [0, 0])
+    .join(",");
+
+test("싸우는 중 들어온 '가스트가 서 있다.'는 다른 사용자가 아니다", () => {
+  const r = go({ world: { joins: firstStop(), joinsLine: "가스트가 서 있다." } });
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+  assert.deepEqual(r.memory.trial.result.users, [], r.out);
+  assert(!r.out.includes("다른 사용자 확인"), r.out);
+});
+
+test("가스트가 있는 방에서는 이동력이 낮아도 쉬지 않고 다음 방에서 쉰다", () => {
+  // 첫 몹 찾는 방에 닿는 이동(폐허수도원 진입 1 + 첫 묶음) 뒤 이동력이 50이 된다.
+  const r = go({
+    world: {
+      visitors: { [firstStop()]: "가스트가 서 있다." },
+      witchDrainAt: { at: 1 + zones[ruin].bundles[0].length, movement: 50 },
+    },
+  });
+  const rest = r.out.indexOf("이동력 낮음");
+  assert(rest > 0, r.out);
+  assert(rest > r.out.indexOf("2/132방"), r.out.slice(rest - 2000, rest + 200));
+});
+
 test("가스트에게 붙잡히면 치지 않고 가려던 쪽으로 도망간다", () => {
   const [x, y] = zones[ruin].bundles[0].reduce(
     ([a, b], d) => [a + (d === "동") - (d === "서"), b + (d === "북") - (d === "남")],

@@ -2395,6 +2395,7 @@ async function main() {
       ...readView(reply, site.mobNames, [
         ...Object.keys(trial?.mobs ?? {}).filter((name) => !notMob(name)),
         ...site.passBy,
+        ...site.avoid,
       ]),
       shunned: site.shunned(reply),
     };
@@ -2485,6 +2486,7 @@ async function main() {
       trial.lampSeen = false;
       await buyLamp(send);
     }
+    let guarded = false;
     try {
       if (watchedLap !== trial) {
         if (path.pending) return turnBack("에이전트 중단");
@@ -2592,11 +2594,13 @@ async function main() {
         await witchFight(send, nestRoom);
         if (lapStop()) return true;
       }
+      // 공격 금지 대상이 있는 방에서는 쉬지 않는다. 쉬다 덤비면 반격으로 그 대상을 친다.
+      guarded = !!nestRoom?.shunned.length;
       nestRoom = null;
       if (n === west.end) return turnBack();
       // 이동력이 낮으면 멈추지 않고 그 자리에서 쉰 뒤 잇는다. 쉬다 덤빈 몹은 잡고, 체력이 떨어지면
       // 다음 확인에서 멈춘다. 제한 시간(한 번 8분, 회차 합계 40분)을 넘기면 돌아온다.
-      if (trial.movement < minMovement) {
+      if (trial.movement < minMovement && !guarded) {
         status(`이동력 낮음 · ${trial.movement} · 제자리에서 회복 뒤 계속`);
         await catchBreath(send, minMovement);
         if (lapStop()) return true;
@@ -2612,6 +2616,7 @@ async function main() {
       // 이동력이 없어 움직이지 않았다(거절 응답). 그 자리에서 쉬고 같은 이동을 다시 한다.
       if (error.tired && !path.pending)
         try {
+          if (guarded) return turnBack("이동력 부족 · 공격 금지 대상이 있는 방이라 쉬지 않음");
           trial.movement = 0;
           status("이동력 부족으로 이동 거절 · 제자리에서 회복 뒤 다시 이동");
           await catchBreath(send, minMovement);
