@@ -179,3 +179,28 @@ test("가스트에게 붙잡히면 치지 않고 가려던 쪽으로 도망간�
   const dir = r.sent[flee].split(" ")[0];
   assert.deepEqual(r.sent.slice(flee - 2, flee), [dir, "봐"]);
 });
+
+test("첫 완주에서 본 원문: 몹은 사냥하고 권법신인은 치지 않는다", () => {
+  const room = (line) => "<<  폐허수도원 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n" + line + "\n[1,2,3]";
+  const read = (line) => readView(room(line), map.mobList(), [...map.passBy, ...map.avoid]);
+  for (const [name, line] of [
+    ["한철요괴", "한철용두장을 지닌 한철요괴가 웅크리고 있다."],
+    ["가고일", "돌로 만들어져 튼튼하게 생긴 거대한 가고일이 웅크리고 있다."],
+    ["흑마녀", "사악한 주문을 외우면서 흑마녀가 싸늘하게 웃고 있다."],
+    ["왕두꺼비", "사람만큼이나 큰 징그러운 왕두꺼비가 기어다니고 있다."],
+    ["스켈레톤", "골격이 있는 스켈레톤이 휘청거리며 서 있다."],
+    ["오크", "뚱뚱하고 더러운 오크가 코를 실룩거리며 두리번거리고 있다."],
+    ["암흑기사", "온몸에 녹슨 철갑을 두르고 암흑기사가 차분히 서 있다."],
+    ["트롤", "검은 털로 몸이 뒤덮이고 이빨이 솟아나온 트롤이 서 있다."],
+    ["리빙데드", "거의 썩어가는 시체괴물 리빙데드가 흐느적거리며 걷고 있다."],
+    ["독도마뱀", "징글맞은 붉은 반점이 수없이 찍힌 독도마뱀이 기어다닌다."],
+  ]) {
+    const view = read(line);
+    assert.deepEqual([view.found, view.users, view.strange], [[name], [], []], line);
+  }
+  const npc = read("권법무기 제작에 일생을 바친 권법신인이 조용히 서 있다.");
+  assert.deepEqual([npc.mob, npc.users], [false, []]);
+  assert.ok(map.passBy.includes("권법신인") && !map.passBy.includes("흑마녀"));
+  // 사용자가 주어인 줄은 여전히 몹이 아니다.
+  assert.equal(read("나비가 트롤이 있는 곳에 서 있다.").mob, false);
+});
