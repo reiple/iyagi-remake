@@ -1,0 +1,137 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { ruin, witch, zones } from "./routes.mjs";
+import * as map from "./ruin-map.mjs";
+import * as witchMap from "./witch-map.mjs";
+import { readView } from "./nest-lap.mjs";
+import { runAgent } from "./agent.fixture.mjs";
+import { witchDue, witchView } from "./trial.mjs";
+
+const source = fs.readFileSync(new URL("../OLD-UTF8/" + ruin, import.meta.url), "utf8");
+const bundles = [...source.matchAll(/방목록\[\d+\] = "([^"]+)"/g)].map((m) => m[1].split("|"));
+const isMove = (cmd) => /^(?:동|서|남|북|서양이동|토굴|폐허수도원)$/.test(cmd);
+const count = (list, cmd) => list.filter((x) => x === cmd).length;
+
+test("폐허수도원 길은 원본 방목록과 같고 한 바퀴는 132방에서 몹을 찾는다", () => {
+  assert.equal(bundles.length, 141);
+  assert.deepEqual(zones[ruin].outward, bundles.slice(0, 9).flat());
+  assert.deepEqual(zones[ruin].bundles, bundles.slice(9));
+  assert.deepEqual([map.west, map.gate, map.lapRooms], [2, 19, 132]);
+  assert.equal(Object.keys(map.stops).length, 132);
+  // 첫 15칸은 마녀촌과 같아 실서버에서 본 1~16번 방을 함께 쓴다.
+  assert.deepEqual(map.route.slice(0, 16), witchMap.route.slice(0, 16));
+  assert.deepEqual(Object.keys(map.seen).map(Number), Array.from({ length: 16 }, (_, i) => i + 1));
+  assert.deepEqual(map.confirmed.links.at(-1), [16, "북" === map.route[15] ? "남" : "서", 15]);
+  assert.equal(zones[witch].outward.length, 24);
+});
+
+test("악마·듈라한에는 삼매신수를 쓰고 가스트는 RUIN_MOBS에 넣어도 치지 않는다", () => {
+  assert.equal(map.skillFor(["악마"]), "삼매신수");
+  assert.equal(map.skillFor(["듈라한"]), "삼매신수");
+  assert.equal(map.skillFor(["거대쥐"]), "멸겁화");
+  assert.deepEqual(map.mobList("가스트,해골병사"), [...map.mobs, "해골병사"]);
+  const reply =
+    "<<  폐허수도원 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n악마가 있다.\n얼굴만 보아도 무척 위협적인 가스트가 서 있다.\n[1,2,3]";
+  assert.deepEqual(map.shunned(reply), ["가스트"]);
+  const view = readView(reply, map.mobList());
+  assert.deepEqual(view.found, ["악마"]);
+  assert.deepEqual([view.users, view.strange.length], [[], 1]);
+});
+
+test("RUIN_TRIAL·RUIN_HUNT: 조건과 시험 번호, 완주 뒤 주 사냥", () => {
+  const stats = { 민첩성: 280, 정확도: 230, 레벨: 179 };
+  const memory = { prices: { 십이지신술: { value: 31 } }, missions: { "1-4": "완료" } };
+  const due = (no, hunt, extra = {}, s = stats) =>
+    witchDue(no, hunt, { ...memory, ...extra }, "x", s, Date.now(), "ruin");
+  assert.equal(due(1, 0), "ruin");
+  assert.equal(due(1, 0, {}, { ...stats, 민첩성: 279 }), null);
+  assert.equal(due(0, 1), null); // 완주 전에는 주 사냥을 하지 않는다.
+  assert.equal(due(0, 1, { ruin: { proof: { at: 0 } } }), "ruinHunt");
+  // 마녀촌의 완주 기록은 폐허수도원에 쓰지 않는다.
+  assert.equal(due(0, 1, { witch: { proof: { at: 0 } } }), null);
+  const open = { ...memory, trial: { witch: 1, ruin: true } };
+  assert.equal(witchView(1, 0, open, "x", stats, Date.now(), "ruin").label, "진행 중");
+  assert.notEqual(witchView(1, 0, open, "x", stats).label, "진행 중");
+});
+
+// 수련 목표를 모두 채우고 십이지번을 가진 캐릭터. 점수는 민첩성 280, 정확도 230 이상이어야 한다.
+const stats = { 민첩성: 290, 정확도: 240 };
+const go = (scenario = {}, extra = {}) =>
+  runAgent(
+    {
+      minutes: 90,
+      ...scenario,
+      world: { stats, ...scenario.world, start: { ownBanner: true, ...scenario.world?.start } },
+    },
+    { trial: "0", ruin: "1", ...extra },
+  );
+const trip = (r) => {
+  const from = r.sent.lastIndexOf("소지품", r.sent.indexOf("서양이동"));
+  return r.sent.slice(from, r.sent.indexOf("전산학과 오번", from) + 1);
+};
+let first;
+const proven = () => (first ??= go());
+
+test("시험: 토굴을 지나 132방을 돌고 오번으로 돌아와 memory.ruin에 남긴다", () => {
+  const r = proven();
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.equal(result.home, true);
+  assert.equal(result.returned, "오번");
+  assert.deepEqual(trip(r).filter(isMove), map.route);
+  // 원본 길은 한 방을 두 번 지나, 다시 온 방에는 잡을 몹이 없다.
+  assert.equal(count(trip(r), "삼매신수"), 131);
+  assert.equal(r.memory.ruin.no, 1);
+  assert.equal(r.memory.ruin.proof.no, 1);
+  assert.equal(r.memory.witch.proof, undefined);
+  assert.equal(r.snapshot.ruin.label, "시험 마침");
+});
+
+test("RUIN_HUNT를 켜면 WITCH 설정이 켜져 있어도 폐허수도원만 돌고, 다시 켜도 같다", () => {
+  const r = go(
+    { minutes: 150 },
+    { ruin: "1", ruinHunt: "1", witch: "1", witchHunt: "1", memory: proven().memory },
+  );
+  assert.equal(r.snapshot.witch.on, false, r.out);
+  assert(r.memory.ruin.runs.some((run) => run.hunt), r.out);
+  assert.equal(r.memory.witch.runs, undefined);
+  assert(!r.sent.includes("마녀촌"), r.out);
+});
+
+test("RUIN_HUNT만 켜고 완주 기록이 없으면 마녀촌이나 산촌으로 가지 않고 광장에서 기다린다", () => {
+  const r = go({ minutes: 30 }, { ruin: "0", ruinHunt: "1", witch: "1", witchHunt: "1" });
+  assert(!r.sent.includes("서양이동"), r.out);
+  assert.match(r.snapshot.msg, /광장 대기 · 폐허수도원 시험 필요/, r.out);
+});
+
+test("삼매신수를 못 배웠으면 멸겁화로 바꿔 끝까지 돈다", () => {
+  const r = go({ minutes: 200, world: { noAssist: true } });
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+  assert.equal(count(r.sent, "삼매신수"), 1);
+  assert.equal(count(r.sent, "멸겁화"), 131);
+});
+
+test("삼매신수에 알 수 없는 응답만 와도 두 번 뒤 멸겁화로 바꾼다", () => {
+  const r = go({ minutes: 200, world: { noAssist: "그런 기술은 쓸 수가 없구나.\n" } });
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+  assert(count(r.sent, "삼매신수") <= 4, String(count(r.sent, "삼매신수")));
+});
+
+test("가스트가 있는 방은 치지 않고 지나간다", () => {
+  const spot = "폐허 " + (zones[ruin].bundles[0].filter((d) => d === "동").length) + "," +
+    -zones[ruin].bundles[0].filter((d) => d === "남").length;
+  const r = go({ world: { witchMobs: { [spot]: "얼굴만 보아도 무척 위협적인 가스트" } } });
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+  assert(r.memory.trial.result.dodged >= 1, r.out);
+  assert(count(r.sent, "귀신 쳐") < 132, r.out);
+});
+
+test("시험을 마치면 마녀촌 주 사냥을 그대로 잇는다", () => {
+  const r = go(
+    { minutes: 160 },
+    { witch: "1", witchHunt: "1", memory: { ...proven().memory, ruin: {}, witch: { no: 1, keys: {}, links: [], proof: { at: 0 } }, trial: undefined } },
+  );
+  assert.equal(r.memory.ruin.proof?.no, 1, r.out);
+  assert(r.memory.witch.runs.some((run) => run.hunt), r.out);
+});

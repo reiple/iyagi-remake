@@ -166,7 +166,9 @@ function render(s) {
   // 벌레둥지 시험은 묘지 회차가 이어져도 지워지지 않게 다른 칸에 남긴다.
   renderTrial(s.trial?.nest || s.trial?.witch ? null : s.trial, s.graveyard);
   renderNest(s.nest, s.trial?.nest ? s.trial : null);
-  renderWitch(s.witch, s.trial?.witch ? s.trial : null);
+  const open = s.trial?.witch ? s.trial : null;
+  renderWitch("witch", "마녀촌", s.witch, open && !open.ruin ? open : null);
+  renderWitch("ruin", "폐허수도원", s.ruin, open?.ruin ? open : null);
   renderMeasurement(measured, s.threshold);
   if (!events.length || events[0]?.at !== s.events?.[0]?.at) {
     events = s.events ?? [];
@@ -210,18 +212,18 @@ function renderNest(nest, open) {
   }
 }
 // 마녀촌은 진행 중이면 그 회차를, 아니면 마지막 회차와 누적 시간당 경험치를 보여 준다.
-function renderWitch(witch, open) {
+function renderWitch(id, name, witch, open) {
   const trial = open ?? (witch?.result && !witch.hunt ? { result: witch.result } : null);
-  $("witch").hidden = !trial && !witch?.on;
-  put("witchTitle", (open ? open.hunt : witch?.hunt) ? "마녀촌 회차" : "마녀촌 시험");
-  put("witchLabel", witch ? witch.label + " · " + witch.reason : "");
-  if (trial) return showLap("witch", trial, ["묘지 시간당 경험치", trial.result?.yardXpPerHour]);
+  $(id).hidden = !trial && !witch?.on;
+  put(id + "Title", name + ((open ? open.hunt : witch?.hunt) ? " 회차" : " 시험"));
+  put(id + "Label", witch ? witch.label + " · " + witch.reason : "");
+  if (trial) return showLap(id, trial, ["묘지 시간당 경험치", trial.result?.yardXpPerHour]);
   const last = witch?.runs?.[0];
-  put("witchState", witch?.total?.runs ? num(witch.total.runs) + "번 다녀옴" : "기록 없음");
+  put(id + "State", witch?.total?.runs ? num(witch.total.runs) + "번 다녀옴" : "기록 없음");
   const minutes = (x) => (x == null ? "—" : x.toFixed(1) + "분");
   const rows = witch?.total?.runs
     ? [
-        ["마녀촌 시간당 경험치", num(witch.rate)],
+        [name + " 시간당 경험치", num(witch.rate)],
         ["회차 완료", num(witch.laps) + "번"],
         ["연달아 실패", num(witch.fails) + "번"],
         ...(last
@@ -236,7 +238,7 @@ function renderWitch(witch, open) {
           : []),
       ]
     : [];
-  $("witchRows").replaceChildren(
+  $(id + "Rows").replaceChildren(
     ...rows.map(([label, value]) => {
       const line = el("div", "");
       line.className = "line measure";
@@ -245,7 +247,7 @@ function renderWitch(witch, open) {
     }),
   );
   put(
-    "witchReason",
+    id + "Reason",
     [last?.reason, last?.strange?.length && "모르는 줄: " + last.strange.join(" / ")]
       .filter(Boolean)
       .join(" · "),

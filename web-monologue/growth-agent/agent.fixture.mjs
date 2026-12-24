@@ -24,6 +24,8 @@ export function runAgent(
     witch = "0",
     witchHunt = "0",
     witchMobs,
+    ruin = "0",
+    ruinHunt = "0",
     memory,
     prices = reached,
     env: extraEnv,
@@ -62,6 +64,8 @@ export function runAgent(
     NEST_HUNT: nestHunt,
     WITCH_TRIAL: witch,
     WITCH_HUNT: witchHunt,
+    RUIN_TRIAL: ruin,
+    RUIN_HUNT: ruinHunt,
     ...(witchMobs && { WITCH_MOBS: witchMobs }),
     ...extraEnv,
   };

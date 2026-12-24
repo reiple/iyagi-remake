@@ -309,10 +309,15 @@ export function recordLap(yard, trial, huntNo, now = Date.now()) {
 // 마녀촌(WITCH_TRIAL·WITCH_HUNT). 공략의 진입 기준(민첩성 240, 정확도 180, 레벨 130, 임무 1-4)과
 // 광장으로 돌아오는 오번에 쓰는 십이지신술 31, 십이지번을 확인한다. stats.레벨은 부르는 쪽이
 // 여섯 능력치로 계산해 넣는다.
-const witchEntry = { ...entry("마녀촌"), 십이지신술: 31 };
-export function witchGaps(memory, stats = {}, now = Date.now()) {
+// 마녀촌과 폐허수도원(RUIN_TRIAL·RUIN_HUNT)은 같은 규칙을 쓴다. key는 상태 파일의 기록 이름이다.
+export const westNames = { witch: "마녀촌", ruin: "폐허수도원" };
+const westEnv = { witch: "WITCH", ruin: "RUIN" };
+const westEntry = (key) => ({ ...entry(westNames[key]), 십이지신술: 31 });
+// 진행 중인 회차가 이 사냥터의 것인지.
+const openAt = (trial, key) => !!trial?.witch && !trial.result && !!trial.ruin === (key === "ruin");
+export function witchGaps(memory, stats = {}, now = Date.now(), key = "witch") {
   const values = { ...stats, 십이지신술: memory.prices?.십이지신술?.value };
-  const gaps = Object.entries(witchEntry)
+  const gaps = Object.entries(westEntry(key))
     .filter(([name, min]) => !(values[name] >= min))
     // 십이지신술은 점수에 나오지 않는다. 모르면 광장에서 기술 응답이나 수련도로 확인한다.
     .map(([name, min]) => name + " " + min + (values[name] === undefined && name === "십이지신술" ? "(미확인 · 기술·수련도로 확인)" : ""));
@@ -342,16 +347,17 @@ export const witchRate = (book) =>
   book?.total?.minutes > 0 ? Math.round((book.total.xp * 60) / book.total.minutes) : null;
 // 시험(no)은 번호마다 한 번 한다. 주 사냥(hunt)은 시험이나 회차로 한 바퀴 완주와 광장 복귀를
 // 확인한 뒤에만 쓰고, 묘지처럼 연달아 maxFails번 실패하면 번호를 바꿀 때까지 쓰지 않는다.
-export function witchView(no, hunt, memory, selected, stats, now = Date.now()) {
-  const { trial, witch: book = {} } = memory;
-  const gaps = witchGaps(memory, stats, now);
+export function witchView(no, hunt, memory, selected, stats, now = Date.now(), key = "witch") {
+  const { trial, [key]: book = {} } = memory;
+  const env = westEnv[key];
+  const gaps = witchGaps(memory, stats, now, key);
   const held = book.holdAt + holdMs - now;
   const failed = book.failedAt + failHoldMs - now;
   const [label, reason] =
-    trial?.witch && !trial.result
+    openAt(trial, key)
       ? ["진행 중", "마치면 확인된 길이나 오번으로 광장에 돌아옵니다."]
       : !no && !hunt
-        ? ["꺼짐", "WITCH_TRIAL 번호를 지정하면 한 바퀴를 한 번 시험합니다."]
+        ? ["꺼짐", env + "_TRIAL 번호를 지정하면 한 바퀴를 한 번 시험합니다."]
         : held > 0 && held <= holdMs
           ? [
               "보류",
@@ -362,17 +368,17 @@ export function witchView(no, hunt, memory, selected, stats, now = Date.now()) {
             : no && book.no !== no
               ? ["대기", "다음에 광장에 있을 때 한 바퀴를 한 번 시험합니다."]
               : !hunt
-                ? ["시험 마침", `${no}번 시험을 마쳤습니다. 다시 하려면 WITCH_TRIAL 번호를 바꾸세요.`]
+                ? ["시험 마침", `${no}번 시험을 마쳤습니다. 다시 하려면 ${env}_TRIAL 번호를 바꾸세요.`]
                 : !book.proof
                   ? ["시험 필요", "한 바퀴 완주와 광장 복귀를 확인할 때까지 가지 않습니다."]
                   : book.stopped === hunt
                     ? [
                         "중지",
-                        `마녀촌 회차가 ${maxFails}번 연달아 실패했습니다. 다시 하려면 WITCH_HUNT 번호를 바꾸세요.`,
+                        `${westNames[key]} 회차가 ${maxFails}번 연달아 실패했습니다. 다시 하려면 ${env}_HUNT 번호를 바꾸세요.`,
                       ]
                     : failed > 0 && failed <= failHoldMs
                       ? ["보류", `지난 회차 실패 · ${Math.ceil(failed / 60_000)}분 뒤 다시 갑니다.`]
-                      : ["사용", "마녀촌에서 회차를 반복합니다."];
+                      : ["사용", westNames[key] + "에서 회차를 반복합니다."];
   return {
     on: !!(no || hunt),
     hunt: !!hunt,
@@ -387,9 +393,9 @@ export function witchView(no, hunt, memory, selected, stats, now = Date.now()) {
   };
 }
 // 광장에 있을 때 마녀촌으로 갈지. "witch"는 한 바퀴 시험, "witchHunt"는 주 사냥 회차다.
-export function witchDue(no, hunt, memory, selected, stats, now = Date.now()) {
-  const { label } = witchView(no, hunt, memory, selected, stats, now);
-  return label === "대기" ? "witch" : label === "사용" ? "witchHunt" : null;
+export function witchDue(no, hunt, memory, selected, stats, now = Date.now(), key = "witch") {
+  const { label } = witchView(no, hunt, memory, selected, stats, now, key);
+  return label === "대기" ? key : label === "사용" ? key + "Hunt" : null;
 }
 // 회차마다 결과를 쌓고, 완주 확인과 실패 횟수를 남긴다.
 export function recordWitch(book, trial, hunt, now = Date.now()) {
@@ -449,10 +455,10 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
   }
   return run;
 }
-export function witchSummary(view) {
+export function witchSummary(view, name = "마녀촌") {
   const last = view.runs[0];
   return [
-    `마녀촌 · ${view.label}. ${view.reason}`,
+    `${name} · ${view.label}. ${view.reason}`,
     `시간당 경험치 ${rate(view.rate)}`,
     `${view.total.runs}번 다녀옴 · 회차 완료 ${view.laps}번`,
     ...(last
@@ -599,13 +605,14 @@ export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) 
 
 export function trialView(trial) {
   if (!trial) return null;
-  const { no, hunt, nest, witch, stage, startedAt, reason, kills, lowHp, lowMp, result } =
+  const { no, hunt, nest, witch, ruin, stage, startedAt, reason, kills, lowHp, lowMp, result } =
     trial;
   return {
     no,
     hunt: !!hunt,
     ...(nest && { nest }),
     ...(witch && { witch }),
+    ...(ruin && { ruin }),
     stage,
     startedAt,
     reason,
@@ -620,7 +627,7 @@ const fmt = (n) => (n == null ? "미확인" : n.toLocaleString("ko-KR"));
 export function trialSummary(trial) {
   if (!trial) return "묘지 시험 기록이 없습니다.";
   const r = trial.result;
-  const zone = trial.witch ? "마녀촌" : trial.nest ? "벌레둥지" : "묘지";
+  const zone = trial.ruin ? "폐허수도원" : trial.witch ? "마녀촌" : trial.nest ? "벌레둥지" : "묘지";
   const name = zone + (trial.hunt ? " 회차" : " 시험");
   if (!r)
     return (
