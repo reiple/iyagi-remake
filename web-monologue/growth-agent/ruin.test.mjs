@@ -135,3 +135,20 @@ test("시험을 마치면 마녀촌 주 사냥을 그대로 잇는다", () => {
   assert.equal(r.memory.ruin.proof?.no, 1, r.out);
   assert(r.memory.witch.runs.some((run) => run.hunt), r.out);
 });
+
+test("가스트에게 붙잡히면 치지 않고 가려던 쪽으로 도망간다", () => {
+  const [x, y] = zones[ruin].bundles[0].reduce(
+    ([a, b], d) => [a + (d === "동") - (d === "서"), b + (d === "북") - (d === "남")],
+    [0, 0],
+  );
+  const spot = "폐허 " + x + "," + y;
+  const r = go({
+    world: { witchMobs: { [spot]: "가스트" }, grabOnLeave: { [spot]: "가스트" } },
+  });
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+  const flee = r.sent.findIndex((cmd) => / 도망$/.test(cmd));
+  assert(flee > 0, r.out);
+  // 거절된 이동과 도망 사이에는 방을 다시 보기만 하고 공격하지 않는다.
+  const dir = r.sent[flee].split(" ")[0];
+  assert.deepEqual(r.sent.slice(flee - 2, flee), [dir, "봐"]);
+});
