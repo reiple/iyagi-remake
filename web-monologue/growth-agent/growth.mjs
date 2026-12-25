@@ -51,6 +51,7 @@ import {
   maxReturns,
   minFullness,
   minMovement,
+  westMinMovement,
   lapForNest,
   nestDue,
   nestView,
@@ -2620,9 +2621,10 @@ async function main() {
       if (n === west.end) return turnBack();
       // 이동력이 낮으면 멈추지 않고 그 자리에서 쉰 뒤 잇는다. 쉬다 덤빈 몹은 잡고, 체력이 떨어지면
       // 다음 확인에서 멈춘다. 제한 시간(한 번 8분, 회차 합계 40분)을 넘기면 돌아온다.
-      if (trial.movement < minMovement && !guarded) {
+      const moveFloor = westMinMovement(trial.maxMovement);
+      if (trial.movement < moveFloor && !guarded) {
         status(`이동력 낮음 · ${trial.movement} · 제자리에서 회복 뒤 계속`);
-        await catchBreath(send, minMovement);
+        await catchBreath(send, moveFloor);
         if (lapStop()) return true;
       }
       const dir = west.route[n];
@@ -2640,7 +2642,7 @@ async function main() {
           if (guarded) return turnBack("이동력 부족 · 공격 금지 대상이 있는 방이라 쉬지 않음");
           trial.movement = 0;
           status("이동력 부족으로 이동 거절 · 제자리에서 회복 뒤 다시 이동");
-          await catchBreath(send, minMovement);
+          await catchBreath(send, westMinMovement(trial.maxMovement));
           return true;
         } catch (rest) {
           return turnBack(rest.message);

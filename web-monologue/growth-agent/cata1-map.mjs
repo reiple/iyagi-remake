@@ -12,9 +12,20 @@ export const {
   Chart, Homeward, learn, forget,
 } = westMap(cata1, seen, backLinks(cata1, 16));
 
-// 원본의 체크몹목록. 나머지는 가는 길(폐허수도원)에서 본 몹이다. 카타 1층의 다른 몹 이름은
-// 모르므로 치지 않고 지나가며 "모르는 줄"에 남긴다. CATA1_MOBS로 더한다.
-export const mobs = [...new Set(["오우거", "셰도우", "유령기사", ...ruinMap.mobs])];
+// 원본의 체크몹목록과 실서버 시험에서 확인한 카타 1층 몹. 나머지는 가는 길(폐허수도원)에서 본 몹이다.
+// 카타 1층의 다른 몹 이름은 모르므로 치지 않고 지나가며 "모르는 줄"에 남긴다. CATA1_MOBS로 더한다.
+export const mobs = [
+  ...new Set([
+    "오우거",
+    "셰도우",
+    "유령기사",
+    "버서커",
+    "땅의정령",
+    "바람의정령",
+    "뱀파이어",
+    ...ruinMap.mobs,
+  ]),
+];
 // 임무 2-x의 NPC.
 export const passBy = [...ruinMap.passBy, "길리틴", "크리스티", "게르헨", "클렘펠러", "여자귀신"];
 // 가디너는 원본의 제외몹목록이다.

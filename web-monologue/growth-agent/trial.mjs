@@ -17,6 +17,10 @@ export const stallLimitMs = 20 * 60_000;
 export const idleLimitMs = 5 * 60_000;
 // 회차 중간에서 광장까지 최대 약 90칸이므로 그만큼 남긴다. 출발할 때는 두 배를 확인한다.
 export const minMovement = 100;
+// 마녀촌·폐허수도원·카타 1층은 한 칸 이동력 소모가 크고 공격 금지 방에서는 쉴 수 없어
+// 안전 방에서는 최대치의 30%(최소 minMovement) 아래로 내려가면 먼저 쉰다.
+export const westMinMovement = (maxMovement = 0) =>
+  Math.max(minMovement, Math.ceil((maxMovement || 0) * 0.3));
 export const startMovement = 200;
 // 포만감은 40분에 약 6 줄었다. 50에서 출발하면 총 제한 시간을 다 써도 약 23이 남는다.
 export const startFullness = 50;

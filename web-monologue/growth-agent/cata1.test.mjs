@@ -6,7 +6,7 @@ import * as map from "./cata1-map.mjs";
 import * as ruinMap from "./ruin-map.mjs";
 import { readView } from "./nest-lap.mjs";
 import { runAgent } from "./agent.fixture.mjs";
-import { witchDue, witchView } from "./trial.mjs";
+import { witchDue, witchView, westMinMovement } from "./trial.mjs";
 
 const source = fs.readFileSync(new URL("../OLD-UTF8/" + cata1, import.meta.url), "utf8");
 const bundles = [...source.matchAll(/방목록\[\d+\] = "([^"]+)"/g)].map((m) =>
@@ -162,4 +162,54 @@ test("임무 1-5가 '명단 검색 결과 없음'이면 출발하지 않는다",
   const r = go({ minutes: 20 }, { memory });
   assert(!r.sent.includes("서양이동"), r.out);
   assert.match(r.snapshot.cata1.reason, /임무 1-5/, r.out);
+});
+
+test("실측 5개 몹 원문을 공격 대상으로 인식하고, 제외 몹 4종은 공격하지 않는다", () => {
+  const room = (line) => "<<  카타콤프 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n" + line + "\n[1,2,3]";
+  const read = (line) => readView(room(line), map.mobList(), [...map.passBy, ...map.avoid]);
+  for (const [name, line] of [
+    ["오우거", "거대하고 살이 디룩디룩 찐 괴물 오우거가 서 있다."],
+    ["버서커", "잔인한 미친 전사 버서커가 울부짖고 있다."],
+    ["땅의정령", "흙과 돌로 온몸을 둘러싸고 있는 땅의 정령이 서 있다."],
+    ["바람의정령", "바람의 소용돌이를 일으키면서 바람의 정령이 날아다닌다."],
+    ["뱀파이어", "창백한 얼굴에 야릇한 냄새를 뿜고 있는 뱀파이어가 서 있다."],
+  ]) {
+    const view = read(line);
+    assert.deepEqual([view.mob, view.found, view.users, view.strange], [true, [name], [], []], line);
+  }
+  assert.deepEqual(map.avoid, ["가디너", "가스트", "하급악마", "숙요마장"]);
+  assert.deepEqual(map.mobList("가스트,가디너,하급악마,숙요마장"), map.mobs);
+  // 사용자가 오우거와 같은 방에 있는 줄은 여전히 몹으로 보지 않는다.
+  assert.equal(read("나비가 오우거가 있는 곳에 서 있다.").mob, false);
+});
+
+test("안전 방은 westMinMovement 아래에서 먼저 쉬고, 제외 몹 방에서는 한 칸 빠져나간 뒤 안전 방에서 쉰다", () => {
+  assert.equal(westMinMovement(0), 100);
+  assert.equal(westMinMovement(640), 192);
+  assert.equal(westMinMovement(1910), 573);
+  const at = zones[cata1].outward.length - zones[ruin].outward.length + bundles[0].length + 1;
+  // 안전 방에서는 기존 minMovement(100)보다 높은 westMinMovement(192) 아래(150)에서 선제 휴식한다.
+  const safe = go({ world: { witchDrainAt: { at, movement: 150 } } });
+  assert.equal(safe.memory.trial.result.complete, true, safe.out);
+  assert.match(safe.out, /이동력 낮음 · 150 · 제자리에서 회복 뒤 계속/, safe.out);
+
+  // 가스트·가디너 방에서는 150이나 50이어도 조기 귀환하지 않고 다음 안전 방으로 나와 쉰 뒤 완주한다.
+  for (const [visitor, movement] of [
+    ["가스트가 서 있다.", 150],
+    ["가디너가 서 있다.", 50],
+  ]) {
+    const r = go({
+      world: {
+        visitors: { [firstStop]: visitor },
+        witchDrainAt: { at, movement },
+      },
+    });
+    const result = r.memory.trial.result;
+    assert.equal(result.complete, true, visitor + "\n" + r.out);
+    assert.equal(result.returned, "오번", visitor);
+    assert.doesNotMatch(r.out, /이동력 부족 · 공격 금지 대상이 있는 방이라 쉬지 않음/, visitor);
+    assert.match(r.out, new RegExp(`이동력 낮음 · ${movement} · 제자리에서 회복 뒤 계속`), visitor);
+    const when = (text) => Date.parse(r.out.split("\n").find((x) => x.includes(text))?.slice(0, 24));
+    assert(when("이동력 낮음") > when("치지 않고 지나가기"), visitor);
+  }
 });
