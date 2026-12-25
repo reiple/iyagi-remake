@@ -5,7 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import timers from "node:timers/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { graveyard, nest, ruin, summit, witch, zones } from "./routes.mjs";
+import { cata1, graveyard, nest, ruin, summit, witch, zones } from "./routes.mjs";
 import { Chart, den } from "./graveyard-map.mjs";
 import { seen as witchSeen } from "./witch-map.mjs";
 import { rooms as town, moves as townMoves } from "./training.fixture.mjs";
@@ -287,6 +287,35 @@ export function build({
     ruinRooms.push(name);
     join(from, dir, name);
   }
+  // 카타 1층: 폐허수도원 입구에서 48칸을 걸은 뒤 "돌문"으로 들어간다. 배치는 시험용이다.
+  const cataRooms = ruinRooms.slice(0, zones[ruin].outward.length + 1);
+  const cataOut = zones[cata1].outward;
+  let cx = 0,
+    cy = 0;
+  for (const dir of cataOut.slice(zones[ruin].outward.length, -1)) {
+    const from = cataRooms.at(-1);
+    cx += (dir === "동") - (dir === "서");
+    cy += (dir === "북") - (dir === "남");
+    const name = "폐허 " + cx + "," + cy;
+    rooms[name] ??= { title: "폐허수도원", exits: {}, extra: [] };
+    cataRooms.push(name);
+    join(from, dir, name);
+  }
+  const door = rooms[cataRooms.at(-1)];
+  door.extra.push("돌문");
+  door.go = { 돌문: "카타 0,0" };
+  rooms["카타 0,0"] = { title: "카타콤프", exits: {}, extra: [] };
+  cataRooms.push("카타 0,0");
+  cx = cy = 0;
+  for (const dir of zones[cata1].loop) {
+    const from = cataRooms.at(-1);
+    cx += (dir === "동") - (dir === "서");
+    cy += (dir === "북") - (dir === "남");
+    const name = "카타 " + cx + "," + cy;
+    rooms[name] ??= { title: "카타콤프", exits: {}, extra: [] };
+    cataRooms.push(name);
+    join(from, dir, name);
+  }
   if (witchSealed) {
     const [n, dir] = witchSealed.split(" ");
     delete rooms[witchRooms[n]].exits[dir];
@@ -382,12 +411,13 @@ export function world(options = {}, saved) {
         : 1000;
     return [xp, Math.floor(xp / 10)];
   };
-  const inWitch = (at = state.at) => /^(?:마녀촌|폐허) -?\d/.test(at);
+  const inWitch = (at = state.at) => /^(?:마녀촌|폐허|카타) -?\d/.test(at);
   const field = () => /^(?:봉분|외딴|둥지)/.test(state.at) || inWitch();
   const witchMob = () => {
     if (options.witchMobs?.[state.at]) return options.witchMobs[state.at];
     const [x, y] = state.at.split(" ")[1].split(",").map(Number);
     if (state.at.startsWith("폐허")) return (x + y) % 2 ? "듈라한" : "악마";
+    if (state.at.startsWith("카타")) return (x + y) % 2 ? "셰도우" : "오우거";
     return (x + y) % 2 ? "흑마법사" : "좀비";
   };
   const mobHere = () =>
@@ -571,7 +601,7 @@ export function world(options = {}, saved) {
       state.mp -= 1160;
       if (options.unwear) state.banner = false;
       state.at = "광장";
-      state.cleared = state.cleared.filter((x) => !/^(?:마녀촌|폐허)/.test(x));
+      state.cleared = state.cleared.filter((x) => !/^(?:마녀촌|폐허|카타)/.test(x));
       // 2026-12-19 실서버의 문구. 실제로는 약 7초 걸린다.
       return (
         "- 당신은 오번을 꺼내어 하늘높이 던지며 소리칩니다.\n" +

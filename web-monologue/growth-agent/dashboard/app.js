@@ -167,8 +167,9 @@ function render(s) {
   renderTrial(s.trial?.nest || s.trial?.witch ? null : s.trial, s.graveyard);
   renderNest(s.nest, s.trial?.nest ? s.trial : null);
   const open = s.trial?.witch ? s.trial : null;
-  renderWitch("witch", "마녀촌", s.witch, open && !open.ruin ? open : null);
+  renderWitch("witch", "마녀촌", s.witch, open && !open.ruin && !open.cata1 ? open : null);
   renderWitch("ruin", "폐허수도원", s.ruin, open?.ruin ? open : null);
+  renderWitch("cata1", "카타 1층", s.cata1, open?.cata1 ? open : null);
   renderMeasurement(measured, s.threshold);
   if (!events.length || events[0]?.at !== s.events?.[0]?.at) {
     events = s.events ?? [];

@@ -17,6 +17,10 @@ export const stallLimitMs = 20 * 60_000;
 export const idleLimitMs = 5 * 60_000;
 // 회차 중간에서 광장까지 최대 약 90칸이므로 그만큼 남긴다. 출발할 때는 두 배를 확인한다.
 export const minMovement = 100;
+// 마녀촌·폐허수도원·카타 1층은 한 칸 이동력 소모가 크고 공격 금지 방에서는 쉴 수 없어
+// 안전 방에서는 최대치의 30%(최소 minMovement) 아래로 내려가면 먼저 쉰다.
+export const westMinMovement = (maxMovement = 0) =>
+  Math.max(minMovement, Math.ceil((maxMovement || 0) * 0.3));
 export const startMovement = 200;
 // 포만감은 40분에 약 6 줄었다. 50에서 출발하면 총 제한 시간을 다 써도 약 23이 남는다.
 export const startFullness = 50;
@@ -309,19 +313,23 @@ export function recordLap(yard, trial, huntNo, now = Date.now()) {
 // 마녀촌(WITCH_TRIAL·WITCH_HUNT). 공략의 진입 기준(민첩성 240, 정확도 180, 레벨 130, 임무 1-4)과
 // 광장으로 돌아오는 오번에 쓰는 십이지신술 31, 십이지번을 확인한다. stats.레벨은 부르는 쪽이
 // 여섯 능력치로 계산해 넣는다.
-// 마녀촌과 폐허수도원(RUIN_TRIAL·RUIN_HUNT)은 같은 규칙을 쓴다. key는 상태 파일의 기록 이름이다.
-export const westNames = { witch: "마녀촌", ruin: "폐허수도원" };
-const westEnv = { witch: "WITCH", ruin: "RUIN" };
+// 마녀촌, 폐허수도원(RUIN_TRIAL·RUIN_HUNT), 카타 1층(CATA1_TRIAL·CATA1_HUNT)은 같은 규칙을 쓴다. key는 상태 파일의 기록 이름이다.
+export const westNames = { witch: "마녀촌", ruin: "폐허수도원", cata1: "카타 1층" };
+const westEnv = { witch: "WITCH", ruin: "RUIN", cata1: "CATA1" };
+const westMission = { witch: "1-4", ruin: "1-4", cata1: "1-5" };
+// 진행 중이거나 끝난 서쪽 회차의 사냥터. trial.witch는 서쪽 회차라는 표시다.
+export const westKey = (trial) => (trial?.cata1 ? "cata1" : trial?.ruin ? "ruin" : "witch");
 const westEntry = (key) => ({ ...entry(westNames[key]), 십이지신술: 31 });
 // 진행 중인 회차가 이 사냥터의 것인지.
-const openAt = (trial, key) => !!trial?.witch && !trial.result && !!trial.ruin === (key === "ruin");
+const openAt = (trial, key) => !!trial?.witch && !trial.result && westKey(trial) === key;
 export function witchGaps(memory, stats = {}, now = Date.now(), key = "witch") {
   const values = { ...stats, 십이지신술: memory.prices?.십이지신술?.value };
   const gaps = Object.entries(westEntry(key))
     .filter(([name, min]) => !(values[name] >= min))
     // 십이지신술은 점수에 나오지 않는다. 모르면 광장에서 기술 응답이나 수련도로 확인한다.
     .map(([name, min]) => name + " " + min + (values[name] === undefined && name === "십이지신술" ? "(미확인 · 기술·수련도로 확인)" : ""));
-  if (memory.missions?.["1-4"] !== "완료") gaps.push("임무 1-4");
+  const mission = westMission[key];
+  if (memory.missions?.[mission] !== "완료") gaps.push("임무 " + mission);
   const wait = bannerWait(memory.banner, now);
   if (wait > 0) gaps.push(`십이지번(${memory.banner.state} · ${Math.ceil(wait / 60_000)}분 뒤 다시 확인)`);
   return gaps;
@@ -605,7 +613,7 @@ export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) 
 
 export function trialView(trial) {
   if (!trial) return null;
-  const { no, hunt, nest, witch, ruin, stage, startedAt, reason, kills, lowHp, lowMp, result } =
+  const { no, hunt, nest, witch, ruin, stage, startedAt, reason, kills, lowHp, lowMp, result, cata1 } =
     trial;
   return {
     no,
@@ -613,6 +621,7 @@ export function trialView(trial) {
     ...(nest && { nest }),
     ...(witch && { witch }),
     ...(ruin && { ruin }),
+    ...(cata1 && { cata1 }),
     stage,
     startedAt,
     reason,
@@ -627,7 +636,7 @@ const fmt = (n) => (n == null ? "미확인" : n.toLocaleString("ko-KR"));
 export function trialSummary(trial) {
   if (!trial) return "묘지 시험 기록이 없습니다.";
   const r = trial.result;
-  const zone = trial.ruin ? "폐허수도원" : trial.witch ? "마녀촌" : trial.nest ? "벌레둥지" : "묘지";
+  const zone = trial.witch ? westNames[westKey(trial)] : trial.nest ? "벌레둥지" : "묘지";
   const name = zone + (trial.hunt ? " 회차" : " 시험");
   if (!r)
     return (

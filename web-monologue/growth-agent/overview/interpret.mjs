@@ -122,13 +122,14 @@ function huntPlan(agent, memory, now) {
   const plans = [];
   const witch = agent.witch;
   const ruin = agent.ruin;
-  for (const [key, site, view] of [["witch", "마녀촌", witch], ["ruin", "폐허수도원", ruin]]) {
+  const cata1 = agent.cata1;
+  for (const [key, site, view] of [["witch", "마녀촌", witch], ["ruin", "폐허수도원", ruin], ["cata1", "카타 1층", cata1]]) {
     if (!view?.on) continue;
     const book = memory?.[key] ?? {};
     let at = null;
     if (view.label === "보류")
       at = [book.holdAt + waits.hold, book.failedAt + waits.failHold].find((t) => t > now) ?? null;
-    // 진행 중인 방은 두 사냥터 중 그 회차를 도는 곳에만 붙는다.
+    // 진행 중인 방은 서쪽 사냥터 중 그 회차를 도는 곳에만 붙는다.
     plans.push({
       site,
       label: view.label,
@@ -137,8 +138,8 @@ function huntPlan(agent, memory, now) {
       room: view.label === "진행 중" ? (agent.room ?? null) : null,
     });
   }
-  // 마녀촌이나 폐허수도원 주 사냥을 켜면 묘지와 벌레둥지 회차는 돌지 않는다.
-  if (!witch?.hunt && !ruin?.hunt) {
+  // 마녀촌·폐허수도원·카타 1층 주 사냥을 켜면 묘지와 벌레둥지 회차는 돌지 않는다.
+  if (!witch?.hunt && !ruin?.hunt && !cata1?.hunt) {
     if (agent.graveyard?.on)
       plans.push({ site: "묘지", label: agent.graveyard.label, reason: agent.graveyard.reason });
     if (agent.nest?.on) {
@@ -182,6 +183,7 @@ function runsOf(memory) {
   return [
     ...(memory?.witch?.runs ?? []).map(lap("마녀촌")),
     ...(memory?.ruin?.runs ?? []).map(lap("폐허수도원")),
+    ...(memory?.cata1?.runs ?? []).map(lap("카타 1층")),
     ...(memory?.nest?.visits ?? []).map(lap("벌레둥지")),
   ]
     .filter((r) => r.at !== null)
@@ -225,7 +227,7 @@ function alertsOf({ agent, connection, measured, activity, stuckSince, runs, now
       "무기 낡음: " + weapon.condition + (weapon.reason ? " " + weapon.reason : ""),
       weapon.at,
     );
-  for (const [view, site] of [[agent?.witch, "마녀촌"], [agent?.ruin, "폐허수도원"]]) {
+  for (const [view, site] of [[agent?.witch, "마녀촌"], [agent?.ruin, "폐허수도원"], [agent?.cata1, "카타 1층"]]) {
     if (view?.label === "중지") add("critical", site + " 사냥 중지: " + view.reason);
     const laps = runs.filter((r) => r.site === site);
     if (view?.label !== "중지" && laps[0]?.reason && laps[0].reason === laps[1]?.reason)
