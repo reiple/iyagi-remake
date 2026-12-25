@@ -7,6 +7,8 @@ export const nest = "스킬사냥V1.1/(180)벌레_풍뎅이포함_멸겁화.scs"
 export const witch = "스킬사냥V1.1/(240)마녀촌_멸겁화.scs";
 // 폐허수도원도 마녀촌처럼 에이전트가 직접 돈다(ruin-map.mjs).
 export const ruin = "스킬사냥V1.1/(280)폐허수도원_멸겁화.scs";
+// 카타 1층도 같다(cata1-map.mjs).
+export const cata1 = "스킬사냥V1.1/(300)카타1층_멸겁화.scs";
 const skillLap = /당신 : 스킬사냥 v1\.1 \d+회차 완료 \d+회차 시작/;
 
 // 구역마다 다른 값. last는 회차 마지막 방 번호, outward는 원본 SCS의 방목록[0]이다.
@@ -107,6 +109,33 @@ zones[ruin] = {
     .map((bundle) => [...bundle]),
 };
 zones[ruin].loop = zones[ruin].bundles.flat();
+// 원본 SCS는 카타콤프1층 입구에서 시작해 입구로 돌아오는 방목록[0]~[105]뿐이다(광장 출발 아님).
+// 입구까지는 임무 매뉴얼(요새임무 2-1~2-3)의 "폐허수도원-남2-동7-남-동7-남2-서-남13-동-남-동-남3-동9"
+// 끝의 돌문에서 "아래"다. 종합매뉴얼 지도의 돌문 위치와 걸음 수가 맞는다. 실서버에서는 확인 전이다.
+const walk = (path) =>
+  path.split(" ").flatMap((step) => Array(Number(step.slice(1)) || 1).fill(step[0]));
+zones[cata1] = {
+  name: "카타 1층",
+  last: 105,
+  lap: skillLap,
+  outward: [
+    ...zones[ruin].outward,
+    ...walk("남2 동7 남 동7 남2 서 남13 동 남 동 남3 동9"),
+    "아래",
+  ],
+  // 방목록[0]~[105] 그대로. 이동이 아닌 ":"와 빈 칸은 뺐다.
+  bundles: (
+    "남남 동동동북 서 서북 동동동 남서 남남 서서 남동 남남남 서남 남 동동북 북서 북동 동동남서남남 동동 북서 " +
+    "북북북서 북 북동 남동 북동동 남서남 동북동 남동 동동 북서 서북 동동 남동 남 동 북북 동남 남 서 남남 " +
+    "서남 동남 동북 북서 북북 동 동 북북 동남 남남남서 남남 동동북 북 서북동동 남남남 남남 남서 서 서서 " +
+    "서서 서 서서 서서서서 서서 서 서서 서남 남남동 북동 동 북동남 남동 동 북서북 동동 동남 남 동동 북서 " +
+    "북 동동 남 남동 동 북북 동동남남 동북 동 동남 동남남 남 남서 서 서서 서 서서서 서서 서서 서서서 서 " +
+    "서서 서북 북북 북북북 북북북북북북 북북북 북북 북북"
+  )
+    .split(" ")
+    .map((bundle) => [...bundle]),
+};
+zones[cata1].loop = zones[cata1].bundles.flat();
 export const outward = zones[summit].outward;
 export const zone = (script = village) => zones[script].name;
 export const fileOf = (script) => script.split("/").at(-1);
