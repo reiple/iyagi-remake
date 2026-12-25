@@ -5,6 +5,8 @@ export const graveyard = "스킬사냥V1.1/(150)묘지_멸겁화.scs";
 export const nest = "스킬사냥V1.1/(180)벌레_풍뎅이포함_멸겁화.scs";
 // 마녀촌은 혼잣말을 실행하지 않고 에이전트가 이 원본의 길을 따라 직접 돈다(witch-map.mjs).
 export const witch = "스킬사냥V1.1/(240)마녀촌_멸겁화.scs";
+// 폐허수도원도 마녀촌처럼 에이전트가 직접 돈다(ruin-map.mjs).
+export const ruin = "스킬사냥V1.1/(280)폐허수도원_멸겁화.scs";
 const skillLap = /당신 : 스킬사냥 v1\.1 \d+회차 완료 \d+회차 시작/;
 
 // 구역마다 다른 값. last는 회차 마지막 방 번호, outward는 원본 SCS의 방목록[0]이다.
@@ -84,6 +86,27 @@ zones[witch] = {
     .map((bundle) => [...bundle]),
 };
 zones[witch].loop = zones[witch].bundles.flat();
+// 원본 방목록[0]~[8]이 가는 길, [9]~[140]이 한 바퀴다(되돌이방번호 9). 첫 15칸은 마녀촌 길과 같다.
+zones[ruin] = {
+  name: "폐허수도원",
+  last: 140,
+  lap: skillLap,
+  outward: "서 서양이동 서 서 북 동 동 북 동 남 남 남 남 남 동 북 동 토굴 폐허수도원".split(" "),
+  bundles: (
+    "남남동 동 서남서 남동 동남남 서남 동동북북 북동 남남 남동 동북북 동 동 동북동 동남 동북 남동 남동 " +
+    "남서서 남서 북 서 남서북 서 남서서서북 서남 서서 서서 남 남 동남 서남남남 동북 동북 북동북 남동 " +
+    "남남 남동 북북 동북 남남 남남동 북 북북 북북 북 동동 남서 남동 남서남 동북동 남 동동 북북북 서 " +
+    "북동동 남남동 서남 동동남 서남 북서남서남 서서서남동남서남 서서 북서 서북 서남 서 북북 서 남서 " +
+    "서남남 남동남 북동 남남 남 동북동 북서 북북동 동남남 동남동동 남 동북북동 북북 동남 남남동동 " +
+    "북북동 동남남 북동 서북동북 동동 북동동 북동북북동 북북서 서남서 서남서서 북동북 북 북동 동동남 " +
+    "동동 북 서북 서 서서서북 동 동북 서북서 동동동북동동동 북 동남 북북북 남서 서북서서서남 북서남 " +
+    "북북 북 서 남서 남남 서북 남서북 서남 서서북 동북동북 서서남 서서남 남서서 북북 남서남서 북북북서 " +
+    "서서 서서"
+  )
+    .split(" ")
+    .map((bundle) => [...bundle]),
+};
+zones[ruin].loop = zones[ruin].bundles.flat();
 export const outward = zones[summit].outward;
 export const zone = (script = village) => zones[script].name;
 export const fileOf = (script) => script.split("/").at(-1);

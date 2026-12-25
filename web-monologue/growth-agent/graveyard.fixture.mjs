@@ -5,7 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import timers from "node:timers/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { graveyard, nest, summit, witch, zones } from "./routes.mjs";
+import { graveyard, nest, ruin, summit, witch, zones } from "./routes.mjs";
 import { Chart, den } from "./graveyard-map.mjs";
 import { seen as witchSeen } from "./witch-map.mjs";
 import { rooms as town, moves as townMoves } from "./training.fixture.mjs";
@@ -41,7 +41,8 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   fleeFail: 처음 n번의 도망은 덜미를 잡혀 실패한다. fleeDown이 false면 땅속 도망을 모른다.
 //   sealed: "방 방향" 벌레둥지의 이 출구가 보이지 않는다. burrowTitles: { 방: 이름 } 이름을 바꾼다.
 //   visitors: { 방: 줄 } 그 방에 다른 사용자나 물건 등이 보인다. follow: 들어가는 둥지 방마다 있다.
-//   joins: 둥지의 이 방에서 공격을 시작하면 다른 사용자가 들어와 같은 몹을 친다.
+//   joins: 둥지의 이 방에서 공격을 시작하면 다른 사용자가 들어와 같은 몹을 친다. joinsLine이면
+//     그 줄이 보인다.
 //   ambush: 둥지의 이 방들에서는 몹이 먼저 덤빈다. empty: 둥지에 몹이 없다.
 //   regen: 이동력이 11초마다 차는 양. stepCost: 둥지 안에서 한 칸에 드는 이동력(에이전트 시험은 50).
 //   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. hurtOnce면 한 번만 낮아진다. heal이면 사냥을 멈춘 동안 회복한다.
@@ -262,6 +263,30 @@ export function build({
     join(from, dir, to);
   }
   for (const n of [24, 25]) fill(witchRooms[n], witchSeen[n].exits);
+  // 폐허수도원 길은 마녀촌 길의 15칸(숲 16까지)을 같이 쓰고, 동 → 토굴 → 폐허수도원으로 갈라진다.
+  // 그 뒤의 이름과 배치는 시험용으로 지었다.
+  delete rooms[rooms["숲 16"].exits.동];
+  delete rooms["숲 16"].exits.동;
+  rooms["폐허 길"] = { title: "어두운 오솔길", exits: {}, extra: [] };
+  join("숲 16", "동", "폐허 길");
+  rooms["토굴 입구"] = { title: "토굴", exits: {}, extra: ["폐허수도원"], go: { 폐허수도원: "폐허 0,0" } };
+  rooms["폐허 길"].extra.push("토굴");
+  rooms["폐허 길"].go = { 토굴: "토굴 입구" };
+  // 도착은 출구 줄로 확인하므로 출구를 하나 둔다.
+  fill("토굴 입구", "남");
+  rooms["폐허 0,0"] = { title: "폐허수도원", exits: {}, extra: [] };
+  const ruinRooms = [...witchRooms.slice(0, 17), "폐허 길", "토굴 입구", "폐허 0,0"];
+  let rx = 0,
+    ry = 0;
+  for (const dir of zones[ruin].loop) {
+    const from = ruinRooms.at(-1);
+    rx += (dir === "동") - (dir === "서");
+    ry += (dir === "북") - (dir === "남");
+    const name = "폐허 " + rx + "," + ry;
+    rooms[name] ??= { title: "폐허수도원", exits: {}, extra: [] };
+    ruinRooms.push(name);
+    join(from, dir, name);
+  }
   if (witchSealed) {
     const [n, dir] = witchSealed.split(" ");
     delete rooms[witchRooms[n]].exits[dir];
@@ -357,11 +382,12 @@ export function world(options = {}, saved) {
         : 1000;
     return [xp, Math.floor(xp / 10)];
   };
-  const inWitch = (at = state.at) => /^마녀촌 -?\d/.test(at);
+  const inWitch = (at = state.at) => /^(?:마녀촌|폐허) -?\d/.test(at);
   const field = () => /^(?:봉분|외딴|둥지)/.test(state.at) || inWitch();
   const witchMob = () => {
     if (options.witchMobs?.[state.at]) return options.witchMobs[state.at];
     const [x, y] = state.at.split(" ")[1].split(",").map(Number);
+    if (state.at.startsWith("폐허")) return (x + y) % 2 ? "듈라한" : "악마";
     return (x + y) % 2 ? "흑마법사" : "좀비";
   };
   const mobHere = () =>
@@ -376,7 +402,7 @@ export function world(options = {}, saved) {
         : "거대개미";
   const visitor = () =>
     state.joined === state.at
-      ? "나비가 거대개미를 공격하고 있다!"
+      ? (options.joinsLine ?? "나비가 거대개미를 공격하고 있다!")
       : (options.visitors?.[state.at] ??
         (options.follow && state.at.startsWith("둥지") ? "나비가 서 있다." : ""));
   const toughHere = () =>
@@ -545,7 +571,7 @@ export function world(options = {}, saved) {
       state.mp -= 1160;
       if (options.unwear) state.banner = false;
       state.at = "광장";
-      state.cleared = state.cleared.filter((x) => !x.startsWith("마녀촌"));
+      state.cleared = state.cleared.filter((x) => !/^(?:마녀촌|폐허)/.test(x));
       // 2026-12-19 실서버의 문구. 실제로는 약 7초 걸린다.
       return (
         "- 당신은 오번을 꺼내어 하늘높이 던지며 소리칩니다.\n" +
@@ -554,7 +580,7 @@ export function world(options = {}, saved) {
       );
     }
     if (cmd === "삼매신수") {
-      if (options.noAssist) return "모르는 명령입니다.\n";
+      if (options.noAssist) return typeof options.noAssist === "string" ? options.noAssist : "모르는 명령입니다.\n";
       if (!state.fighting) return "누구를 공격하나요?\n";
       state.mp -= 300;
       state.assisted = (state.assisted ?? 0) + 1;

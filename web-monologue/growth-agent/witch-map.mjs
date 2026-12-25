@@ -5,19 +5,6 @@ import { Homeward as YardHomeward, Links } from "./graveyard-map.mjs";
 // 서쪽 방, 2번(west)이 서양이동으로 도착한 방, 24번(gate)이 마녀촌으로 들어간 첫 방이다.
 // 원본 한 바퀴는 gate에서 시작해 250번(end)에서 끝나며, 원본 방목록을 격자로 따라가면 끝 방이
 // gate와 같은 자리다. 다만 실서버로 확인하지 않아 같은 방으로 보지 않는다.
-const { outward, loop, bundles } = zones[witch];
-export const route = [...outward, ...loop];
-export const gate = outward.length;
-export const end = route.length;
-export const west = outward.indexOf("서양이동") + 1;
-
-// 원본은 묶음을 다 옮긴 방에서만 몹을 찾는다(한 바퀴 118방). 그 방 번호 → 몇 번째 방인지.
-export const stops = {};
-for (let n = gate, i = 0; i < bundles.length; i++) stops[(n += bundles[i].length)] = i + 1;
-export const lapRooms = bundles.length;
-// n번 방까지 지나온 몹 찾는 방의 수. 한 바퀴의 진행으로 보여 준다.
-export const reached = (n) => Object.keys(stops).filter((stop) => Number(stop) <= n).length;
-
 // 원본에서 보조기술 삼매신수를 쓰는 몹(보조기술몹목록). 그 밖의 방은 멸겁화를 쓴다.
 export const assist = { skill: "삼매신수", mobs: ["좀비", "흑마법사"] };
 // 공격하는 몹. 원본 주석에 있는 마녀촌 안의 몹은 위의 둘이고, 비단뱀("징그럽게 또아리를 튼 채
@@ -115,19 +102,151 @@ export const seen = {
   24: { title: "숲으로 가는길", exits: "동 북", extra: "숲" },
   25: { exits: "동 남 북" },
 };
-// 방이 실서버 기록과 맞는지. 기록이 없는 방은 맞는 것으로 본다.
-export function matchesSeen(n, key) {
-  const known = seen[n];
-  if (!known) return true;
-  const [title, exits, extra = ""] = tidy(key).split("/");
-  return (
-    exits === known.exits &&
-    (known.title === undefined || title === known.title) &&
-    (known.extra === undefined || extra.split(" ").includes(known.extra))
-  );
-}
-
 const plain = (dir) => ["동", "서", "남", "북"].includes(dir);
+
+// 걸어서 돌아갈 확인된 길이 없는 방. 오번으로 돌아온다.
+export class NeedRecall extends Error {}
+
+// 광장 서쪽에서 서양이동으로 건너가는 사냥터 하나의 길과 지도. 마녀촌과 폐허수도원(ruin-map.mjs)이
+// 쓴다. seen은 실서버에서 본 방, links는 걸어서 돌아올 수 있는 [방 번호, 명령, 방 번호]다.
+export function westMap(script, seen, links) {
+  const { outward, loop, bundles } = zones[script];
+  const route = [...outward, ...loop];
+  const gate = outward.length;
+  const end = route.length;
+  const west = outward.indexOf("서양이동") + 1;
+
+  // 원본은 묶음을 다 옮긴 방에서만 몹을 찾는다. 그 방 번호 → 몇 번째 방인지.
+  const stops = {};
+  for (let n = gate, i = 0; i < bundles.length; i++) stops[(n += bundles[i].length)] = i + 1;
+  const lapRooms = bundles.length;
+  // n번 방까지 지나온 몹 찾는 방의 수. 한 바퀴의 진행으로 보여 준다.
+  const reached = (n) => Object.keys(stops).filter((stop) => Number(stop) <= n).length;
+
+  // 방이 실서버 기록과 맞는지. 기록이 없는 방은 맞는 것으로 본다.
+  function matchesSeen(n, key) {
+    const known = seen[n];
+    if (!known) return true;
+    const [title, exits, extra = ""] = tidy(key).split("/");
+    return (
+      exits === known.exits &&
+      (known.title === undefined || title === known.title) &&
+      (known.extra === undefined || extra.split(" ").includes(known.extra))
+    );
+  }
+  const confirmed = { links, oneWay: null };
+
+  // 광장 서쪽 방(1번)에서 광장으로 돌아가는 길은 광장의 서쪽 출구를 되짚는 것이라 쓴다.
+  // 그 밖에는 confirmed와, 광장까지 맞게 걸어 돌아와 남긴 연결만 쓴다.
+  class Chart extends Links {
+    constructor(learned = {}, overlay = {}, ways = confirmed) {
+      super({ ...learned.keys, ...overlay.keys });
+      const barred = overlay.barred ?? [];
+      const link = (from, dir, to) => {
+        if (!barred.includes([from, dir, to].join())) this.link(from, dir, to);
+      };
+      for (let n = 0; n < end; n++) link(n, route[n], n + 1);
+      link(1, reverse[route[0]], 0);
+      if (Array.isArray(ways.oneWay))
+        for (let n = 1; n < end; n++)
+          if (plain(route[n]) && !ways.oneWay.includes(n)) link(n + 1, reverse[route[n]], n);
+      for (const [from, dir, to] of ways.links ?? []) link(from, dir, to);
+      for (const [from, dir, to] of learned.links ?? []) link(from, dir, to);
+      for (const [from, dir, to] of overlay.walked ?? []) link(from, dir, to);
+    }
+    // 방향 이동은 지금 방에 그 출구가 보일 때만 쓴다. 서양이동 같은 명령은 출구 목록에
+    // 나오지 않을 수 있어 확인하지 않는다.
+    to(id, dir) {
+      const key = this.keys[id];
+      if (!key || (plain(dir) && !hasExit(key, dir))) return [];
+      return super.to(id, dir);
+    }
+  }
+
+  // 지나온 방을 남긴다. 원본 길과 다른 이동이나 기록과 다른 방이 나오면 그 번호를 돌려준다.
+  function learn(learned, rooms) {
+    for (const [n, { dir, key }] of rooms.entries()) {
+      if (n > end || (n && dir !== route[n - 1])) return n;
+      // 광장은 시각이나 다른 사용자에 따라 보이는 것이 달라 이름과 출구로만 대조한다.
+      if (n === 0) {
+        if (!isSquare(key)) return 0;
+        continue;
+      }
+      if (!matchesSeen(n, key)) return n;
+      const known = learned.keys[n];
+      if (known === undefined) learned.keys[n] = key;
+      else if (known !== key) return n;
+    }
+    return null;
+  }
+  function forget(learned, n) {
+    for (const id of Object.keys(learned.keys))
+      if (Number(id) >= n) delete learned.keys[id];
+    learned.links = learned.links.filter(
+      ([from, , to]) => !(Number(from) >= n || Number(to) >= n),
+    );
+  }
+
+  // 확인된 연결로만 광장까지 걷는다. 확인된 길이 없거나 기록과 다른 방이 나오면 NeedRecall이나
+  // 오류를 던지고, 호출한 쪽이 오번으로 돌아온다. 묘지와 달리 원본 길을 계속 가거나 모르는
+  // 길을 되짚어 보지 않는다.
+  class Homeward extends YardHomeward {
+    constructor(learned, state, save, ways = confirmed) {
+      super(learned, state, save);
+      this.ways = ways;
+    }
+    chart(overlay = this.state) {
+      return new Chart(this.learned, overlay, this.ways);
+    }
+    // 지금 방에서 광장까지 확인된 길이 있는지.
+    walkable() {
+      const { at, strayed, lost } = this.state;
+      return !lost && !strayed && at.length === 1 && !!this.chart().home()[at[0]];
+    }
+    plan() {
+      const { at } = this.state;
+      if (at.length > 1) return this.sort();
+      const best = this.chart().home()[at[0]];
+      if (!best) throw new NeedRecall("걸어서 돌아갈 확인된 길 없음 · " + at[0] + "번 방");
+      return { dir: best.dir, to: best.to, kind: "known" };
+    }
+    // 한국이동처럼 출구 목록에 나오지 않는 명령은 출구를 확인하지 않는다.
+    usable(dir) {
+      return !plain(dir) || super.usable(dir);
+    }
+    // 한국이동의 도착 방은 확인하지 못했다. 광장이 보이면 광장에 온 것으로 본다.
+    arrive(plan, key) {
+      // 광장으로 가는 이동은 광장이 보이면 도착으로 본다. 광장 제목은 시각과 공백에 따라 다를 수 있다.
+      if ((plan.dir === "한국이동" || plan.to === "0") && isSquare(key)) {
+        Object.assign(this.state, { pending: null, at: ["0"] });
+        this.state.moves++;
+        return this.save();
+      }
+      return super.arrive(plan, key);
+    }
+    async settle(move) {
+      const { state } = this;
+      if (state.pending?.dir === "한국이동" && !state.lost) {
+        const key = await move("봐", prompt, null);
+        if (isSquare(key)) {
+          Object.assign(state, { pending: null, at: ["0"] });
+          return this.save();
+        }
+      }
+      return super.settle(move);
+    }
+  }
+
+  return {
+    route, gate, end, west, stops, lapRooms, reached, seen, matchesSeen, confirmed,
+    Chart, Homeward, learn, forget,
+  };
+}
+// 숲속의 공터(2번)의 한국이동과, 3번 방부터 last번 방까지 온 방향으로 되짚는 길.
+export const backLinks = (script, last) => [
+  [2, "한국이동", 1],
+  ...Array.from({ length: last - 2 }, (_, i) => [3 + i, reverse[zones[script].outward[2 + i]], 2 + i]),
+];
 
 // 걸어서 돌아오는 연결. 확인 전인 구간에서는 걷지 않고 오번으로 돌아온다.
 // - links: [방 번호, 명령, 방 번호].
@@ -139,115 +258,7 @@ const plain = (dir) => ["동", "서", "남", "북"].includes(dir);
 //     남쪽은 22번이 아닌 다른 숲 속이라 23번에서 광장까지는 걸어갈 길이 없다.
 // - oneWay: 한 방향 통로를 지나는 이동의 번호(route 색인, 그 이동으로 n+1번 방에 닿는다).
 //   null이면 위치를 모르는 것이라 마녀촌 안을 되짚지 않는다. 입구까지는 찾지 못했다.
-export const confirmed = {
-  links: [
-    [2, "한국이동", 1],
-    ...Array.from({ length: 20 }, (_, i) => [3 + i, reverse[route[2 + i]], 2 + i]),
-    [24, "숲", 23],
-  ],
-  oneWay: null,
-};
-
-// 광장 서쪽 방(1번)에서 광장으로 돌아가는 길은 광장의 서쪽 출구를 되짚는 것이라 쓴다.
-// 그 밖에는 confirmed와, 광장까지 맞게 걸어 돌아와 남긴 연결만 쓴다.
-export class Chart extends Links {
-  constructor(learned = {}, overlay = {}, ways = confirmed) {
-    super({ ...learned.keys, ...overlay.keys });
-    const barred = overlay.barred ?? [];
-    const link = (from, dir, to) => {
-      if (!barred.includes([from, dir, to].join())) this.link(from, dir, to);
-    };
-    for (let n = 0; n < end; n++) link(n, route[n], n + 1);
-    link(1, reverse[route[0]], 0);
-    if (Array.isArray(ways.oneWay))
-      for (let n = 1; n < end; n++)
-        if (plain(route[n]) && !ways.oneWay.includes(n)) link(n + 1, reverse[route[n]], n);
-    for (const [from, dir, to] of ways.links ?? []) link(from, dir, to);
-    for (const [from, dir, to] of learned.links ?? []) link(from, dir, to);
-    for (const [from, dir, to] of overlay.walked ?? []) link(from, dir, to);
-  }
-  // 방향 이동은 지금 방에 그 출구가 보일 때만 쓴다. 서양이동 같은 명령은 출구 목록에
-  // 나오지 않을 수 있어 확인하지 않는다.
-  to(id, dir) {
-    const key = this.keys[id];
-    if (!key || (plain(dir) && !hasExit(key, dir))) return [];
-    return super.to(id, dir);
-  }
-}
-
-// 지나온 방을 남긴다. 원본 길과 다른 이동이나 기록과 다른 방이 나오면 그 번호를 돌려준다.
-export function learn(learned, rooms) {
-  for (const [n, { dir, key }] of rooms.entries()) {
-    if (n > end || (n && dir !== route[n - 1])) return n;
-    // 광장은 시각이나 다른 사용자에 따라 보이는 것이 달라 이름과 출구로만 대조한다.
-    if (n === 0) {
-      if (!isSquare(key)) return 0;
-      continue;
-    }
-    if (!matchesSeen(n, key)) return n;
-    const known = learned.keys[n];
-    if (known === undefined) learned.keys[n] = key;
-    else if (known !== key) return n;
-  }
-  return null;
-}
-export function forget(learned, n) {
-  for (const id of Object.keys(learned.keys))
-    if (Number(id) >= n) delete learned.keys[id];
-  learned.links = learned.links.filter(
-    ([from, , to]) => !(Number(from) >= n || Number(to) >= n),
-  );
-}
-
-// 걸어서 돌아갈 확인된 길이 없는 방. 오번으로 돌아온다.
-export class NeedRecall extends Error {}
-
-// 확인된 연결로만 광장까지 걷는다. 확인된 길이 없거나 기록과 다른 방이 나오면 NeedRecall이나
-// 오류를 던지고, 호출한 쪽이 오번으로 돌아온다. 묘지와 달리 원본 길을 계속 가거나 모르는
-// 길을 되짚어 보지 않는다.
-export class Homeward extends YardHomeward {
-  constructor(learned, state, save, ways = confirmed) {
-    super(learned, state, save);
-    this.ways = ways;
-  }
-  chart(overlay = this.state) {
-    return new Chart(this.learned, overlay, this.ways);
-  }
-  // 지금 방에서 광장까지 확인된 길이 있는지.
-  walkable() {
-    const { at, strayed, lost } = this.state;
-    return !lost && !strayed && at.length === 1 && !!this.chart().home()[at[0]];
-  }
-  plan() {
-    const { at } = this.state;
-    if (at.length > 1) return this.sort();
-    const best = this.chart().home()[at[0]];
-    if (!best) throw new NeedRecall("걸어서 돌아갈 확인된 길 없음 · " + at[0] + "번 방");
-    return { dir: best.dir, to: best.to, kind: "known" };
-  }
-  // 한국이동처럼 출구 목록에 나오지 않는 명령은 출구를 확인하지 않는다.
-  usable(dir) {
-    return !plain(dir) || super.usable(dir);
-  }
-  // 한국이동의 도착 방은 확인하지 못했다. 광장이 보이면 광장에 온 것으로 본다.
-  arrive(plan, key) {
-    // 광장으로 가는 이동은 광장이 보이면 도착으로 본다. 광장 제목은 시각과 공백에 따라 다를 수 있다.
-    if ((plan.dir === "한국이동" || plan.to === "0") && isSquare(key)) {
-      Object.assign(this.state, { pending: null, at: ["0"] });
-      this.state.moves++;
-      return this.save();
-    }
-    return super.arrive(plan, key);
-  }
-  async settle(move) {
-    const { state } = this;
-    if (state.pending?.dir === "한국이동" && !state.lost) {
-      const key = await move("봐", prompt, null);
-      if (isSquare(key)) {
-        Object.assign(state, { pending: null, at: ["0"] });
-        return this.save();
-      }
-    }
-    return super.settle(move);
-  }
-}
+export const {
+  route, gate, end, west, stops, lapRooms, reached, matchesSeen, confirmed,
+  Chart, Homeward, learn, forget,
+} = westMap(witch, seen, [...backLinks(witch, 22), [24, "숲", 23]]);

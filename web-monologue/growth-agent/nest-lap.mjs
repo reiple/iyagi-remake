@@ -37,8 +37,10 @@ const nameOf = (line) => {
 // 줄이 몹이면 그 이름이다. 사용자가 몹을 치고 있는 줄처럼 다른 주어가 앞에 있으면 몹으로 보지 않는다.
 function mobOf(line, mob = nestMob) {
   const found = mob.exec(line);
-  if (!found || /(?:이|가) /.test(line.slice(0, found[0].lastIndexOf(found[1]))))
-    return null;
+  if (!found) return null;
+  // 몹 설명 속의 "반점이", "몸이" "수없이" 같은 말은 다른 주어가 아니다(2026-12-25 실서버).
+  const before = line.slice(0, found[0].lastIndexOf(found[1])).replace(/(?:반점이|몸이|이빨이|골격이|수없이) /g, "");
+  if (/(?:이|가) /.test(before)) return null;
   return !/공격하고 있다/.test(line) || line.includes("당신을") ? squeeze(found[1]) : null;
 }
 

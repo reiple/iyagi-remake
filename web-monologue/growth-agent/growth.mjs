@@ -20,6 +20,7 @@ import {
   graveyard,
   nest,
   witch,
+  ruin,
   zone,
   fileOf,
   lapMark,
@@ -83,6 +84,7 @@ import {
 import * as yardMap from "./graveyard-map.mjs";
 import * as nestMap from "./nest-map.mjs";
 import * as witchMap from "./witch-map.mjs";
+import * as ruinMap from "./ruin-map.mjs";
 import {
   attackedBy,
   clearRoom,
@@ -420,7 +422,7 @@ function refused(cmd, body) {
 // 이렇게 하면 늦은 응답이 다음 이동의 응답으로 잘못 읽히지도 않는다. 확인하지 못하면 null이다.
 const lateWaitMs = 3 * 60_000;
 const roomCommand =
-  /^(?:봐|동|서|남|북|나가는길|광장|땅속|위|서양이동|샛길|마녀촌|한국이동|숲)(?: 도망)?$/;
+  /^(?:봐|동|서|남|북|나가는길|광장|땅속|위|서양이동|샛길|마녀촌|한국이동|숲|토굴|폐허수도원)(?: 도망)?$/;
 async function lateReply(gen, cmd, pattern, canRetry, before, notify, scriptToken) {
   const waiting = () => notify(cmd + " 응답 지연 · 다시 보내지 않고 결과 확인");
   waiting();
@@ -792,6 +794,10 @@ export async function fightOff(
         throw error;
       if (error.unknown && spell !== "멸겁화") throw error;
     }
+    // 보조기술은 아직 못 배웠을 때의 문구를 모른다. 두 번 연달아 알아볼 응답이 없으면 포기해
+    // 부르는 쪽이 멸겁화로 바꾸게 한다.
+    if (!reply && spell !== "멸겁화" && silent >= 1)
+      throw Object.assign(new CommandFailed(spell + " 응답 없음"), { unknown: true });
     if (reply) silent = -1;
     if (/공격하나요|싸움이 끝났습니다/.test(reply) || stop(reply)) return reply;
     short = /모자라/.test(reply) ? short + 1 : 0;
@@ -1365,9 +1371,15 @@ async function main() {
   const nestNo = nestHunt ? 0 : settingNumber("NEST_TRIAL", process.env.NEST_TRIAL);
   // 마녀촌 한 바퀴 시험(번호마다 한 번)과 주 사냥터. 주 사냥터는 시험으로 완주와 광장 복귀를
   // 확인한 뒤에만 쓰며, 켜져 있으면 묘지 회차 대신 마녀촌 회차를 돈다.
-  const witchNo = settingNumber("WITCH_TRIAL", process.env.WITCH_TRIAL);
-  const witchHunt = settingNumber("WITCH_HUNT", process.env.WITCH_HUNT);
-  const witchMobs = witchMap.mobList(process.env.WITCH_MOBS ?? "");
+  // 폐허수도원(RUIN_TRIAL·RUIN_HUNT)은 같은 규칙이다. RUIN_HUNT를 켜면 마녀촌을 포함한 이전
+  // 사냥터에는 가지 않으므로 마녀촌 설정은 끈다.
+  const ruinNo = settingNumber("RUIN_TRIAL", process.env.RUIN_TRIAL);
+  const ruinHunt = settingNumber("RUIN_HUNT", process.env.RUIN_HUNT);
+  const witchNo = ruinHunt ? 0 : settingNumber("WITCH_TRIAL", process.env.WITCH_TRIAL);
+  const witchHunt = ruinHunt ? 0 : settingNumber("WITCH_HUNT", process.env.WITCH_HUNT);
+  // 광장에 다녀올 때마다 임무·십이지번·수련도를 보는 주 사냥.
+  const westHunt = witchHunt || ruinHunt;
+  const westOn = !!(witchNo || ruinNo || westHunt);
   // 강한 캐릭터용(NEST_MAIN=1). 산촌·묘지 없이 마녀촌 완주를 확인하기 전까지 벌레둥지를 주
   // 사냥터로 돈다. 혼잣말은 실행하지 않고, 지정해 둔 벌레둥지 혼잣말은 대상 확인에만 쓴다.
   const nestMain = settingNumber("NEST_MAIN", process.env.NEST_MAIN) > 0;
@@ -1415,22 +1427,23 @@ async function main() {
   }
   // 벌레둥지에서 확인한 방, 시험한 번호와 마지막 결과.
   // 마녀촌에서 확인한 방과 연결, 시험 번호, 완주 확인, 실패 횟수, 회차 기록.
+  // 폐허수도원의 기록은 memory.ruin에 따로 둔다.
   const coven = (memory.witch ??= {});
-  coven.keys ??= {};
-  // 공백과 탭을 맞추기 전에 남긴 방 이름도 같은 모양으로 바꾼다.
-  for (const n of Object.keys(coven.keys)) coven.keys[n] = witchMap.tidy(coven.keys[n]);
-  coven.links ??= [];
-  if (witchHunt && coven.stopped && coven.stopped !== witchHunt) {
-    delete coven.stopped;
-    delete coven.failedAt;
-    coven.fails = 0;
-  }
-  // 불이 없어 연달아 실패한 것만으로 중지된 기록(2026-12-23 전산학과)은 푼다. 불 없음은 이제
-  // 실패로 세지 않는다(recordWitch).
-  if (coven.stopped && coven.runs?.length >= maxFails && coven.runs.slice(0, maxFails).every((r) => unlit(r.reason))) {
-    delete coven.stopped;
-    delete coven.failedAt;
-    coven.fails = 0;
+  const abbey = (memory.ruin ??= {});
+  for (const [book, hunt] of [[coven, witchHunt], [abbey, ruinHunt]]) {
+    book.keys ??= {};
+    // 공백과 탭을 맞추기 전에 남긴 방 이름도 같은 모양으로 바꾼다.
+    for (const n of Object.keys(book.keys)) book.keys[n] = witchMap.tidy(book.keys[n]);
+    book.links ??= [];
+    // 불이 없어 연달아 실패한 것만으로 중지된 기록(2026-12-23 전산학과)은 푼다. 불 없음은 이제
+    // 실패로 세지 않는다(recordWitch).
+    const unfair =
+      book.runs?.length >= maxFails && book.runs.slice(0, maxFails).every((r) => unlit(r.reason));
+    if (book.stopped && ((hunt && book.stopped !== hunt) || unfair)) {
+      delete book.stopped;
+      delete book.failedAt;
+      book.fails = 0;
+    }
   }
   const den = (memory.nest ??= {});
   den.keys ??= {};
@@ -1442,8 +1455,25 @@ async function main() {
     script: nest,
     book: den,
   };
-  const witchSite = { ...witchMap, name: "마녀촌", script: witch, book: coven };
-  const siteOf = (trial) => (trial.witch ? witchSite : trial.nest ? nestSite : yardSite);
+  // WITCH_START_DELAY·RUIN_START_DELAY(분, 기본 0): 여러 캐릭터가 같은 길을 겹쳐 돌지 않게,
+  // 에이전트를 켠 뒤 첫 출발을 이만큼 늦춘다. 회차 길이가 비슷해 한 번 엇갈리면 한동안 떨어져 돈다.
+  const delayOf = (name) => settingNumber(name, process.env[name]) * 60_000;
+  const witchSite = {
+    ...witchMap, key: "witch", name: "마녀촌", script: witch, book: coven,
+    no: witchNo, hunt: witchHunt, delayMs: delayOf("WITCH_START_DELAY"),
+    mobNames: witchMap.mobList(process.env.WITCH_MOBS ?? ""),
+  };
+  const ruinSite = {
+    ...ruinMap, key: "ruin", name: "폐허수도원", script: ruin, book: abbey,
+    no: ruinNo, hunt: ruinHunt, delayMs: delayOf("RUIN_START_DELAY"),
+    mobNames: ruinMap.mobList(process.env.RUIN_MOBS ?? ""),
+  };
+  // 광장에서 서양이동으로 가는 두 사냥터. 폐허수도원이 차례면 마녀촌보다 먼저다.
+  const wests = [ruinSite, witchSite];
+  const westOf = (trial) => (trial?.ruin ? ruinSite : witchSite);
+  // 주 사냥터. 광장에서 기다리는 이유와 기록 대조에 쓴다.
+  const mainWest = ruinHunt ? ruinSite : witchSite;
+  const siteOf = (trial) => (trial.witch ? westOf(trial) : trial.nest ? nestSite : yardSite);
   // 레벨은 점수의 레벨 대신 여섯 능력치로 계산한다(초보메뉴얼).
   function fillSkills(skills) {
     for (const name of ["오행술", "십이지신술"]) {
@@ -1454,13 +1484,21 @@ async function main() {
     }
   }
   const witchStats = (view) => view?.stats && { ...view.stats, 레벨: levelOf(view.stats) };
-  // 여러 캐릭터가 같은 마녀촌 길을 겹쳐 돌지 않게, 에이전트를 켠 뒤 첫 마녀촌 출발을 이만큼 늦춘다
-  // (WITCH_START_DELAY, 분, 기본 0). 회차 길이가 비슷해 한 번 엇갈리면 한동안 떨어져 돈다.
-  const witchDelayMs = settingNumber("WITCH_START_DELAY", process.env.WITCH_START_DELAY) * 60_000;
   const bootAt = Date.now();
-  const witchWait = () => Math.max(0, bootAt + witchDelayMs - Date.now());
-  const witchNext = (view) =>
-    witchWait() > 0 ? null : witchDue(witchNo, witchHunt, memory, selected, witchStats(view));
+  const westWait = (site) => Math.max(0, bootAt + site.delayMs - Date.now());
+  const westView = (site, view, at) =>
+    witchView(site.no, site.hunt, memory, selected, witchStats(view), at, site.key);
+  const witchNext = (view) => {
+    for (const site of wests) {
+      const due =
+        westWait(site) > 0
+          ? null
+          : witchDue(site.no, site.hunt, memory, selected, witchStats(view), Date.now(), site.key);
+      if (due) return due;
+    }
+    return null;
+  };
+  const siteFor = (due) => (due.startsWith("ruin") ? ruinSite : witchSite);
   const trialOpen = () => !!memory.trial && memory.trial.stage !== "done";
   if (!nestMain && memory.trail && [summit, graveyard, nest].includes(memory.script))
     selected = summit;
@@ -1520,7 +1558,7 @@ async function main() {
   async function tryNest(gen, view, known) {
     // 마녀촌 주 사냥을 켜면 묘지 회차 사이에 둥지를 들르지 않는다. 마녀촌이 실패해 묘지로
     // 물러난 동안에도 들르지 않는다.
-    if (nestHunt) return witchHunt ? null : tryVisit(gen, view, known);
+    if (nestHunt) return westHunt ? null : tryVisit(gen, view, known);
     if (!nestDue(nestNo, memory, selected, view)) return null;
     try {
       return await startLap(gen, "nest", known);
@@ -1538,7 +1576,7 @@ async function main() {
   // 벌레둥지 주 사냥(NEST_MAIN) 차례면 광장에서 바로 떠난다. 시작했으면 true, 차례가 아니면 null,
   // 보류했으면 false다.
   async function tryNestMain(gen, view, known) {
-    if (!nestMainDue(nestMain, memory, view.stats)) return null;
+    if (ruinHunt || !nestMainDue(nestMain, memory, view.stats)) return null;
     try {
       return await startLap(gen, "nestMain", known);
     } catch (error) {
@@ -1550,16 +1588,19 @@ async function main() {
   }
   // NEST_MAIN에서 아무 데도 가지 않고 광장에 머무는 이유.
   function squareReason(view) {
-    if (witchWait() > 0 && (witchNo || witchHunt))
-      return "마녀촌 출발 엇갈림 대기 · " + Math.ceil(witchWait() / 60_000) + "분 남음";
-    const { label, reason } = coven.proof
-      ? witchView(witchNo, witchHunt, memory, selected, witchStats(view))
+    const site = mainWest;
+    if (westWait(site) > 0 && (site.no || site.hunt))
+      return site.name + " 출발 엇갈림 대기 · " + Math.ceil(westWait(site) / 60_000) + "분 남음";
+    const west = ruinHunt || coven.proof;
+    const { label, reason } = west
+      ? westView(site, view)
       : nestMainView(nestMain, memory, view.stats);
-    return (coven.proof ? "마녀촌 " : "벌레둥지 ") + label + " · " + reason;
+    return (west ? site.name : "벌레둥지") + " " + label + " · " + reason;
   }
-  function holdWitch(reason) {
-    coven.holdAt = Date.now();
-    coven.holdReason = reason;
+  function holdWitch(reason, site = mainWest) {
+    const { book } = site;
+    book.holdAt = Date.now();
+    book.holdReason = reason;
     save(state, memory);
   }
   // 마녀촌 차례면 시작한다. 시작했으면 true, 차례가 아니면 null, 보류했으면 false다.
@@ -1577,8 +1618,8 @@ async function main() {
       return await startLap(gen, due, known);
     } catch (error) {
       if (trialOpen()) throw error;
-      holdWitch(error.message);
-      status("마녀촌 보류 · " + error.message);
+      holdWitch(error.message, siteFor(due));
+      status(siteFor(due).name + " 보류 · " + error.message);
       return false;
     }
   }
@@ -1677,7 +1718,8 @@ async function main() {
       weapon: memory.weapon,
       trial: trialView(memory.trial),
       graveyard: huntView(huntNo, yard, at),
-      witch: witchView(witchNo, witchHunt, memory, selected, witchStats(data), at),
+      witch: westView(witchSite, data, at),
+      ruin: westView(ruinSite, data, at),
       nest: nestMain
         ? nestMainView(nestMain, memory, data.stats, at)
         : nestHunt
@@ -1754,10 +1796,10 @@ async function main() {
       now: Date.now(),
     });
     if (trial.witch) {
-      recordWitch(coven, trial, witchHunt);
+      recordWitch(site.book, trial, site.hunt);
       // 광장에 돌아오지 못했으면 다음 정지 확인 때 십이지번을 다시 입고 오번으로 돌아온다.
-      if (home) delete coven.stranded;
-      else coven.stranded = true;
+      if (home) delete site.book.stranded;
+      else site.book.stranded = true;
     } else if (trial.nest && trial.hunt) {
       recordVisit(den, trial);
       if (trial.main) {
@@ -1931,6 +1973,10 @@ async function main() {
     // 마녀촌 가는 숲 방에는 제목 줄이 없어 출구와 상태 줄로 도착을 확인한다.
     const keyOf = trial.witch ? witchMap.roomKeyOf : roomKey;
     if (trial.witch && re === prompt) re = witchMap.arrival;
+    // 폐허수도원에서 가스트 같은 공격 금지 대상에게 붙잡히면 치지 않고 가려던 쪽으로 도망간다.
+    const flee = Symbol("flee");
+    const shunnedHere = async () =>
+      trial.ruin && ruinMap.shunned(await send("봐", witchMap.arrival)).length > 0;
     if (
       trial.stage !== "return" &&
       trial.path?.pending?.kind === "go" &&
@@ -1949,6 +1995,7 @@ async function main() {
           teleport ? witchMap.moved : re,
           from,
           async (dir, n) => {
+            if (await shunnedHere()) throw flee;
             trial.fights++;
             status(dir + " 이동 중 전투 · 멸겁화로 대응 " + n);
             // 사용자로 센 방을 떠나다 덤벼든 것은 그 방의 몹이다.
@@ -1961,7 +2008,13 @@ async function main() {
             await brawl(send);
           },
           keyOf,
-        );
+        ).catch(async (error) => {
+          if (error !== flee) throw error;
+          status(cmd + "쪽으로 도망 · 공격 금지 대상은 치지 않음");
+          const fled = await slipAway(send, cmd, witchMap.arrival);
+          if (!fled) throw new StayedPut(cmd + "쪽으로 도망 실패 · 공격 금지 대상");
+          return fled;
+        });
     if (teleport && !keyOf(reply)) {
       const look = await send("봐", witchMap.arrival);
       // 그대로 같은 방이면 움직이지 않은 것이 확실하다.
@@ -2337,17 +2390,21 @@ async function main() {
   // 모르는 줄은 새 몹 이름을 모으려고 방마다 중복 없이 모두 결과에 남긴다.
   const witchRoom = (reply) => {
     const { trial } = memory;
+    const site = westOf(trial);
     const view = {
-      ...readView(reply, witchMobs, [
+      ...readView(reply, site.mobNames, [
         ...Object.keys(trial?.mobs ?? {}).filter((name) => !notMob(name)),
-        ...witchMap.passBy,
+        ...site.passBy,
+        ...site.avoid,
       ]),
-      shunned: witchMap.shunned(reply),
+      shunned: site.shunned(reply),
     };
+    // 폐허수도원의 공격 금지 대상이 있는 방에서는 먼저 덤빈 몹이 있어도 치지 않는다.
+    if (trial?.ruin && view.shunned.length) view.attacked = false;
     // 우리 캐릭터가 있던 줄은 겹침이 아니므로 결과의 own에만 남긴다.
     noteOwn(trial, view);
     // 이미 아는 이름(지나갈 몹, NPC, 공격 금지)의 줄은 새 몹 이름 수집에 남기지 않는다.
-    const known = [...witchMap.passBy, ...witchMap.avoid];
+    const known = [...site.passBy, ...site.avoid];
     noteStrange(
       trial,
       view.strange.filter((line) => !known.some((name) => line.replace(/\s+/g, "").includes(name))),
@@ -2357,7 +2414,7 @@ async function main() {
   async function witchFight(send, view) {
     const { trial } = memory;
     trial.fights++;
-    const spell = trial.noAssist ? "멸겁화" : witchMap.skillFor(view?.found);
+    const spell = trial.noAssist ? "멸겁화" : westOf(trial).skillFor(view?.found);
     if (spell !== "멸겁화") trial.assists++;
     let last;
     try {
@@ -2398,13 +2455,14 @@ async function main() {
   // 다음 방으로 바로 이어 가도 되면 true다.
   async function stepWitch(c, text) {
     const { trial } = memory;
+    const west = westOf(trial);
     const path = trialPath();
     const s = c.gameStatus?.latest;
     const measured =
       c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
     const halt = atClinic(text)
       ? "치료소 이동 감지"
-      : !(trial.hunt ? witchHunt : witchNo)
+      : !(trial.hunt ? west.hunt : west.no)
         ? "시험 설정 꺼짐"
         : Date.now() - trial.huntAt > witchLimitMs
           ? `총 제한 시간 ${witchLimitMs / 60_000}분 초과`
@@ -2428,6 +2486,7 @@ async function main() {
       trial.lampSeen = false;
       await buyLamp(send);
     }
+    let guarded = false;
     try {
       if (watchedLap !== trial) {
         if (path.pending) return turnBack("에이전트 중단");
@@ -2440,13 +2499,13 @@ async function main() {
       // 광장을 떠나기 직전에 정신력 90%를 다시 확인한다. 어느 경로로 시작했든(시험 첫 출발, 넘겨받은
       // 뒤의 재개, 앞서 읽은 점수로 시작한 회차) 광장에서 최대 30분 기다린 뒤에만 떠난다.
       if (n === 0 && !trial.departReady) {
-        const { gaps } = await waitUntilReady(send, undefined, "마녀촌", true);
+        const { gaps } = await waitUntilReady(send, undefined, west.name, true);
         if (gaps) {
           const reason = "출발 전 회복 실패 · " + gaps.join(", ");
           // 떠나지 않았으므로 시험 번호를 쓰지 않은 것으로 두고 보류한다.
-          if (!trial.hunt && coven.no === trial.witch) delete coven.no;
+          if (!trial.hunt && west.book.no === trial.witch) delete west.book.no;
           endTrial(reason, true);
-          holdWitch(reason);
+          holdWitch(reason, west);
           return false;
         }
         trial.departReady = true;
@@ -2455,11 +2514,11 @@ async function main() {
       }
       // 광장을 벗어난 숲속의 공터(서양이동 뒤)에서 십이지번을 입고 응답으로 확인한다. 입지 못하면
       // 오번을 쓸 수 없으므로 더 가지 않고 걸어서 돌아온다.
-      if (n === witchMap.west && coven.wearPending) {
+      if (n === west.west && west.book.wearPending) {
         const reply = await send("십이지번 착용", anyRoom);
         const clip = reply.replace(/\[\d+,\d+,\d+\]/g, "").replace(/\s+/g, " ").trim().slice(-120);
-        coven.banner = clip;
-        delete coven.wearPending;
+        west.book.banner = clip;
+        delete west.book.wearPending;
         if (bannerRefused.test(reply)) {
           memory.banner = { at: Date.now(), state: "보류", reason: "십이지번 착용 실패 · " + clip, reply: clip };
           save(state, memory);
@@ -2470,7 +2529,7 @@ async function main() {
         status("십이지번 착용 · " + (clip || "응답 없음"));
       }
       // 숙요마장·하급악마가 보이는 방에서는 공격 명령을 보내지 않는다.
-      if (nestRoom?.shunned.length && witchMap.stops[n]) {
+      if (nestRoom?.shunned.length && west.stops[n]) {
         trial.dodged++;
         const line = nestRoom.shunned.join("·") + " · 공격 금지";
         noteStrange(trial, [line]);
@@ -2480,9 +2539,9 @@ async function main() {
       // 체력이 낮으면(최대의 engageHpRatio 아래) 새로 공격하지 않고 지나간다. 마녀촌 몹 한 마리에
       // 체력이 2,000 가까이 빠지기도 해서 최저 기준(50%)에 닿기 전에 싸움을 피한다.
       const weak = trial.walkHp < Math.ceil(trial.maxHp * engageHpRatio);
-      if (weak && nestRoom?.mob && witchMap.stops[n] && !nestRoom.attacked)
+      if (weak && nestRoom?.mob && west.stops[n] && !nestRoom.attacked)
         status(`체력 낮음 · ${trial.walkHp}/${trial.maxHp} · 새로 공격하지 않고 지나가기`);
-      const hunting = nestRoom && witchMap.stops[n] && !nestRoom.shunned.length && !weak;
+      const hunting = nestRoom && west.stops[n] && !nestRoom.shunned.length && !weak;
       if (hunting && trial.mp < recallMp) {
         status(`정신력이 오번 몫보다 적음 · ${trial.mp}/${recallMp} · 회복 뒤 공격`);
         nestRoom = witchRoom(await waitForMp(send, await send("봐", witchMap.arrival)));
@@ -2528,23 +2587,25 @@ async function main() {
         trial.crowded = avoided?.users.length ? (trial.crowded ?? 0) + 1 : 0;
         trial.crowdedAt = avoided?.users.length ? n : null;
         save(state, memory);
-        if (n < witchMap.end && trial.crowded >= maxCrowded)
+        if (n < west.end && trial.crowded >= maxCrowded)
           return turnBack(`다른 사용자와 ${maxCrowded}곳 연속 겹침`);
       } else if (nestRoom?.attacked) {
         status("먼저 덤빈 몹 · 싸운 뒤 지나가기");
         await witchFight(send, nestRoom);
         if (lapStop()) return true;
       }
+      // 공격 금지 대상이 있는 방에서는 쉬지 않는다. 쉬다 덤비면 반격으로 그 대상을 친다.
+      guarded = !!nestRoom?.shunned.length;
       nestRoom = null;
-      if (n === witchMap.end) return turnBack();
+      if (n === west.end) return turnBack();
       // 이동력이 낮으면 멈추지 않고 그 자리에서 쉰 뒤 잇는다. 쉬다 덤빈 몹은 잡고, 체력이 떨어지면
       // 다음 확인에서 멈춘다. 제한 시간(한 번 8분, 회차 합계 40분)을 넘기면 돌아온다.
-      if (trial.movement < minMovement) {
+      if (trial.movement < minMovement && !guarded) {
         status(`이동력 낮음 · ${trial.movement} · 제자리에서 회복 뒤 계속`);
         await catchBreath(send, minMovement);
         if (lapStop()) return true;
       }
-      const dir = witchMap.route[n];
+      const dir = west.route[n];
       // 서양이동은 출구 목록에 나오지 않을 수 있어 확인하지 않는다.
       if (dir !== "서양이동" && !hasExit(path.key, dir))
         return turnBack(dir + " 출구 없음 · " + path.key);
@@ -2555,6 +2616,7 @@ async function main() {
       // 이동력이 없어 움직이지 않았다(거절 응답). 그 자리에서 쉬고 같은 이동을 다시 한다.
       if (error.tired && !path.pending)
         try {
+          if (guarded) return turnBack("이동력 부족 · 공격 금지 대상이 있는 방이라 쉬지 않음");
           trial.movement = 0;
           status("이동력 부족으로 이동 거절 · 제자리에서 회복 뒤 다시 이동");
           await catchBreath(send, minMovement);
@@ -2582,14 +2644,15 @@ async function main() {
   // 마녀촌 길에서 n번 방에서 다음 방으로 옮긴 뒤의 기록. 다음 방으로 바로 이어 가도 되면 true다.
   function witchMoved(path, n) {
     const { trial } = memory;
+    const west = westOf(trial);
     trial.progressAt = Date.now();
     trial.tries = 0;
-    if (n + 1 === witchMap.gate) trial.enteredAt = Date.now();
+    if (n + 1 === west.gate) trial.enteredAt = Date.now();
     trial.room =
-      n + 1 < witchMap.gate
-        ? `가는 길 ${n + 1}/${witchMap.gate}칸`
-        : `${witchMap.reached(n + 1)}/${witchMap.lapRooms}방`;
-    trial.mismatch = witchMap.learn(coven, path.rooms);
+      n + 1 < west.gate
+        ? `가는 길 ${n + 1}/${west.gate}칸`
+        : `${west.reached(n + 1)}/${west.lapRooms}방`;
+    trial.mismatch = west.learn(west.book, path.rooms);
     save(state, memory);
     lapStop();
     return trial.mismatch === null ? true : turnBack("기록과 다른 방 · " + path.key);
@@ -2598,6 +2661,7 @@ async function main() {
   // 잠시 뒤 봐로 현재 방을 보고, 떠난 방 그대로면 "stayed", 기록(또는 실서버에서 본 방)의 다음
   // 방이면 길에 더하고 "moved"다. 어느 쪽인지 가릴 수 없으면 null이다.
   async function relocateWitch(send, path, error) {
+    const west = westOf(memory.trial);
     const n = path.rooms.length - 1;
     const { dir } = path.pending;
     status(error.message + " · 현재 방을 다시 보고 위치 복구");
@@ -2607,12 +2671,12 @@ async function main() {
     if (!key) return null;
     readVitals(look);
     const from = path.key;
-    const there = coven.keys?.[n + 1];
+    const there = west.book.keys?.[n + 1];
     const moved =
       key !== from &&
       (there !== undefined
         ? key === there
-        : witchMap.matchesSeen(n + 1, key) &&
+        : west.matchesSeen(n + 1, key) &&
           ["동", "서", "남", "북"].includes(dir) &&
           hasExit(key, reverse[dir]));
     if (key === from && there !== from) {
@@ -2723,7 +2787,7 @@ async function main() {
     const { trial } = memory;
     if (!trial.walk.lost)
       try {
-        status("마녀촌에서 확인된 길로 광장 복귀 시도");
+        status(westOf(trial).name + "에서 확인된 길로 광장 복귀 시도");
         const way = await walk.home(trialMover(send));
         if (isSquare(walk.key)) return way;
       } catch (error) {
@@ -2872,16 +2936,17 @@ async function main() {
     // 광장에서 회복을 기다렸다 떠나고, 보류하면 정해진 시간 동안 광장에 머문다.
     const main = kind === "nestMain";
     const visit = kind === "visit" || main;
-    const inWitch = kind === "witch" || kind === "witchHunt";
-    const hunt = kind === "hunt" || visit || kind === "witchHunt";
+    const inWitch = /^(?:witch|ruin)/.test(kind);
+    const west = inWitch ? siteFor(kind) : null;
+    const hunt = kind === "hunt" || visit || (inWitch && kind.endsWith("Hunt"));
     const inNest = kind === "nest" || visit;
     // 혼잣말 없이 에이전트가 방마다 직접 도는 곳.
     const driven = inNest || inWitch;
-    const site = inWitch ? witchSite : inNest ? nestSite : yardSite;
+    const site = inWitch ? west : inNest ? nestSite : yardSite;
     const name = site.name + (visit && !main ? " 방문" : hunt ? " 사냥" : " 시험");
     const hold = (reason) =>
       inWitch
-        ? holdWitch(reason)
+        ? holdWitch(reason, west)
         : main
           ? holdNestMain(reason)
           : visit
@@ -2891,7 +2956,7 @@ async function main() {
             : holdLap(reason);
     phase = name + " 준비";
     // 준비하다 멈춰도 곧바로 되풀이하지 않게 먼저 보류로 둔다.
-    if (inWitch) holdWitch("준비 중 멈춤");
+    if (inWitch) holdWitch("준비 중 멈춤", west);
     else if (main) holdNestMain("준비 중 멈춤");
     else if (visit) delete den.visitDue;
     else if (inNest) holdNest("준비 중 멈춤");
@@ -2944,8 +3009,8 @@ async function main() {
         status(name + " 보류 · 소지품에 십이지번 없음");
         return false;
       }
-      if (wearing) delete coven.wearPending;
-      else coven.wearPending = true;
+      if (wearing) delete west.book.wearPending;
+      else west.book.wearPending = true;
       // 옛 혼잣말처럼 떠날 때 호롱불을 한 번 켠다.
       if (hasLamp(bag)) {
         memory.lamp ??= { tries: 0 };
@@ -2959,9 +3024,9 @@ async function main() {
           ? { worn: true, reason: "소지품에 없음 · 착용 중으로 봄" }
           : { reason: "숲속의 공터에서 착용", ...(bought && { bought: true }) }),
       };
-      delete coven.holdAt;
-      delete coven.holdReason;
-      if (kind === "witch") coven.no = witchNo;
+      delete west.book.holdAt;
+      delete west.book.holdReason;
+      if (!hunt) west.book.no = west.no;
     } else if (main) {
       delete den.mainHoldUntil;
       delete den.mainHoldReason;
@@ -2983,8 +3048,9 @@ async function main() {
       hunt,
       Date.now(),
       visit ? "방문" : inNest ? nestNo : undefined,
-      inWitch ? (hunt ? "회차" : witchNo) : undefined,
+      inWitch ? (hunt ? "회차" : west.no) : undefined,
     ));
+    if (west?.key === "ruin") trial.ruin = true;
     if (main) trial.main = true;
     // 회차끼리 비교할 수 있게 떠날 때의 무기를 남긴다.
     const { wielded = null, condition = null } = memory.weapon ?? {};
@@ -3103,7 +3169,7 @@ async function main() {
       rates: memory.rates,
       reason: !trial.hunt
         ? site.name + " 한 바퀴 시험 중 · 마치면 광장으로 복귀"
-        : (trial.witch ? witchHunt : huntNo)
+        : (trial.witch ? site.hunt : huntNo)
           ? view.reason
           : site.name + " 사냥 꺼짐 · 이번 회차를 마치면 광장으로 복귀",
       mountain: {
@@ -3299,10 +3365,13 @@ async function main() {
   if (nestHunt) log("묘지 회차 사이 벌레둥지 방문 켜짐");
   if (witchNo) log("마녀촌 시험 켜짐 · 번호", witchNo);
   if (witchHunt) log("마녀촌 주 사냥터 켜짐 · 번호", witchHunt);
+  if (ruinNo) log("폐허수도원 시험 켜짐 · 번호", ruinNo);
+  if (ruinHunt) log("폐허수도원 주 사냥터 켜짐 · 번호", ruinHunt);
   if (nestMain) log("벌레둥지 주 사냥 켜짐 · 마녀촌 완주 전까지");
   if (autoResume) log("켜거나 다시 접속한 뒤 멈춘 사냥 넘겨받기 켜짐");
   if (!autoTraining) log("자동 수련 꺼짐");
-  if (witchDelayMs) log("첫 마녀촌 출발 엇갈림 · 분", witchDelayMs / 60_000);
+  for (const site of wests)
+    if (site.delayMs) log("첫 " + site.name + " 출발 엇갈림 · 분", site.delayMs / 60_000);
   const reportTraining = (label, value, _, xp) => {
     if (typeof value === "number") {
       memory.lastTraining = { at: Date.now(), label, value, xp };
@@ -3344,7 +3413,7 @@ async function main() {
   // 오행술·십이지신술을 모르면 광장에서 기술 응답으로 먼저 읽어 본다(30분에 한 번). 모르는 채로 두면
   // 마녀촌이 "십이지신술 31" 조건 미달로 남는다. 응답이 없거나 못 읽으면 수련도 확인으로 넘긴다.
   async function askSkills(send) {
-    if (!(witchNo || witchHunt) || (memory.prices.오행술 && memory.prices.십이지신술)) return;
+    if (!westOn || (memory.prices.오행술 && memory.prices.십이지신술)) return;
     const since = Date.now() - memory.skillAskAt;
     if (since >= 0 && since < trainingRetryMs) return;
     memory.skillAskAt = Date.now();
@@ -3367,7 +3436,7 @@ async function main() {
       if (xp !== undefined) return xp;
     } catch (error) {
       if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
-      if (!(witchHunt || nestMain)) throw error;
+      if (!(westHunt || nestMain)) throw error;
     }
     const s = c.gameStatus?.latest;
     const xp = s?.name === name && Number.isSafeInteger(s.experience) ? s.experience : undefined;
@@ -3403,10 +3472,10 @@ async function main() {
       phase = "복귀 중";
       status(
         // 회차를 막 마친 것이 아니면(보류·조건 미달로 기다리거나 떠나기 직전) 광장 기준으로 쓴다.
-        (!ended && (witchHunt || nestMain)
+        (!ended && (westHunt || nestMain)
           ? "광장 · 다음 출발 전"
           : memory.trial?.witch
-          ? "마녀촌 " + (memory.trial.hunt ? "회차" : "시험") + " 종료"
+          ? westOf(memory.trial).name + " " + (memory.trial.hunt ? "회차" : "시험") + " 종료"
           : memory.trial?.nest
             ? (memory.trial.hunt ? "벌레둥지 방문" : "벌레둥지 시험") + " 종료"
             : memory.trial
@@ -3437,16 +3506,18 @@ async function main() {
   // 거절하면 지운다. 이 기록이 생기기 전의 상태 파일은 오번으로 돌아온 마녀촌 회차로 본다.
   function bannerWorn() {
     if (memory.bannerLost) return false;
-    return !!memory.bannerWornAt || !!coven.runs?.some((run) => run.returned === "오번");
+    return !!memory.bannerWornAt || wests.some(({ book }) => book.runs?.some((run) => run.returned === "오번"));
   }
   // 마녀촌 주 사냥을 켜고 완주를 확인했으며 중지되지 않았으면, 차례가 아닐 때 광장에서 기다린다.
+  // RUIN_HUNT는 완주 전이거나 중지돼도 이전 사냥터로 가지 않고 광장에서 기다린다.
   function squareHold() {
+    if (ruinHunt) return true;
     return !!(witchHunt && coven.proof && coven.stopped !== witchHunt);
   }
   function bannerDue(now = Date.now()) {
     const b = memory.banner;
     if (!b) return true;
-    if (bannerReady(b) || !(witchNo || witchHunt)) return false;
+    if (bannerReady(b) || !westOn) return false;
     return bannerWait(b, now) === 0;
   }
   async function refreshBanner(send) {
@@ -3707,7 +3778,7 @@ async function main() {
       // 마녀촌 회차만 돈다. 완주를 확인한 뒤 마녀촌이 보류된 동안은 광장에서 기다린다(squareHold).
       const due =
         witchTurn ??
-        (witchHunt
+        (westHunt
           ? squareHold()
             ? "square"
             : null
@@ -3730,12 +3801,10 @@ async function main() {
         data.reason =
           due === "hunt"
             ? "회차 완료 후 묘지로 사냥터 전환"
-            : due === "witchHunt"
-              ? "회차 완료 후 마녀촌으로 사냥터 전환"
-              : due === "witch"
-                ? "회차 완료 후 마녀촌 한 바퀴 시험"
-                : due === "square"
-                  ? "마녀촌 보류 · 광장에서 다시 확인"
+            : witchTurn
+              ? "회차 완료 후 " + siteFor(due).name + (due.endsWith("Hunt") ? "으로 사냥터 전환" : " 한 바퀴 시험")
+              : due === "square"
+                ? mainWest.name + " 보류 · 광장에서 다시 확인"
                   : "회차 완료 후 " +
                   (due === "nest" ? "벌레둥지" : "묘지") +
                   " 왕복 확인과 한 바퀴 시험";
@@ -3892,11 +3961,12 @@ async function main() {
             // 마녀촌에서 광장에 돌아오지 못하고 끝났다(접속이 바뀌는 등). 아는 곳이 아니면
             // 다시 접속하며 풀린 십이지번을 입고 오번으로 돌아온다.
             // 벌레둥지 주 사냥도 십이지번을 마련했으면 같은 방법으로 돌아온다.
+            const westStranded = wests.find(({ book }) => book.stranded);
             const nestStranded =
               nestMain && den.stranded && bannerReady(memory.banner);
-            if ((coven.stranded || nestStranded) && !from && !clinic.test(reply)) {
+            if ((westStranded || nestStranded) && !from && !clinic.test(reply)) {
               status(
-                (coven.stranded ? "마녀촌" : "벌레둥지") +
+                (westStranded ? westStranded.name : "벌레둥지") +
                   " 쪽에서 멈춤 · 십이지번을 다시 입고 오번으로 복귀",
               );
               await recallHome(send, c.name, true);
@@ -3925,6 +3995,7 @@ async function main() {
             }
             if (square.test(reply)) {
               delete coven.stranded;
+              delete abbey.stranded;
               delete den.stranded;
             }
             reply = await returnToSquare(
@@ -3954,7 +4025,7 @@ async function main() {
                   // 수련할 경험치가 있으면 먼저 수련한다(2026-12-20 전산학과는 체력 저하 보류로
                   // 28분 기다리고 수련 없이 떠났다).
                   const xp =
-                    memory.lapEnd || nestMain || witchHunt
+                    memory.lapEnd || nestMain || westHunt
                       ? await trainAfterLap(c, send, stats)
                       : undefined;
                   if (xp === null) return true;
@@ -3963,7 +4034,7 @@ async function main() {
                   let known = { stats, xp };
                   for (const away of nestMain
                     ? [tryWitch, tryNestMain]
-                    : witchHunt
+                    : westHunt
                       ? [tryWitch]
                       : [tryWitch, tryNest]) {
                     const started = await away(gen, view, known);
@@ -3971,7 +4042,7 @@ async function main() {
                     if (started === false) known = {};
                   }
                   return (
-                    !witchHunt &&
+                    !westHunt &&
                     !nestMain &&
                     lapDue(trialNo, huntNo, memory, selected, view) ===
                       "hunt" &&
@@ -4053,7 +4124,7 @@ async function main() {
         status(
           early
             ? "산촌 혼잣말은 시작 신호 · 산촌 회차 없이 " +
-                (witchTurn || due === "square" ? "마녀촌" : due === "nest" ? "벌레둥지" : "묘지") +
+                (witchTurn ? siteFor(due).name : due === "square" ? mainWest.name : due === "nest" ? "벌레둥지" : "묘지") +
                 "에 가러 복귀"
             : view.meal
             ? "포만감 낮음 · 식사하러 복귀"
@@ -4062,9 +4133,9 @@ async function main() {
               : due === "hunt"
                 ? "회차 종료, 묘지로 옮기러 복귀"
                 : witchTurn
-                  ? "회차 종료, 마녀촌에 가러 복귀"
+                  ? "회차 종료, " + siteFor(due).name + "에 가러 복귀"
                   : due === "square"
-                  ? "회차 종료, 마녀촌 보류 · 광장에서 다시 확인하러 복귀"
+                  ? "회차 종료, " + mainWest.name + " 보류 · 광장에서 다시 확인하러 복귀"
                   : due === "nest"
                   ? "회차 종료, 벌레둥지 시험하러 복귀"
                   : "회차 종료, 묘지 시험하러 복귀",

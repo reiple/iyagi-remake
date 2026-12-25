@@ -29,8 +29,13 @@ export function direct(s, question) {
   if (/마녀촌/.test(q) && /시험|결과|어땠|기록|회차|경험치|사냥|오번|복귀/.test(q) && !/해줘|시켜|시작/.test(q))
     return s.witch
       ? witchSummary(s.witch) +
-          (s.trial?.witch && !s.trial.result ? " · 지금 " + trialSummary(s.trial) : "")
+          (s.trial?.witch && !s.trial.ruin && !s.trial.result ? " · 지금 " + trialSummary(s.trial) : "")
       : "마녀촌 기록이 없습니다.";
+  if (/폐허|수도원/.test(q) && /시험|결과|어땠|기록|회차|경험치|사냥|오번|복귀/.test(q) && !/해줘|시켜|시작/.test(q))
+    return s.ruin
+      ? witchSummary(s.ruin, "폐허수도원") +
+          (s.trial?.ruin && !s.trial.result ? " · 지금 " + trialSummary(s.trial) : "")
+      : "폐허수도원 기록이 없습니다.";
   if (/벌레(둥지|굴)/.test(q) && /시험|결과|어땠|기록|방문|비교|경험치/.test(q) && !/해줘|시켜|시작/.test(q))
     return s.nest?.hunt
       ? visitSummary(s.nest) +
