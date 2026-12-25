@@ -287,7 +287,7 @@ export function build({
     ruinRooms.push(name);
     join(from, dir, name);
   }
-  // 카타 1층: 폐허수도원 입구에서 돌문까지 걷고 "아래"로 내려간다. 배치는 시험용이다.
+  // 카타 1층: 폐허수도원 입구에서 48칸을 걸은 뒤 "돌문"으로 들어간다. 배치는 시험용이다.
   const cataRooms = ruinRooms.slice(0, zones[ruin].outward.length + 1);
   const cataOut = zones[cata1].outward;
   let cx = 0,
@@ -302,8 +302,8 @@ export function build({
     join(from, dir, name);
   }
   const door = rooms[cataRooms.at(-1)];
-  door.extra.push("아래");
-  door.go = { 아래: "카타 0,0" };
+  door.extra.push("돌문");
+  door.go = { 돌문: "카타 0,0" };
   rooms["카타 0,0"] = { title: "카타콤프", exits: {}, extra: [] };
   cataRooms.push("카타 0,0");
   cx = cy = 0;

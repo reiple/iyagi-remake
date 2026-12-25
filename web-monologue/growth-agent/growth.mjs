@@ -425,7 +425,7 @@ function refused(cmd, body) {
 // 이렇게 하면 늦은 응답이 다음 이동의 응답으로 잘못 읽히지도 않는다. 확인하지 못하면 null이다.
 const lateWaitMs = 3 * 60_000;
 const roomCommand =
-  /^(?:봐|동|서|남|북|나가는길|광장|땅속|위|서양이동|샛길|마녀촌|한국이동|숲|토굴|폐허수도원|아래)(?: 도망)?$/;
+  /^(?:봐|동|서|남|북|나가는길|광장|땅속|위|서양이동|샛길|마녀촌|한국이동|숲|토굴|폐허수도원|돌문)(?: 도망)?$/;
 async function lateReply(gen, cmd, pattern, canRetry, before, notify, scriptToken) {
   const waiting = () => notify(cmd + " 응답 지연 · 다시 보내지 않고 결과 확인");
   waiting();
@@ -2627,8 +2627,8 @@ async function main() {
       }
       const dir = west.route[n];
       // 서양이동은 출구 목록에 나오지 않을 수 있어 확인하지 않는다.
-      // 돌문의 "아래"도 출구 목록에 나오는지 확인하지 못했다. 안 되면 응답 확인에서 멈춘다.
-      if (dir !== "서양이동" && dir !== "아래" && !hasExit(path.key, dir))
+      // "돌문"이 출구 목록에 나오는지 확인하지 못했다. 안 되면 응답 확인에서 멈춘다.
+      if (dir !== "서양이동" && dir !== "돌문" && !hasExit(path.key, dir))
         return turnBack(dir + " 출구 없음 · " + path.key);
       await path.go(trialMover(send), dir);
       nestRoom = witchRoom(roomReplied);

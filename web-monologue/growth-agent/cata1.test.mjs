@@ -12,7 +12,7 @@ const source = fs.readFileSync(new URL("../OLD-UTF8/" + cata1, import.meta.url),
 const bundles = [...source.matchAll(/방목록\[\d+\] = "([^"]+)"/g)].map((m) =>
   m[1].split("|").filter((d) => /^[동서남북]$/.test(d)),
 );
-const isMove = (cmd) => /^(?:동|서|남|북|서양이동|토굴|폐허수도원|아래)$/.test(cmd);
+const isMove = (cmd) => /^(?:동|서|남|북|서양이동|토굴|폐허수도원|돌문)$/.test(cmd);
 const count = (list, cmd) => list.filter((x) => x === cmd).length;
 const walk = (dirs, from = [0, 0]) =>
   dirs.reduce(([x, y], d) => [x + (d === "동") - (d === "서"), y + (d === "남") - (d === "북")], from);
@@ -31,12 +31,12 @@ test("카타 1층 순환은 원본 106묶음과 같고 입구에서 시작해 20
   assert.deepEqual(rooms.at(-1), [0, 0]);
 });
 
-test("가는 길은 폐허수도원 입구에서 매뉴얼의 48걸음 뒤 돌문에서 아래다", () => {
+test("가는 길은 폐허수도원 입구에서 매뉴얼의 48걸음 뒤 돌문이다", () => {
   assert.deepEqual(zones[cata1].outward.slice(0, 19), zones[ruin].outward);
   assert.equal(abbeySteps.length, 48);
   // 종합매뉴얼 지도: 폐허수도원 입구(왼쪽 위)에서 돌문은 동쪽 24칸, 남쪽 22칸이다.
   assert.deepEqual(walk(abbeySteps), [24, 22]);
-  assert.equal(zones[cata1].outward.at(-1), "아래");
+  assert.equal(zones[cata1].outward.at(-1), "돌문");
   assert.equal(map.gate, 68);
   assert.deepEqual(Object.keys(map.seen), Object.keys(ruinMap.seen));
 });
@@ -95,7 +95,7 @@ const proven = () => (first ??= go());
 const [sx, sy] = walk(bundles[0]);
 const firstStop = `카타 ${sx},${-sy}`;
 
-test("시험: 돌문 아래로 들어가 106방을 돌고 오번으로 돌아와 memory.cata1에 남긴다", () => {
+test("시험: 돌문으로 들어가 106방을 돌고 오번으로 돌아와 memory.cata1에 남긴다", () => {
   const r = proven();
   const result = r.memory.trial.result;
   assert.equal(result.complete, true, r.out);
