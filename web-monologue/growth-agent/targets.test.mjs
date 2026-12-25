@@ -1,6 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { builtInStages, cycle, CommandFailed, levelPlan, stageOf } from "./growth.mjs";
+import {
+  assessment,
+  builtInStages,
+  choose,
+  cycle,
+  CommandFailed,
+  levelPlan,
+  masteredOf,
+  stageOf,
+  table,
+} from "./growth.mjs";
 import { levelGate, levelOf, parseTargets } from "./targets.mjs";
 import { game } from "./training.fixture.mjs";
 import { runAgent } from "./agent.fixture.mjs";
@@ -14,6 +24,8 @@ const en = { 힘: "strength", 민첩성: "agility", 지능: "intelligence", 인�
 const status = (stats) => ({
   stats: Object.fromEntries(Object.entries(stats).map(([k, v]) => [en[k], v])),
 });
+const master =
+  "민첩성=340,정확도=300 / 지능=440 / 인내=300,다리힘=250 / 힘=380 / 민첩성=500,정확도=500,지능=500,인내=500,힘=500,다리힘=500";
 // 2026-12-20 소유자가 알려 준 능력치.
 const 전산학과 = { 힘: 24, 민첩성: 240, 지능: 220, 인내: 100, 정확도: 180, 다리힘: 130 };
 const 영문학과 = { 힘: 200, 민첩성: 280, 지능: 303, 인내: 250, 정확도: 230, 다리힘: 173 };
@@ -134,13 +146,81 @@ test("심리학과 자동 수련: 마녀촌 회차를 끊지 않고 회차 사�
   assert.equal(lessons.length, 20 + 21 + 16 + 38);
 });
 
+
+test("영문학과는 마스터까지 다섯 단계를 차례로 수련한다", () => {
+  const list = parseTargets(master, builtInStages);
+  assert.equal(list.length, 5);
+  const now = { 힘: 200, 민첩성: 300, 지능: 303, 인내: 250, 정확도: 260, 다리힘: 173 };
+  assert.equal(stageOf(status(now), undefined, undefined, list), list[0]);
+  const steps = [
+    { 민첩성: 340, 정확도: 300 },
+    { 지능: 440 },
+    { 인내: 300, 다리힘: 250 },
+    { 힘: 380 },
+  ];
+  steps.forEach((step, i) => {
+    Object.assign(now, step);
+    assert.equal(stageOf(status(now), undefined, undefined, list), list[i + 1]);
+  });
+});
+
+test("마스터 능력치는 건너뛰고, 999를 레벨에 넣지 않고, 다 마스터면 수련을 끝낸다", () => {
+  const list = parseTargets(master, builtInStages);
+  const goal = list.at(-1);
+  const t = table(
+    "당신이 가진 경험치: 1000000\n 힘 : 380 100 10\n 지능 : 마스터\n 민첩성 : 440 100 10\n",
+  );
+  assert.deepEqual(t.rows.지능, { value: 999, cost: 0, coins: 0, master: true });
+  assert.equal(choose(goal, t, 100000), "힘");
+  const stats = { 힘: 380, 민첩성: 500, 지능: 440, 인내: 500, 정확도: 500, 다리힘: 500 };
+  const mastered = masteredOf(t.rows);
+  assert.deepEqual([...mastered], ["지능"]);
+  // 마스터한 지능은 목표 500이 아니라 관측한 440으로 센다.
+  assert.deepEqual(levelPlan(stats, list, mastered), {
+    now: levelOf(stats),
+    goal: levelOf({ ...stats, 힘: 500 }),
+  });
+  const all = new Set(Object.keys(en));
+  const capped = { 힘: 380, 민첩성: 440, 지능: 440, 인내: 400, 정확도: 400, 다리힘: 300 };
+  assert.equal(stageOf(status(capped), undefined, undefined, list), goal);
+  assert.equal(stageOf(status(capped), undefined, undefined, list, all), undefined);
+  assert.equal(levelPlan(capped, list, all).goal, levelOf(capped));
+  // 마스터 행은 복귀 기준 계산에서 "재확인 필요"로 남지 않는다.
+  const prices = Object.fromEntries(
+    Object.keys(en).map((k) => [k, { value: 999, cost: 0, coins: 0, master: true }]),
+  );
+  const c = {
+    gameStatus: { state: "ok", latest: { ...status(capped), name: "전산학과", experience: 100000 } },
+  };
+  assert.doesNotMatch(assessment(c, 50000, prices).view.reason, /재확인/);
+});
+
+test("마지막 수련으로 마스터가 되어도 수련 결과 불일치가 아니다", async () => {
+  const world = game({ room: "사냥터" });
+  let mastered = false;
+  const send = async (cmd, pattern) => {
+    let reply = world.reply(cmd);
+    if (cmd === "힘 수련") mastered = true;
+    if (cmd === "수련도" && mastered)
+      reply = reply.replace(/^(\s*힘\s*:\s*)\d+\s+\d+\s+\d+/m, "$1마스터");
+    if (!pattern.test(reply)) throw new CommandFailed(cmd + " 응답 확인 실패");
+    return reply;
+  };
+  await cycle(send, { 힘: 500 }, () => {}, () => {}, null, false, async () => {});
+  assert.equal(world.sent.filter((x) => x === "힘 수련").length, 1);
+  assert.equal(world.room, "광장");
+});
+
 test("설정 파일의 목표는 위 값과 같고, 이미지에 targets.mjs를 넣는다", async () => {
   const fs = await import("node:fs");
   const read = (f) => fs.readFileSync(new URL(f, import.meta.url), "utf8");
-  for (const f of ["./characters/english.env", "./characters/psychology.env"]) {
+  for (const [f, targets] of [
+    ["./characters/english.env", master],
+    ["./characters/psychology.env", strong],
+  ]) {
     const env = read(f);
     assert.match(env, /^AUTO_TRAINING=1\r?$/m, f);
-    assert.equal(/^TRAINING_TARGETS=(.*?)\r?$/m.exec(env)?.[1], strong, f);
+    assert.equal(/^TRAINING_TARGETS=(.*?)\r?$/m.exec(env)?.[1], targets, f);
   }
   assert.equal(/TRAINING_TARGETS:-([^}]*)\}/.exec(read("./compose.yaml"))?.[1], computing);
   assert.match(read("./compose.character.yaml"), /TRAINING_TARGETS: "\$\{TRAINING_TARGETS:-\}"/);

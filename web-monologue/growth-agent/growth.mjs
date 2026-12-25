@@ -1090,7 +1090,10 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
     const gate = skill ? undefined : levelGate(goal);
     const reached = () =>
       gate !== undefined &&
-      levelOf(Object.fromEntries(Object.keys(keys).map((k) => [k, t.rows[k]?.value]))) >= gate;
+      levelOf(
+        // 마스터의 999는 능력치가 아니므로 목표값으로만 센다.
+        Object.fromEntries(Object.keys(keys).map((k) => [k, t.rows[k]?.master ? goal[k] : t.rows[k]?.value])),
+      ) >= gate;
     for (let i = 0; i < 40 && !reached(); i++) {
       const k = choose(skill ? arts : abilities, t, coins);
       if (!k) break;
@@ -1108,13 +1111,14 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
       if (next.rows[k].value === row.value && next.xp === t.xp)
         throw new CommandFailed(k + " 수련 미반영");
       check(
-        next.rows[k].value === row.value + 1 && next.xp === t.xp - row.cost,
+        // 마지막 수련으로 상한에 닿으면 숫자 대신 "마스터"가 나온다.
+        (next.rows[k].value === row.value + 1 || next.rows[k].master) && next.xp === t.xp - row.cost,
         "수련 결과 불일치",
       );
       coins -= row.coins;
       t = next;
       observe({ rows: t.rows, xp: t.xp, coins });
-      report(k, t.rows[k].value, "잔여 경험치", t.xp);
+      report(k, t.rows[k].master ? row.value + 1 : t.rows[k].value, "잔여 경험치", t.xp);
     }
     Object.assign(seen, t.rows);
     const all = { xp: t.xp, rows: seen };
@@ -1171,14 +1175,17 @@ function canReturn(c) {
   return true;
 }
 
-export function plan(c, threshold, skill, zodiac) {
+// 수련도 표에서 마스터로 확인한 능력치. 점수의 값이 목표보다 낮아도 더 올릴 수 없다.
+export const masteredOf = (prices) => new Set(Object.keys(keys).filter((k) => prices?.[k]?.master));
+
+export function plan(c, threshold, skill, zodiac, mastered) {
   const s = c.gameStatus?.latest;
-  if (canReturn(c) && s.experience >= threshold) return stage(s, skill, zodiac);
+  if (canReturn(c) && s.experience >= threshold) return stage(s, skill, zodiac, mastered);
 }
 
 export { levelOf };
 // 지금 능력치와, 수련 단계를 모두 채웠을 때의 레벨. 레벨 조건이 붙은 단계는 그 레벨까지만 센다.
-export function levelPlan(stats, list = stages) {
+export function levelPlan(stats, list = stages, mastered) {
   const done = { ...stats };
   let floor = 0;
   for (const goal of list) {
@@ -1186,25 +1193,25 @@ export function levelPlan(stats, list = stages) {
     if (gate !== undefined) floor = Math.max(floor, gate);
     else
       for (const k of Object.keys(keys))
-        done[k] = Math.max(done[k], goal[k] ?? 0);
+        if (!mastered?.has(k)) done[k] = Math.max(done[k], goal[k] ?? 0);
   }
   const goal = levelOf(done);
   return { now: levelOf(stats), goal: goal === undefined ? goal : Math.max(goal, floor) };
 }
 
 // 앞에서부터 아직 채우지 못한 첫 단계(targets.mjs의 pending). 다 채우면 undefined.
-export function stageOf(s, skill, zodiac, list = stages) {
+export function stageOf(s, skill, zodiac, list = stages, mastered) {
   const stats = Object.fromEntries(
     Object.entries(keys).map(([k, v]) => [k, s?.stats?.[v]]),
   );
-  return list.find((goal) => pending(goal, stats, skill, zodiac, focus));
+  return list.find((goal) => pending(goal, stats, skill, zodiac, focus, mastered));
 }
-const stage = (s, skill, zodiac) => stageOf(s, skill, zodiac);
+const stage = (s, skill, zodiac, mastered) => stageOf(s, skill, zodiac, stages, mastered);
 
-export function overview(c, threshold, skill, zodiac) {
+export function overview(c, threshold, skill, zodiac, mastered) {
   const s = c.gameStatus?.latest;
   const valid = s?.name === name;
-  const next = valid && stage(s, skill, zodiac);
+  const next = valid && stage(s, skill, zodiac, mastered);
   const stats =
     valid &&
     Object.fromEntries(Object.entries(keys).map(([k, v]) => [k, s.stats[v]]));
@@ -1228,7 +1235,7 @@ export function overview(c, threshold, skill, zodiac) {
       // 자동 수련을 끄면 전산학과 수련 목표를 보여 주지도, 쓰지도 않는다.
       ...(autoTraining
         ? {
-            levels: levelPlan(stats),
+            levels: levelPlan(stats, stages, mastered),
             // focus는 일부 목표뿐이므로 보류 중인 마지막 목표까지 함께 보여 준다.
             // 다 채우면 마지막 능력치 단계를 보여 준다(레벨 조건 단계의 힘·다리힘 상한은 목표가 아니다).
             targets:
@@ -1262,7 +1269,8 @@ export function recoverPrices(text) {
 export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
   const skill = prices.오행술?.value;
   const zodiac = prices.십이지신술?.value;
-  const base = overview(c, threshold, skill, zodiac);
+  const mastered = masteredOf(prices);
+  const base = overview(c, threshold, skill, zodiac, mastered);
   const cost = estimate(
     base.focus ?? base.targets,
     { ...base.stats, 오행술: skill, 십이지신술: zodiac },
@@ -1279,7 +1287,7 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
     coinWait || trainingWait
       ? undefined
       : autoTraining
-        ? plan(c, cost.threshold, skill, zodiac)
+        ? plan(c, cost.threshold, skill, zodiac, mastered)
         : peek && canReturn(c)
           ? peekGoal
           : undefined;
@@ -1291,7 +1299,7 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
       (skill === undefined ? "오행술 확인 필요" : reason);
   if (c.gameStatus?.state !== "ok") reason = "게임 상태 측정 대기";
   else if (!base.targets) reason = "목표 확인 대기";
-  else if (!stage(c.gameStatus.latest, skill, zodiac)) reason = "수련 목표 달성";
+  else if (!stage(c.gameStatus.latest, skill, zodiac, mastered)) reason = "수련 목표 달성";
   else if (coinWait)
     reason =
       "동전 부족 · " +
@@ -3641,6 +3649,7 @@ async function main() {
             threshold,
             memory.prices.오행술?.value,
             memory.prices.십이지신술?.value,
+            masteredOf(memory.prices),
           ),
           ready: false,
           region: "임무 수행",
@@ -3677,6 +3686,7 @@ async function main() {
             threshold,
             memory.prices.오행술?.value,
             memory.prices.십이지신술?.value,
+            masteredOf(memory.prices),
           ),
           ready: false,
           region,

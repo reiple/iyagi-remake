@@ -65,8 +65,8 @@ export function parseTargets(text, builtIn) {
 // 한 단계를 채웠는지. stats는 한국어 능력치 이름의 현재값이다.
 // 오행술은 점수에 나오지 않아 모를 수 있다. 모르면 focus(다리힘·오행술 먼저)에 머물러 주술학원에서
 // 확인하고, 다른 단계는 능력치만으로 넘긴다. 십이지신술도 점수에 나오지 않아 모르면 못 채운 것으로 본다.
-export function pending(goal, stats, skill, zodiac, focus) {
-  const below = Object.keys(keys).some((k) => goal[k] > stats?.[k]);
+export function pending(goal, stats, skill, zodiac, focus, mastered) {
+  const below = Object.keys(keys).some((k) => goal[k] > stats?.[k] && !mastered?.has(k));
   const gate = gates.get(goal);
   if (gate !== undefined) return below && !(levelOf(stats) >= gate);
   return (
