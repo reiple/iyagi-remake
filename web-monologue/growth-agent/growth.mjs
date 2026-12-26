@@ -211,6 +211,44 @@ export function choose(goal, { xp, rows }, coins) {
     .sort((a, b) => rows[a].value / goal[a] - rows[b].value / goal[b])[0];
 }
 
+// 이 단계의 미달 능력치가 모두 동전(1,000개 남김) 때문에 막혔는지. 기술은 주술학원 몫이라 보지 않는다.
+function coinBlocked(goal, rows, coins) {
+  const unmet = Object.keys(keys).filter((k) => rows[k] && !rows[k].master && rows[k].value < goal[k]);
+  return unmet.length > 0 && unmet.every((k) => rows[k].coins > coins - 1000);
+}
+
+// 이 단계부터 남은 단계의 능력치 목표 중 동전이 가장 싼 것. 이미 레벨 조건을 채운 단계는 뺀다.
+function cheapest(goal, { xp, rows }, coins, list) {
+  const from = list.indexOf(goal);
+  if (from < 0) return;
+  const level = levelOf(
+    Object.fromEntries(Object.keys(keys).map((k) => [k, rows[k]?.master ? goal[k] : rows[k]?.value])),
+  );
+  const rest = list.slice(from).filter((g) => !(level >= levelGate(g)));
+  return Object.keys(keys)
+    .filter((k) => {
+      const row = rows[k];
+      return (
+        row &&
+        !row.master &&
+        rest.some((g) => row.value < g[k]) &&
+        row.cost > 0 &&
+        row.cost <= xp &&
+        row.coins <= coins - 1000
+      );
+    })
+    .sort((a, b) => rows[a].coins - rows[b].coins || rows[a].cost - rows[b].cost)[0];
+}
+
+// 지금 단계를 먼저 수련하고, 동전이 모자라 모두 막혔을 때만 남은 단계의 싼 능력치를 먼저 올린다.
+// want는 지금 있는 수련장에서 배울 수 있는 목표다.
+export function pickLesson(goal, table, coins, list = stages, want = goal) {
+  return (
+    choose(want, table, coins) ??
+    (coinBlocked(goal, table.rows, coins) ? cheapest(goal, table, coins, list) : undefined)
+  );
+}
+
 // 실서버는 빠른 명령에 끊긴다. 게임 명령을 보낸 뒤 다음 명령까지 명령 개수 × 0.15초를 쉬고,
 // 한 번에 묶어 보내는 명령은 최대 10개다. 에이전트는 명령을 하나씩 보내고 응답을 기다린다.
 export const commandGapMs = 150;
@@ -1095,7 +1133,7 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
         Object.fromEntries(Object.keys(keys).map((k) => [k, t.rows[k]?.master ? goal[k] : t.rows[k]?.value])),
       ) >= gate;
     for (let i = 0; i < 40 && !reached(); i++) {
-      const k = choose(skill ? arts : abilities, t, coins);
+      const k = skill ? choose(arts, t, coins) : pickLesson(goal, t, coins, stages, abilities);
       if (!k) break;
       const row = t.rows[k];
       try {
@@ -1123,7 +1161,11 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
     Object.assign(seen, t.rows);
     const all = { xp: t.xp, rows: seen };
     observe({
-      coinShort: !choose(goal, all, coins) && !!choose(goal, all, Infinity),
+      coinShort:
+        !pickLesson(goal, all, coins) &&
+        !!(coinBlocked(goal, all.rows, coins)
+          ? (cheapest(goal, all, Infinity, stages) ?? choose(goal, all, Infinity))
+          : choose(goal, all, Infinity)),
     });
     report(
       skill ? "주술학원" : "체질개선소",
@@ -1266,7 +1308,7 @@ export function recoverPrices(text) {
   }
   return prices;
 }
-export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
+export function assessment(c, threshold, prices, coinShortAt, trainingAt, coins) {
   const skill = prices.오행술?.value;
   const zodiac = prices.십이지신술?.value;
   const mastered = masteredOf(prices);
@@ -1278,7 +1320,12 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt) {
     threshold,
   );
   const waited = Date.now() - coinShortAt;
-  const coinWait = waited >= 0 && waited < coinWaitMs;
+  // 기다리는 중이어도 지난번에 본 수련도와 동전으로 살 수 있는 수련이 있으면 바로 간다.
+  const current = stage(c.gameStatus?.latest, skill, zodiac, mastered);
+  const coinWait =
+    waited >= 0 &&
+    waited < coinWaitMs &&
+    !(current && pickLesson(current, { xp: base.xp, rows: prices }, coins));
   const since = Date.now() - trainingAt;
   const trainingWait = since >= 0 && since < trainingRetryMs;
   // 자동 수련을 끄면 수련하지 않는다. 오행술·십이지신술을 모를 때만 수련도를 읽으러 간다.
@@ -3179,6 +3226,7 @@ async function main() {
       memory.prices,
       memory.coinShortAt,
       memory.trainingAt,
+      memory.coins,
     );
     memory.rates[site.name] = measure(
       memory.rates[site.name],
@@ -3492,6 +3540,7 @@ async function main() {
       memory.prices,
       memory.coinShortAt,
       memory.trainingAt,
+      memory.coins,
     );
     delete memory.lapEnd;
     save(state, memory);
@@ -3764,6 +3813,7 @@ async function main() {
         memory.prices,
         memory.coinShortAt,
         memory.trainingAt,
+        memory.coins,
       );
       const region = zone(selected);
       const room = roomProgress(text, selected);

@@ -8,6 +8,7 @@ import {
   CommandFailed,
   levelPlan,
   masteredOf,
+  pickLesson,
   stageOf,
   table,
 } from "./growth.mjs";
@@ -209,6 +210,72 @@ test("마지막 수련으로 마스터가 되어도 수련 결과 불일치가 �
   await cycle(send, { 힘: 500 }, () => {}, () => {}, null, false, async () => {});
   assert.equal(world.sent.filter((x) => x === "힘 수련").length, 1);
   assert.equal(world.room, "광장");
+});
+
+const rowOf = (value, cost, coins) => ({ value, cost, coins });
+// 2026-12-25 영문학과 실서버 수련도(동전 4,325,405).
+const shortRows = {
+  힘: rowOf(200, 3602576, 360257),
+  지능: rowOf(303, 350000000, 35000000),
+  인내: rowOf(250, 36148881, 3614888),
+  민첩성: rowOf(305, 350000000, 35000000),
+  정확도: rowOf(273, 104418257, 10441825),
+  다리힘: rowOf(173, 1037081, 103708),
+};
+
+test("현재 단계가 동전 부족이면 남은 단계의 가장 싼 능력치를 수련하고, 모두 부족할 때만 기다린다", () => {
+  const list = parseTargets(master, builtInStages);
+  const t = { xp: 13927472871, rows: shortRows };
+  assert.equal(pickLesson(list[0], t, 4325405, list), "다리힘");
+  // 동전이 충분하면 현재 단계를 먼저 한다.
+  assert.equal(pickLesson(list[0], t, 100000000, list), "민첩성");
+  assert.equal(pickLesson(list[0], t, 100000, list), undefined);
+  // 동전이 아니라 경험치가 모자라면 아껴 둔다.
+  assert.equal(pickLesson(list[0], { ...t, xp: 2000000 }, 100000000, list), undefined);
+  // 레벨 조건을 이미 채운 단계는 뺀다.
+  const gated = parseTargets("민첩성=340 / 레벨=100,다리힘=300", []);
+  assert.equal(pickLesson(gated[0], t, 4325405, gated), undefined);
+});
+
+test("동전 대기 중이어도 싼 능력치를 살 수 있으면 바로 가고, 살 수 없으면 기다린다", () => {
+  const stats = Object.fromEntries(Object.entries(shortRows).map(([k, r]) => [en[k], r.value]));
+  const c = {
+    gameStatus: {
+      state: "ok",
+      latest: {
+        stats,
+        name: "전산학과",
+        level: 231,
+        hp: { current: 100, max: 100 },
+        movement: { current: 100 },
+        experience: 13927472871,
+        observedAt: new Date().toISOString(),
+      },
+    },
+  };
+  // 이 테스트 프로세스의 단계는 전산학과 기본 단계라 힘·다리힘 값을 낮춰 목표를 남긴다.
+  c.gameStatus.latest.stats = { ...stats, strength: 20 };
+  const rows = { ...shortRows, 힘: rowOf(20, 3602576, 360257), 정확도: rowOf(170, 104418257, 10441825), 민첩성: rowOf(200, 350000000, 35000000) };
+  Object.assign(c.gameStatus.latest.stats, { accuracy: 170, agility: 200 });
+  const prices = { ...rows, 오행술: { value: 200 }, 십이지신술: { value: 100 } };
+  const at = (coins) => assessment(c, 50000, prices, Date.now(), undefined, coins).view;
+  assert.equal(at(4325405).coinWait, false);
+  assert.equal(at(100000).coinWait, true);
+  assert.match(at(100000).reason, /동전 부족/);
+});
+
+test("체질개선소에서 동전 부족이면 싼 능력치를 이어서 수련한다", async () => {
+  const world = game({ room: "사냥터" });
+  const send = async (cmd, pattern) => {
+    // 첫 단계의 남은 체질개선소 목표(지능 80)만 동전이 모자라게 보인다.
+    const reply = world.reply(cmd).replace(/^(\s*지\s*능\s*:\s*\d+\s+\d+\s+)\d+/m, "$199999999");
+    if (!pattern.test(reply)) throw new CommandFailed(cmd + " 응답 확인 실패");
+    return reply;
+  };
+  await cycle(send, builtInStages[0], () => {}, () => {}, null, false, async () => {});
+  const learned = world.sent.filter((x) => / 수련$/.test(x));
+  assert(learned.length > 1, learned.join(","));
+  assert(!learned.includes("지능 수련"), learned.join(","));
 });
 
 test("설정 파일의 목표는 위 값과 같고, 이미지에 targets.mjs를 넣는다", async () => {
