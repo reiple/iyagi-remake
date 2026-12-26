@@ -13,14 +13,15 @@ function account({ cash = 0, cd = 0, ball = 0, coins = 0, balanceText, stuck = f
     if (cmd === "잔고")
       return (
         (balanceText ??
-          `현금 : ${state.cash}원\n CD (5억원짜리) : ${state.cd}구좌\n 에너지볼 : ${state.ball}개`) + "\n[1,2,3]"
+          `당신의 잔고 :\n        현금 : ${state.cash}원\n        CD (5억원짜리) : ${state.cd}구좌\n        에너지볼 : ${state.ball}개\n        `) +
+        "\n[22223,8955,2496] "
       );
     if (cmd === "매각") {
       state.cash += state.cd * 500000000;
       state.cd = 0;
     } else if (cmd === "에너지볼교환") {
-      state.cd += state.ball;
-      state.ball = 0;
+      state.cd += Math.floor(state.ball / 5);
+      state.ball %= 5;
     } else if (/^출금 \d+$/.test(cmd)) {
       const amount = Number(cmd.slice(3));
       if (!stuck) {
@@ -100,7 +101,7 @@ test("예금이 없으면 CD를 매각해 찾고 수련한다", async () => {
 });
 
 test("에너지볼만 있으면 교환하고 매각해 수련한다", async () => {
-  const r = await visit({ ball: 1 });
+  const r = await visit({ ball: 5 });
   assert.deepEqual(r.bank.slice(0, 5), ["잔고", "에너지볼교환", "매각", "잔고", "출금 100000000"]);
   assert.deepEqual(r.learned, ["지능 수련", "오행술 수련"]);
 });
@@ -178,4 +179,22 @@ test("3층과 은행의 방을 출력만으로 알아본다", () => {
   assert.equal(trainingPlace(show("복도", "승강기 카톨릭학원")), "3층");
   assert.equal(trainingPlace("입출금기\n갈수 있는 곳은 밖 이다\n[1,2,3]"), "은행");
   assert.equal(trainingPlace("남씨 : 입출금기\n갈수 있는 곳은 밖 이다\n[1,2,3]"), null);
+});
+
+test("에너지볼이 5개 미만이면 교환하지 않는다", async () => {
+  assert.deepEqual((await bank({ ball: 4 }, 5000)).sent, ["잔고"]);
+});
+
+// 2026-12-26 실서버 원문(색 코드 제거 뒤).
+test("실서버의 은행 길 세 방을 알아본다", () => {
+  const prompt = "\n[22223,8955,2496] ";
+  const rooms = {
+    "3층":
+      "\t\t3층로비\n종교적인 능력과 초능력을 배울수 있는 학원들이 위치해 있는 \n주건물 3층이다. \n... \n-O-   출구는 동 서 쪽으로 길게 이어져 있다.\n...   갈수 있는 곳은 승강기 카톨릭학원 불법강론장 초능력학원 이다.\n\n",
+    "3층 서쪽":
+      "\t\t공공건물3층\n은행과 방송실이 위치해있는 공공건물의 3층이다.\n... \n.O-   출구는 동 쪽으로 길게 이어져 있다.\n...   갈수 있는 곳은 승강기 은행 방송실 이다.\n\n",
+    은행:
+      "\t\t은\t행\n\n현금을 가지고 다닐만한 일은 사실 별로 없지만 그래도 흐뭇한 장소인\n은행이다. 돈을 입출금할수 있는 입출금기와 송금할수 있는 송금기가 보인다.\n... \n.O. \n...   갈수 있는 곳은 밖 이다.\n\n네스포린이 앉아 있다.\n",
+  };
+  for (const [name, text] of Object.entries(rooms)) assert.equal(trainingPlace(text + prompt), name, name);
 });

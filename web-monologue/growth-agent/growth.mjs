@@ -897,7 +897,8 @@ export async function slipAway(send, dir, room, hopeless = () => false, pause = 
 
 // 광장에서 은행에 다녀와 동전을 need까지 채워 보고, 가진 동전 수를 돌려준다. 끝나면 광장이다.
 // 예금을 먼저 찾고, 모자라면 CD 매각, 그래도 모자라면 에너지볼 교환(OLD-UTF8 USE_SKILL.H의
-// "에너지볼교환|매각")을 한다. 에너지볼 잔고 줄과 교환 응답은 실서버로 확인하지 못했다.
+// "에너지볼교환|매각")을 한다. 에너지볼은 CD 1구좌당 5개다(2026-12-26 은행 안내판). 교환 응답은
+// 실서버로 확인하지 못했다.
 // 응답이 예상과 다르거나 출금이 막히면 더 팔지 않고 광장으로 돌아온다.
 // target은 예금에서 찾을 목표(기본 need)다. CD·에너지볼은 need에 못 미칠 때만 판다.
 // 한 번 방문에 5억까지만 찾고, 가진 동전은 15억 미만으로 둔다.
@@ -917,7 +918,7 @@ export async function withdrawAtBank(send, walk, need, coins, limit, observe = (
     funds = {
       cash: Number(cash[1].replaceAll(",", "")),
       cd: /CD[^\n]*:\s*[1-9][\d,]*구좌/.test(reply),
-      ball: /에너지\s*볼[^\n:]*:\s*[1-9]/.test(reply),
+      ball: Number(/에너지볼\s*:\s*([\d,]+)개/.exec(reply)?.[1].replaceAll(",", "")) >= 5,
     };
   }
   let left = 500000000;

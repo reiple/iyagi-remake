@@ -114,6 +114,8 @@ export function build({
       go: townMoves[name],
     };
   }
+  // 이 가짜 게임은 방 설명을 내지 않아, 은행을 알아보는 "입출금기"를 제목에 둔다.
+  rooms["은행"].title = "입출금기";
   const join = (from, dir, to) => {
     rooms[from].exits[dir] = to;
     rooms[to].exits[back[dir]] = from;
