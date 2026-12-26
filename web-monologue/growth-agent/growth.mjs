@@ -559,6 +559,9 @@ export function trainingPlace(text, places) {
   if (has("승강기", "주술학원")) return "4층";
   if (has("지하1층", "1층", "4층")) return "승강기";
   if (has("접수계")) return "접수계 앞";
+  if (has("승강기", "카톨릭학원")) return "3층";
+  if (room.exits.join() === "밖" && /^[^:\n]*입출금기/m.test(text)) return "은행";
+  if (has("승강기", "은행")) return "3층 서쪽";
   const known = room.title
     ? Object.keys(homeward).filter((x) => places?.[x] === room.key)
     : [];
@@ -640,7 +643,13 @@ const homeward = {
 const thirdFloor = /갈수 있는 곳은 승강기 카톨릭학원/;
 const shopHall = /갈수 있는 곳은 [^\n]*성구점/;
 const shopRoom = /성구점[\s\S]*갈수 있는 곳은 밖/;
+const bankHall = /갈수 있는 곳은 승강기 은행/;
+const bankRoom = /입출금기[\s\S]*갈수 있는 곳은 밖/;
+// 은행 1회 출금 한도(USE_SKILL.H의 "출금 100000000").
+const withdrawLimit = 100000000;
 homeward["3층"] = toSquare;
+homeward["3층 서쪽"] = [["동", thirdFloor, "3층"], ...toSquare];
+homeward.은행 = [["밖", bankHall, "3층 서쪽"], ...homeward["3층 서쪽"]];
 homeward["3층 동쪽"] = [["서", thirdFloor, "3층"], ...toSquare];
 homeward.성구점 = [["밖", shopHall, "3층 동쪽"], ...homeward["3층 동쪽"]];
 
@@ -886,6 +895,75 @@ export async function slipAway(send, dir, room, hopeless = () => false, pause = 
   return null;
 }
 
+// 광장에서 은행에 다녀와 동전을 need까지 채워 보고, 가진 동전 수를 돌려준다. 끝나면 광장이다.
+// 예금을 먼저 찾고, 모자라면 CD 매각, 그래도 모자라면 에너지볼 교환(OLD-UTF8 USE_SKILL.H의
+// "에너지볼교환|매각")을 한다. 에너지볼은 CD 1구좌당 5개다(2026-12-26 은행 안내판). 교환 응답은
+// 실서버로 확인하지 못했다.
+// 응답이 예상과 다르거나 출금이 막히면 더 팔지 않고 광장으로 돌아온다.
+// target은 예금에서 찾을 목표(기본 need)다. CD·에너지볼은 need에 못 미칠 때만 판다.
+// 한 번 방문에 5억까지만 찾고, 가진 동전은 15억 미만으로 둔다.
+export async function withdrawAtBank(send, walk, need, coins, limit, observe = () => {}, target = need) {
+  await walk([
+    ["승강기", elevator, "승강기"],
+    ["3층", thirdFloor, "3층"],
+    ["서", bankHall, "3층 서쪽"],
+    ["은행", bankRoom, "은행"],
+  ]);
+  let funds;
+  async function balance() {
+    // 에너지볼 줄이 잘리지 않도록 프롬프트까지 기다린다.
+    const reply = await send("잔고", /CD\s*\(5억원짜리\)\s*:\s*[\d,]+구좌[\s\S]*\[\d+,\d+,\d+\]/);
+    const cash = /현금\s*:\s*([\d,]+)원/.exec(reply);
+    if (!cash) throw new CommandFailed("은행 현금 미확인");
+    funds = {
+      cash: Number(cash[1].replaceAll(",", "")),
+      cd: /CD[^\n]*:\s*[1-9][\d,]*구좌/.test(reply),
+      ball: Number(/에너지볼\s*:\s*([\d,]+)개/.exec(reply)?.[1].replaceAll(",", "")) >= 5,
+    };
+  }
+  let left = 500000000;
+  // 출금이 반영되지 않거나 상한에 걸려 need를 못 채우면 false.
+  async function draw() {
+    while (coins < target && funds.cash > 0) {
+      const amount = Math.min(limit, funds.cash, left, 1499999999 - coins);
+      if (amount <= 0) return coins >= need;
+      await send("출금 " + amount, anyPrompt);
+      const held = /(\d+)개의 동전/.exec(await send("소지품", /물품의 무게/));
+      const after = Number(held?.[1] ?? 0);
+      if (after <= coins) return false;
+      coins = after;
+      funds.cash -= amount;
+      left -= amount;
+    }
+    return true;
+  }
+  try {
+    await balance();
+    let open = await draw();
+    if (open && coins < need && funds.cd) {
+      await send("매각", anyPrompt);
+      await balance();
+      open = await draw();
+    }
+    if (open && coins < need && funds.ball) {
+      await send("에너지볼교환", anyPrompt);
+      await send("매각", anyPrompt);
+      await balance();
+      await draw();
+    }
+  } catch (error) {
+    if (!(error instanceof CommandFailed || error instanceof MissingReply)) throw error;
+    observe({ skipped: error.message });
+  }
+  await walk([
+    ["밖", bankHall, "3층 서쪽"],
+    ["동", thirdFloor, "3층"],
+    ["승강기", elevator, "승강기"],
+    ["1층", square, "광장"],
+  ]);
+  return coins;
+}
+
 export async function prepareAtClinic(send, observe) {
   const bag = () => send("소지품", /물품의 무게/);
   const count = (inventory, name) =>
@@ -924,40 +1002,8 @@ export async function prepareAtClinic(send, observe) {
     ]);
   }
   if (count(inventory, "동전") < needed) {
-    const third = /갈수 있는 곳은 승강기 카톨릭학원/;
-    const bank = /갈수 있는 곳은 승강기 은행/;
-    await walk([
-      ["승강기", elevator],
-      ["3층", third],
-      ["서", bank],
-      ["은행", /입출금기[\s\S]*갈수 있는 곳은 밖/],
-    ]);
-    async function balance() {
-      const reply = await send("잔고", /CD\s*\(5억원짜리\)\s*:\s*[\d,]+구좌/);
-      const cash = /현금\s*:\s*([\d,]+)원/.exec(reply);
-      check(cash, "은행 현금 미확인");
-      return {
-        cash: Number(cash[1].replaceAll(",", "")),
-        cd: /:\s*[1-9][\d,]*구좌/.test(reply),
-      };
-    }
-    let funds = await balance();
-    if (funds.cash + count(inventory, "동전") < needed && funds.cd) {
-      await send("매각", prompt);
-      funds = await balance();
-    }
-    check(
-      funds.cash + count(inventory, "동전") >= needed,
-      "회복 물품 구입 잔고 부족",
-    );
-    await send("출금 " + Math.min(500000000, funds.cash), prompt);
-    check(count(await bag(), "동전") >= needed, "출금 결과 미확인");
-    await walk([
-      ["밖", bank],
-      ["동", third],
-      ["승강기", elevator],
-      ["1층", square],
-    ]);
+    const coins = await withdrawAtBank(send, walk, needed, count(inventory, "동전"), 500000000);
+    check(coins >= needed, "회복 물품 구입 잔고 부족 · 출금 결과 미확인");
   }
   await eatAtSquare(send, walk, observe);
   inventory = await bag();
@@ -1079,12 +1125,10 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
   if (/영\s*기\s*:\s*[1-9]/.test(bag)) await send("접수", /동전으로 보상/);
   const balance = /(\d+)개의 동전/.exec(await send("소지품", /물품의 무게/));
   let coins = Number(balance?.[1] ?? 0);
-  const clinicReply = await walk([
-    ...homeward.접수계,
-    ["승강기", elevator, "승강기"],
-    ["지하1층", hall, "지하1층"],
-    ["체질개선소", trainingRoom, "체질개선소"],
-  ]);
+  await walk(homeward.접수계);
+  // 지금 단계가 동전 때문에 막혔으면 필요한 동전. 은행에 다녀오기 전에는 뒤 단계의 싼 능력치를 올리지 않는다.
+  let need, xp;
+  let banked = false;
   // Returns false when this lesson has to be skipped and the room is confirmed.
   async function lesson(teacher, reply, pattern, skill) {
     const key = readRoom(reply)?.key;
@@ -1140,7 +1184,11 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
     const gate = skill ? undefined : levelGate(goal);
     const reached = () => gate !== undefined && tableLevel(goal, t.rows, stages) >= gate;
     for (let i = 0; i < 40 && !reached(); i++) {
-      const k = skill ? choose(arts, t, coins) : pickLesson(goal, t, coins, stages, abilities);
+      const k = skill
+        ? choose(arts, t, coins)
+        : banked
+          ? pickLesson(goal, t, coins, stages, abilities)
+          : choose(abilities, t, coins);
       if (!k) break;
       const row = t.rows[k];
       try {
@@ -1167,34 +1215,69 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
     }
     Object.assign(seen, t.rows);
     const all = { xp: t.xp, rows: seen };
-    observe({
-      coinShort:
-        !pickLesson(goal, all, coins) &&
-        !!(coinBlocked(goal, all.rows, coins)
-          ? (cheapest(goal, all, Infinity, stages) ?? choose(goal, all, Infinity))
-          : choose(goal, all, Infinity)),
-    });
+    const next =
+      !pickLesson(goal, all, coins) &&
+      (coinBlocked(goal, all.rows, coins)
+        ? (cheapest(goal, all, Infinity, stages) ?? choose(goal, all, Infinity))
+        : choose(goal, all, Infinity));
+    const short = !choose(goal, all, coins) && choose(goal, all, Infinity);
+    need = short
+      ? seen[short].coins + 1000
+      : coinBlocked(goal, seen, coins)
+        ? Math.min(
+            ...Object.keys(keys)
+              .filter((k) => seen[k] && !seen[k].master && seen[k].value < goal[k])
+              .map((k) => seen[k].coins),
+          ) + 1000
+        : undefined;
+    xp = t.xp;
+    observe({ coinShort: !!next });
     report(
       skill ? "주술학원" : "체질개선소",
       Object.fromEntries(Object.entries(t.rows).map(([k, r]) => [k, r.master ? "마스터" : r.value])),
     );
   }
-  if (!(await lesson("구루", clinicReply, trainingRoom, false))) {
-    await walk(homeward.체질개선소);
-    return;
+  // 광장에서 두 수련장을 돌고 광장으로 온다. 두 수업을 모두 마쳤으면 true.
+  async function attend() {
+    const clinicReply = await walk([
+      ["승강기", elevator, "승강기"],
+      ["지하1층", hall, "지하1층"],
+      ["체질개선소", trainingRoom, "체질개선소"],
+    ]);
+    if (!(await lesson("구루", clinicReply, trainingRoom, false))) {
+      await walk(homeward.체질개선소);
+      return false;
+    }
+    const schoolReply = await walk([
+      ["밖", hall, "지하1층"],
+      ["승강기", elevator, "승강기"],
+      ["4층", lobby, "4층"],
+      ["주술학원", /갈수 있는 곳은 밖/, "주술학원"],
+      ["북", /수련장이 보인다/, "수련장 앞"],
+      ["북", schoolRoom, "수련장"],
+    ]);
+    const learned = await lesson("준후", schoolReply, schoolRoom, true);
+    await walk(homeward.수련장);
+    return learned;
   }
-  const schoolReply = await walk([
-    ["밖", hall, "지하1층"],
-    ["승강기", elevator, "승강기"],
-    ["4층", lobby, "4층"],
-    ["주술학원", /갈수 있는 곳은 밖/, "주술학원"],
-    ["북", /수련장이 보인다/, "수련장 앞"],
-    ["북", schoolRoom, "수련장"],
-  ]);
-  const learned = await lesson("준후", schoolReply, schoolRoom, true);
-  await walk(homeward.수련장);
+  let learned = await attend();
+  // 은행은 한 번 다녀올 때 한 번만 간다. 그래도 모자라면 coinShort가 남아 2시간 쉰다.
+  if (need) {
+    observe({ training: true });
+    coins = await withdrawAtBank(send, walk, need, coins, withdrawLimit, observe, Infinity);
+    observe({ rows: seen, xp, coins });
+    banked = true;
+    // 은행에 다녀와도 모자라면 이때 뒤 단계의 싼 능력치를 허용한다.
+    const enough = coins >= need;
+    if (enough || pickLesson(goal, { xp, rows: seen }, coins)) {
+      if (enough) observe({ coinShort: false });
+      learned = await attend();
+    }
+  }
   if (learned) observe({ training: false });
 }
+
+
 
 function routeMover(send, observe) {
   return async (cmd, re, from) => {

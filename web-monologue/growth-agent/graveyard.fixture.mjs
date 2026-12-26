@@ -114,6 +114,8 @@ export function build({
       go: townMoves[name],
     };
   }
+  // 이 가짜 게임은 방 설명을 내지 않아, 은행을 알아보는 "입출금기"를 제목에 둔다.
+  rooms["은행"].title = "입출금기";
   const join = (from, dir, to) => {
     rooms[from].exits[dir] = to;
     rooms[to].exits[back[dir]] = from;
@@ -629,6 +631,7 @@ export function world(options = {}, saved) {
       state.fullness = Math.min(100, state.fullness + (options.mealSize ?? 40));
       return "";
     }
+    if (cmd === "잔고" && state.at === "은행") return "현금 : 0원\n CD (5억원짜리) : 0구좌\n[1,2,3]\n";
     if (cmd === "접수" && state.at === "접수계") {
       state.coins += state.spirit;
       state.spirit = 0;
