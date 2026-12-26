@@ -217,13 +217,25 @@ function coinBlocked(goal, rows, coins) {
   return unmet.length > 0 && unmet.every((k) => rows[k].coins > coins - 1000);
 }
 
+// 수련도 표로 계산한 레벨. 마스터의 999는 능력치가 아니므로, 이 단계까지의 목표 중 가장 큰 값
+// (이미 채웠거나 채우는 중인 값)으로 세고, 목표에 없던 능력치는 0으로 낮춰 센다.
+function tableLevel(goal, rows, list) {
+  const upTo = [...list.slice(0, Math.max(0, list.indexOf(goal))), goal];
+  return levelOf(
+    Object.fromEntries(
+      Object.keys(keys).map((k) => [
+        k,
+        rows[k]?.master ? Math.max(...upTo.map((g) => g[k] ?? 0)) : rows[k]?.value,
+      ]),
+    ),
+  );
+}
+
 // 이 단계부터 남은 단계의 능력치 목표 중 동전이 가장 싼 것. 이미 레벨 조건을 채운 단계는 뺀다.
 function cheapest(goal, { xp, rows }, coins, list) {
   const from = list.indexOf(goal);
   if (from < 0) return;
-  const level = levelOf(
-    Object.fromEntries(Object.keys(keys).map((k) => [k, rows[k]?.master ? goal[k] : rows[k]?.value])),
-  );
+  const level = tableLevel(goal, rows, list);
   const rest = list.slice(from).filter((g) => !(level >= levelGate(g)));
   return Object.keys(keys)
     .filter((k) => {
@@ -1126,12 +1138,7 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
     observe({ rows: t.rows, xp: t.xp, coins });
     // 레벨 조건이 붙은 단계(TRAINING_TARGETS의 레벨=)는 그 레벨에 닿으면 더 올리지 않는다.
     const gate = skill ? undefined : levelGate(goal);
-    const reached = () =>
-      gate !== undefined &&
-      levelOf(
-        // 마스터의 999는 능력치가 아니므로 목표값으로만 센다.
-        Object.fromEntries(Object.keys(keys).map((k) => [k, t.rows[k]?.master ? goal[k] : t.rows[k]?.value])),
-      ) >= gate;
+    const reached = () => gate !== undefined && tableLevel(goal, t.rows, stages) >= gate;
     for (let i = 0; i < 40 && !reached(); i++) {
       const k = skill ? choose(arts, t, coins) : pickLesson(goal, t, coins, stages, abilities);
       if (!k) break;
@@ -1169,7 +1176,7 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
     });
     report(
       skill ? "주술학원" : "체질개선소",
-      Object.fromEntries(Object.entries(t.rows).map(([k, r]) => [k, r.value])),
+      Object.fromEntries(Object.entries(t.rows).map(([k, r]) => [k, r.master ? "마스터" : r.value])),
     );
   }
   if (!(await lesson("구루", clinicReply, trainingRoom, false))) {
@@ -1313,15 +1320,27 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt, coins)
   const zodiac = prices.십이지신술?.value;
   const mastered = masteredOf(prices);
   const base = overview(c, threshold, skill, zodiac, mastered);
-  const cost = estimate(
-    base.focus ?? base.targets,
-    { ...base.stats, 오행술: skill, 십이지신술: zodiac },
-    prices,
-    threshold,
-  );
+  const current = stage(c.gameStatus?.latest, skill, zodiac, mastered);
+  // 동전이 모자라 싼 능력치를 먼저 올릴 때는 복귀 기준도 그 수련의 경험치를 따른다.
+  const fallback =
+    current && coinBlocked(current, prices, coins)
+      ? cheapest(current, { xp: Infinity, rows: prices }, coins, stages)
+      : undefined;
+  const cost = fallback
+    ? estimate(
+        { [fallback]: prices[fallback].value + 1 },
+        { [fallback]: prices[fallback].value },
+        prices,
+        threshold,
+      )
+    : estimate(
+        base.focus ?? base.targets,
+        { ...base.stats, 오행술: skill, 십이지신술: zodiac },
+        prices,
+        threshold,
+      );
   const waited = Date.now() - coinShortAt;
   // 기다리는 중이어도 지난번에 본 수련도와 동전으로 살 수 있는 수련이 있으면 바로 간다.
-  const current = stage(c.gameStatus?.latest, skill, zodiac, mastered);
   const coinWait =
     waited >= 0 &&
     waited < coinWaitMs &&

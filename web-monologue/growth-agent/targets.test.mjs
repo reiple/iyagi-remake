@@ -278,6 +278,42 @@ test("체질개선소에서 동전 부족이면 싼 능력치를 이어서 수�
   assert(!learned.includes("지능 수련"), learned.join(","));
 });
 
+test("레벨 게이트 단계는 그 단계에 없는 능력치가 마스터여도 레벨에서 수련을 멈춘다", async () => {
+  // fixture의 여섯 합은 347(레벨 38). 지능(79)을 마스터로 보이면 0으로 낮춰 세어 268(레벨 25)이다.
+  const [goal] = parseTargets("레벨=27,힘=100", []);
+  const world = game({ room: "사냥터" });
+  const logs = [];
+  const send = async (cmd, pattern) => {
+    const reply = world.reply(cmd).replace(/^(\s*지\s*능\s*:\s*)\d+\s+\d+\s+\d+/m, "$1마스터");
+    if (!pattern.test(reply)) throw new CommandFailed(cmd + " 응답 확인 실패");
+    return reply;
+  };
+  await cycle(send, goal, (...a) => logs.push(a), () => {}, null, false, async () => {});
+  // 레벨 27(합 276)까지 힘 8번이면 멈춘다.
+  assert.equal(world.sent.filter((x) => x === "힘 수련").length, 8);
+  const table = logs.find(([name]) => name === "체질개선소")[1];
+  assert.equal(table.지능, "마스터");
+});
+
+test("폴백 수련의 복귀 기준은 싼 능력치의 경험치를 따른다", () => {
+  const c = {
+    gameStatus: {
+      state: "ok",
+      latest: {
+        name: "전산학과",
+        stats: { strength: 20, agility: 80, intelligence: 79, endurance: 60, accuracy: 60, legStrength: 48 },
+      },
+    },
+  };
+  const prices = {
+    지능: rowOf(79, 400000000, 40000000),
+    다리힘: rowOf(48, 1037081, 103708),
+    오행술: { value: 40 },
+  };
+  assert.equal(assessment(c, 50000, prices, undefined, undefined, 1000000).view.threshold, 1037081);
+  assert.equal(assessment(c, 50000, prices, undefined, undefined, 100000000).view.threshold, 400000000);
+});
+
 test("설정 파일의 목표는 위 값과 같고, 이미지에 targets.mjs를 넣는다", async () => {
   const fs = await import("node:fs");
   const read = (f) => fs.readFileSync(new URL(f, import.meta.url), "utf8");
