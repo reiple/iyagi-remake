@@ -11,6 +11,7 @@ export function estimate(goal, stats, prices, threshold = 50000) {
     if (name === "오행술" && !valid(current)) continue;
     if (!valid(target) || (valid(current) && current >= target)) continue;
     const row = prices?.[name];
+    if (row?.master) continue;
     if (
       !valid(current) ||
       row?.value !== current ||
