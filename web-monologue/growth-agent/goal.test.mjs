@@ -64,6 +64,7 @@ function world({
   const line = (k, v) =>
     `${k} : ${v} ${priceOf(k, v)} ${Math.floor(priceOf(k, v) / 10)}\n`;
   const rooms =
+    "입출금기\n" +
     "<< 갈림길 >>\n출구는 동 서 남 쪽\n출구는 동 서 북 쪽\n" +
     "초가집 입구 폐가촌 입구 오솔길 갈래길 커다란 나무 아래 경계선 부서진 주택가\n" +
     [
@@ -74,6 +75,8 @@ function world({
       "밖",
       "승강기 체질개선소",
       "승강기 주술학원",
+      "승강기 카톨릭학원",
+      "승강기 은행",
     ]
       .concat("승강기 접수계 게시판", "지하1층 4층")
       .map((x) => `갈수 있는 곳은 ${x} 이다\n`)
@@ -88,7 +91,8 @@ function world({
       game.coins += game.spirit;
       game.spirit = 0;
       reply = "동전으로 보상";
-    } else if (cmd === "소지품")
+    } else if (cmd === "잔고") reply = "현금 : 0원\n CD (5억원짜리) : 0구좌";
+    else if (cmd === "소지품")
       reply = `영 기 : ${game.spirit}\n${game.coins}개의 동전\n물품의 무게`;
     else if (cmd === "수련도")
       reply =
@@ -250,7 +254,7 @@ test("앞선 목표를 마친 상태에서 동전이 조금씩 들어와도 민�
     assert.deepEqual(game.stats, { ...start, 민첩성: 240, 정확도: 180 });
     assert.deepEqual(new Set(game.trained), new Set(["민첩성", "정확도"]));
     assert.equal(game.trained.length, 90);
-    assert.ok(!game.sent.some((x) => /출금|매각|은행/.test(x)));
+    assert.ok(!game.sent.some((x) => /출금|매각/.test(x)));
   }
 });
 
