@@ -559,6 +559,8 @@ export function trainingPlace(text, places) {
   if (has("승강기", "주술학원")) return "4층";
   if (has("지하1층", "1층", "4층")) return "승강기";
   if (has("접수계")) return "접수계 앞";
+  if (has("승강기", "카톨릭학원")) return "3층";
+  if (room.exits.join() === "밖" && /^[^:\n]*입출금기/m.test(text)) return "은행";
   if (has("승강기", "은행")) return "3층 서쪽";
   const known = room.title
     ? Object.keys(homeward).filter((x) => places?.[x] === room.key)
@@ -896,8 +898,10 @@ export async function slipAway(send, dir, room, hopeless = () => false, pause = 
 // 광장에서 은행에 다녀와 동전을 need까지 채워 보고, 가진 동전 수를 돌려준다. 끝나면 광장이다.
 // 예금을 먼저 찾고, 모자라면 CD 매각, 그래도 모자라면 에너지볼 교환(OLD-UTF8 USE_SKILL.H의
 // "에너지볼교환|매각")을 한다. 에너지볼 잔고 줄과 교환 응답은 실서버로 확인하지 못했다.
-// 응답이 예상과 다르면 더 시도하지 않고 광장으로 돌아온다.
-export async function withdrawAtBank(send, walk, need, coins, limit, observe = () => {}) {
+// 응답이 예상과 다르거나 출금이 막히면 더 팔지 않고 광장으로 돌아온다.
+// target은 예금에서 찾을 목표(기본 need)다. CD·에너지볼은 need에 못 미칠 때만 판다.
+// 한 번 방문에 5억까지만 찾고, 가진 동전은 15억 미만으로 둔다.
+export async function withdrawAtBank(send, walk, need, coins, limit, observe = () => {}, target = need) {
   await walk([
     ["승강기", elevator, "승강기"],
     ["3층", thirdFloor, "3층"],
@@ -906,35 +910,41 @@ export async function withdrawAtBank(send, walk, need, coins, limit, observe = (
   ]);
   let funds;
   async function balance() {
-    const reply = await send("잔고", /CD\s*\(5억원짜리\)\s*:\s*[\d,]+구좌/);
+    // 에너지볼 줄이 잘리지 않도록 프롬프트까지 기다린다.
+    const reply = await send("잔고", /CD\s*\(5억원짜리\)\s*:\s*[\d,]+구좌[\s\S]*\[\d+,\d+,\d+\]/);
     const cash = /현금\s*:\s*([\d,]+)원/.exec(reply);
-    check(cash, "은행 현금 미확인");
+    if (!cash) throw new CommandFailed("은행 현금 미확인");
     funds = {
       cash: Number(cash[1].replaceAll(",", "")),
       cd: /CD[^\n]*:\s*[1-9][\d,]*구좌/.test(reply),
       ball: /에너지\s*볼[^\n:]*:\s*[1-9]/.test(reply),
     };
   }
+  let left = 500000000;
+  // 출금이 반영되지 않거나 상한에 걸려 need를 못 채우면 false.
   async function draw() {
-    for (let n = 0; n < 5 && coins < need && funds.cash > 0; n++) {
-      const amount = Math.min(limit, funds.cash);
+    while (coins < target && funds.cash > 0) {
+      const amount = Math.min(limit, funds.cash, left, 1499999999 - coins);
+      if (amount <= 0) return coins >= need;
       await send("출금 " + amount, anyPrompt);
       const held = /(\d+)개의 동전/.exec(await send("소지품", /물품의 무게/));
       const after = Number(held?.[1] ?? 0);
-      if (after <= coins) break;
+      if (after <= coins) return false;
       coins = after;
       funds.cash -= amount;
+      left -= amount;
     }
+    return true;
   }
   try {
     await balance();
-    await draw();
-    if (coins < need && funds.cd) {
+    let open = await draw();
+    if (open && coins < need && funds.cd) {
       await send("매각", anyPrompt);
       await balance();
-      await draw();
+      open = await draw();
     }
-    if (coins < need && funds.ball) {
+    if (open && coins < need && funds.ball) {
       await send("에너지볼교환", anyPrompt);
       await send("매각", anyPrompt);
       await balance();
@@ -1115,8 +1125,9 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
   const balance = /(\d+)개의 동전/.exec(await send("소지품", /물품의 무게/));
   let coins = Number(balance?.[1] ?? 0);
   await walk(homeward.접수계);
-  // 마지막 수련에서 동전 때문에 막혔으면 다음 수련에 필요한 동전, 아니면 undefined.
+  // 지금 단계가 동전 때문에 막혔으면 필요한 동전. 은행에 다녀오기 전에는 뒤 단계의 싼 능력치를 올리지 않는다.
   let need, xp;
+  let banked = false;
   // Returns false when this lesson has to be skipped and the room is confirmed.
   async function lesson(teacher, reply, pattern, skill) {
     const key = readRoom(reply)?.key;
@@ -1172,7 +1183,11 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
     const gate = skill ? undefined : levelGate(goal);
     const reached = () => gate !== undefined && tableLevel(goal, t.rows, stages) >= gate;
     for (let i = 0; i < 40 && !reached(); i++) {
-      const k = skill ? choose(arts, t, coins) : pickLesson(goal, t, coins, stages, abilities);
+      const k = skill
+        ? choose(arts, t, coins)
+        : banked
+          ? pickLesson(goal, t, coins, stages, abilities)
+          : choose(abilities, t, coins);
       if (!k) break;
       const row = t.rows[k];
       try {
@@ -1204,7 +1219,16 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
       (coinBlocked(goal, all.rows, coins)
         ? (cheapest(goal, all, Infinity, stages) ?? choose(goal, all, Infinity))
         : choose(goal, all, Infinity));
-    need = next ? seen[next].coins + 1000 : undefined;
+    const short = !choose(goal, all, coins) && choose(goal, all, Infinity);
+    need = short
+      ? seen[short].coins + 1000
+      : coinBlocked(goal, seen, coins)
+        ? Math.min(
+            ...Object.keys(keys)
+              .filter((k) => seen[k] && !seen[k].master && seen[k].value < goal[k])
+              .map((k) => seen[k].coins),
+          ) + 1000
+        : undefined;
     xp = t.xp;
     observe({ coinShort: !!next });
     report(
@@ -1239,10 +1263,13 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
   // 은행은 한 번 다녀올 때 한 번만 간다. 그래도 모자라면 coinShort가 남아 2시간 쉰다.
   if (need) {
     observe({ training: true });
-    coins = await withdrawAtBank(send, walk, need, coins, withdrawLimit, observe);
+    coins = await withdrawAtBank(send, walk, need, coins, withdrawLimit, observe, Infinity);
     observe({ rows: seen, xp, coins });
-    if (coins >= need) {
-      observe({ coinShort: false });
+    banked = true;
+    // 은행에 다녀와도 모자라면 이때 뒤 단계의 싼 능력치를 허용한다.
+    const enough = coins >= need;
+    if (enough || pickLesson(goal, { xp, rows: seen }, coins)) {
+      if (enough) observe({ coinShort: false });
       learned = await attend();
     }
   }

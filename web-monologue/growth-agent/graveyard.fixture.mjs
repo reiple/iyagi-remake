@@ -629,6 +629,7 @@ export function world(options = {}, saved) {
       state.fullness = Math.min(100, state.fullness + (options.mealSize ?? 40));
       return "";
     }
+    if (cmd === "잔고" && state.at === "은행") return "현금 : 0원\n CD (5억원짜리) : 0구좌\n[1,2,3]\n";
     if (cmd === "접수" && state.at === "접수계") {
       state.coins += state.spirit;
       state.spirit = 0;

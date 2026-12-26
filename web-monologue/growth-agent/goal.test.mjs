@@ -91,7 +91,7 @@ function world({
       game.coins += game.spirit;
       game.spirit = 0;
       reply = "동전으로 보상";
-    } else if (cmd === "잔고") reply = "현금 : 0원\n CD (5억원짜리) : 0구좌";
+    } else if (cmd === "잔고") reply = "현금 : 0원\n CD (5억원짜리) : 0구좌\n[1,2,3]";
     else if (cmd === "소지품")
       reply = `영 기 : ${game.spirit}\n${game.coins}개의 동전\n물품의 무게`;
     else if (cmd === "수련도")
