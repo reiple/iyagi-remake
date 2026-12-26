@@ -123,7 +123,8 @@ function huntPlan(agent, memory, now) {
   const witch = agent.witch;
   const ruin = agent.ruin;
   const cata1 = agent.cata1;
-  for (const [key, site, view] of [["witch", "마녀촌", witch], ["ruin", "폐허수도원", ruin], ["cata1", "카타 1층", cata1]]) {
+  const cata2 = agent.cata2;
+  for (const [key, site, view] of [["witch", "마녀촌", witch], ["ruin", "폐허수도원", ruin], ["cata1", "카타 1층", cata1], ["cata2", "카타 2층", cata2]]) {
     if (!view?.on) continue;
     const book = memory?.[key] ?? {};
     let at = null;
@@ -138,8 +139,8 @@ function huntPlan(agent, memory, now) {
       room: view.label === "진행 중" ? (agent.room ?? null) : null,
     });
   }
-  // 마녀촌·폐허수도원·카타 1층 주 사냥을 켜면 묘지와 벌레둥지 회차는 돌지 않는다.
-  if (!witch?.hunt && !ruin?.hunt && !cata1?.hunt) {
+  // 마녀촌·폐허수도원·카타 1·2층 주 사냥을 켜면 묘지와 벌레둥지 회차는 돌지 않는다.
+  if (!witch?.hunt && !ruin?.hunt && !cata1?.hunt && !cata2?.hunt) {
     if (agent.graveyard?.on)
       plans.push({ site: "묘지", label: agent.graveyard.label, reason: agent.graveyard.reason });
     if (agent.nest?.on) {
@@ -184,6 +185,7 @@ function runsOf(memory) {
     ...(memory?.witch?.runs ?? []).map(lap("마녀촌")),
     ...(memory?.ruin?.runs ?? []).map(lap("폐허수도원")),
     ...(memory?.cata1?.runs ?? []).map(lap("카타 1층")),
+    ...(memory?.cata2?.runs ?? []).map(lap("카타 2층")),
     ...(memory?.nest?.visits ?? []).map(lap("벌레둥지")),
   ]
     .filter((r) => r.at !== null)
@@ -227,7 +229,7 @@ function alertsOf({ agent, connection, measured, activity, stuckSince, runs, now
       "무기 낡음: " + weapon.condition + (weapon.reason ? " " + weapon.reason : ""),
       weapon.at,
     );
-  for (const [view, site] of [[agent?.witch, "마녀촌"], [agent?.ruin, "폐허수도원"], [agent?.cata1, "카타 1층"]]) {
+  for (const [view, site] of [[agent?.witch, "마녀촌"], [agent?.ruin, "폐허수도원"], [agent?.cata1, "카타 1층"], [agent?.cata2, "카타 2층"]]) {
     if (view?.label === "중지") add("critical", site + " 사냥 중지: " + view.reason);
     const laps = runs.filter((r) => r.site === site);
     if (view?.label !== "중지" && laps[0]?.reason && laps[0].reason === laps[1]?.reason)

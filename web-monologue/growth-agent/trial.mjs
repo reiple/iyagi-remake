@@ -313,12 +313,12 @@ export function recordLap(yard, trial, huntNo, now = Date.now()) {
 // 마녀촌(WITCH_TRIAL·WITCH_HUNT). 공략의 진입 기준(민첩성 240, 정확도 180, 레벨 130, 임무 1-4)과
 // 광장으로 돌아오는 오번에 쓰는 십이지신술 31, 십이지번을 확인한다. stats.레벨은 부르는 쪽이
 // 여섯 능력치로 계산해 넣는다.
-// 마녀촌, 폐허수도원(RUIN_TRIAL·RUIN_HUNT), 카타 1층(CATA1_TRIAL·CATA1_HUNT)은 같은 규칙을 쓴다. key는 상태 파일의 기록 이름이다.
-export const westNames = { witch: "마녀촌", ruin: "폐허수도원", cata1: "카타 1층" };
-const westEnv = { witch: "WITCH", ruin: "RUIN", cata1: "CATA1" };
-const westMission = { witch: "1-4", ruin: "1-4", cata1: "1-5" };
+// 마녀촌, 폐허수도원(RUIN_TRIAL·RUIN_HUNT), 카타 1·2층(CATA1_*·CATA2_*)은 같은 규칙을 쓴다. key는 상태 파일의 기록 이름이다.
+export const westNames = { witch: "마녀촌", ruin: "폐허수도원", cata1: "카타 1층", cata2: "카타 2층" };
+const westEnv = { witch: "WITCH", ruin: "RUIN", cata1: "CATA1", cata2: "CATA2" };
+const westMission = { witch: "1-4", ruin: "1-4", cata1: "1-5", cata2: "1-5" };
 // 진행 중이거나 끝난 서쪽 회차의 사냥터. trial.witch는 서쪽 회차라는 표시다.
-export const westKey = (trial) => (trial?.cata1 ? "cata1" : trial?.ruin ? "ruin" : "witch");
+export const westKey = (trial) => (trial?.cata2 ? "cata2" : trial?.cata1 ? "cata1" : trial?.ruin ? "ruin" : "witch");
 const westEntry = (key) => ({ ...entry(westNames[key]), 십이지신술: 31 });
 // 진행 중인 회차가 이 사냥터의 것인지.
 const openAt = (trial, key) => !!trial?.witch && !trial.result && westKey(trial) === key;
@@ -613,7 +613,7 @@ export function finishTrial(trial, { home, reason, summitRate, yardRate, now }) 
 
 export function trialView(trial) {
   if (!trial) return null;
-  const { no, hunt, nest, witch, ruin, stage, startedAt, reason, kills, lowHp, lowMp, result, cata1 } =
+  const { no, hunt, nest, witch, ruin, stage, startedAt, reason, kills, lowHp, lowMp, result, cata1, cata2 } =
     trial;
   return {
     no,
@@ -622,6 +622,7 @@ export function trialView(trial) {
     ...(witch && { witch }),
     ...(ruin && { ruin }),
     ...(cata1 && { cata1 }),
+    ...(cata2 && { cata2 }),
     stage,
     startedAt,
     reason,

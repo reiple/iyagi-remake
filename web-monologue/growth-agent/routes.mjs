@@ -9,6 +9,8 @@ export const witch = "스킬사냥V1.1/(240)마녀촌_멸겁화.scs";
 export const ruin = "스킬사냥V1.1/(280)폐허수도원_멸겁화.scs";
 // 카타 1층도 같다(cata1-map.mjs).
 export const cata1 = "스킬사냥V1.1/(300)카타1층_멸겁화.scs";
+// 카타 2층도 같다(cata2-map.mjs).
+export const cata2 = "스킬사냥V1.1/(340)카타2층_멸겁화.scs";
 const skillLap = /당신 : 스킬사냥 v1\.1 \d+회차 완료 \d+회차 시작/;
 
 // 구역마다 다른 값. last는 회차 마지막 방 번호, outward는 원본 SCS의 방목록[0]이다.
@@ -137,6 +139,23 @@ zones[cata1] = {
     .map((bundle) => [...bundle]),
 };
 zones[cata1].loop = zones[cata1].bundles.flat();
+// 카타 1층 입구에서 25칸 뒤 "아래"로 2층에 내려간다(2-1.scs·2-3.scs). 원본 SCS는 2층 입구에서
+// 시작해 입구로 돌아오는 방목록[0]~[79]뿐이다. 실서버에서는 확인 전이다.
+zones[cata2] = {
+  name: "카타 2층",
+  last: 79,
+  lap: skillLap,
+  outward: [...zones[cata1].outward, ...walk("남12 동9 북 동 북2"), "아래"],
+  // 방목록[0]~[79] 그대로. 이동이 아닌 ":"와 빈 칸은 뺐다.
+  bundles: (
+    "남남동동동 동동 동동 서남 남서남 서서남 동남동 북동북 북동 동북 동남 동동 북서 동동 동동 동동 남남 북서 남서 북서 서남 서서 서서 남서 동동 동 남 남 서남 " +
+    "서북 북동 서서서 동동남 남동 동 동 북 북 북 동 동 남서 남 남 동북 남남 서 남 서서 북 서서 남 남동 동동 동동 동북 북동 남남 동북 남동 북북 동동동남 " +
+    "남남남남서서 동북북서서서 서서 남서 남서남 북북서 북동 서서 서남 북서 서서 서남 북서서서 동북서북동 북북북북서북북 북동 북북 서서서북북"
+  )
+    .split(" ")
+    .map((bundle) => [...bundle]),
+};
+zones[cata2].loop = zones[cata2].bundles.flat();
 export const outward = zones[summit].outward;
 export const zone = (script = village) => zones[script].name;
 export const fileOf = (script) => script.split("/").at(-1);
