@@ -686,14 +686,17 @@ export function world(options = {}, saved) {
     }
     // mealCombat: 싸우는 중의 식사. reply가 있으면 거절하고, hit가 있으면 먹는 사이에 그만큼 맞는다.
     if (cmd === "불갈비 먹어" && state.fighting && options.mealCombat) {
+      if (options.mealCombat.silent) return "";
       if (options.mealCombat.reply) return options.mealCombat.reply + "\n";
       state.hp -= options.mealCombat.hit ?? 0;
     }
     if (cmd === "불갈비 먹어" && state.bag) {
       state.bag--;
       state.fullness = Math.min(100, state.fullness + (options.mealSize ?? 40));
-      return "";
+      // 2026-12-27 실서버 원문.
+      return "당신은 불갈비를 먹습니다.\n당신은 남은 갈비뼈까지 뜯습니다.. 뿌듯~ !\n";
     }
+    if (cmd === "불갈비 먹어" && state.fightHungry) return "그런 음식이 없습니다.\n";
     if (cmd === "잔고" && state.at === "은행") return "현금 : 0원\n CD (5억원짜리) : 0구좌\n[1,2,3]\n";
     if (cmd === "접수" && state.at === "접수계") {
       state.coins += state.spirit;
@@ -778,6 +781,9 @@ export function world(options = {}, saved) {
       if (options.fightHunger && state.witchHitDone && !state.fightHungry) {
         state.fightHungry = true;
         state.fullness = 30;
+        state.hungerStart = Date.now();
+        // fightBagEmpty: 싸우는 사이에 소지품의 음식이 떨어져 더블백에만 남는다.
+        if (options.fightBagEmpty) Object.assign(state, { bag: 0, food: {} });
         return cast() + "당신은 배가 고파 힘이 나지 않습니다.\n";
       }
       return cast();
@@ -926,6 +932,10 @@ export function world(options = {}, saved) {
       }
       // 같은 응답이 되풀이돼도 출력 위치를 구분하도록 줄마다 번호를 붙인다.
       const reply = act(cmd);
+      if (options.mealCombat?.silent && /먹어$/.test(cmd) && state.fighting) return "";
+      // fightNoScore: 싸우는 중의 점수에 응답이 없다.
+      if (options.fightNoScore && cmd === "점수" && state.fighting) return "";
+      if (options.fightHits && / 도망$/.test(cmd)) console.log("FLEE " + Date.now());
       // bakkasCombat.silent: 싸우는 중의 음용에 아무 응답이 없다.
       if (cmd === "박카스 마셔" && state.fighting && options.bakkasCombat?.silent) return "";
       if (cmd === "박카스 마셔" && state.fighting && options.bakkasCombat?.reply === reply.trim())
@@ -1147,6 +1157,15 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     const hunger = 400_000 / (scenario.hunger ?? 1);
     for (; now() - hungry >= hunger; hungry += hunger)
       state.fullness = Math.max(0, state.fullness - 1);
+    // fightHits: 허기 문구 뒤 이 시각(ms)들에 400씩 맞는다. 60% 아래가 된 시각을 남긴다.
+    const hits = scenario.world?.fightHits;
+    if (hits && state.fighting && state.hungerStart !== undefined &&
+      now() - state.hungerStart >= hits[state.hitCount ?? 0]) {
+      state.hitCount = (state.hitCount ?? 0) + 1;
+      if (state.hp >= 1716 && state.hp - 400 < 1716) console.log("CROSS " + now());
+      state.hp -= 400;
+      add(`\n리치의 공격!\n[${state.hp},${state.mp},${state.movement}] \n`);
+    }
     if (state.fightMpAt && !state.fightMpRecovered) {
       if (now() - state.fightMpAt >= scenario.world.fightMp) {
         state.fightMpRecovered = true;

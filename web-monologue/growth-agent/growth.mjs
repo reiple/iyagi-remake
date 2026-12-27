@@ -2518,62 +2518,63 @@ async function main() {
     }
   }
   // 먹고 나서 포만감을 trial.fullness에 남긴다. 먹을 것이 없으면 trial.noFood를 세운다.
-  // stop은 전투 중 식사에만 준다. 명령 사이마다 확인하고, 먹지 못했으면 false다.
-  async function feed(send, trial = memory.trial, stop) {
+  async function feed(send, trial = memory.trial) {
     if (!trial.hungry && Date.now() - (trial.fedAt ?? 0) < feedGapMs) return;
     trial.fedAt = Date.now();
     trial.hungry = false;
-    const halted = Symbol();
-    const ask = !stop ? send : async (cmd, pattern) => {
-      if (stop()) throw halted;
-      return send(cmd, pattern, "meal");
-    };
     // 실서버는 7초 안의 세 번째 점수에 답하지 않아 점수 사이를 띄운다.
     const fullness = async (gap) => {
-      if (gap && !stop) await wait(4000);
-      else if (gap)
-        for (const until = Date.now() + 4000; Date.now() < until && !stop(); ) {
-          await wait(350);
-          await recordLapOutput();
-        }
-      return Number(fullnessSign.exec(await ask("점수", fullnessSign))?.[1]);
+      if (gap) await wait(4000);
+      return Number(fullnessSign.exec(await send("점수", fullnessSign))?.[1]);
     };
     try {
       let now = await fullness(false);
       if (now >= fedEnough) return void Object.assign(trial, { fullness: now, fullAt: Date.now() });
-      let bag = await ask("소지품", /물품의 무게/);
+      let bag = await send("소지품", /물품의 무게/);
       let food = foods.find((name) => countOf(bag, name));
       if (!food) {
-        bag = await unpackFood(ask, bag);
+        bag = await unpackFood(send, bag);
         food = foods.find((name) => countOf(bag, name));
         if (!food) {
           trial.noFood = true;
-          status("먹을 것 없음 · 소지품과 더블백 모두 확인");
-          return false;
+          return status("먹을 것 없음 · 소지품과 더블백 모두 확인");
         }
       }
+      memory.food = food;
       let left = countOf(bag, food);
       for (let round = 0; round < 4 && now < fedEnough && left > 0; round++) {
         for (let n = 0; n < 3 && left > 0; n++, left--) {
-          const reply = await ask(food + " 먹어", anyPrompt);
-          if (stop && bakkasRefused.test(reply)) {
-            status("전투 중 식사 거절 · " + clipOf(reply));
-            return false;
-          }
+          await send(food + " 먹어", anyPrompt);
           trial.meals = (trial.meals ?? 0) + 1;
         }
         now = await fullness(true);
       }
       Object.assign(trial, { fullness: now, fullAt: Date.now() });
       status(`${food} 식사 · 포만감 ${now}`);
-      // 알 수 없는 문구로 거절돼 포만감이 그대로인 경우다.
-      if (stop && !(now >= fedEnough)) return false;
     } catch (error) {
-      // 도망친 뒤에 다시 먹도록 허기를 남긴다.
-      if (error === halted) return void (trial.hungry = true);
       if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
       status("식사 확인 실패 · " + error.message);
-      return false;
+    }
+  }
+  // 전투 중 식사. 점수와 가방 조회는 60% 확인을 늦추므로 마지막으로 확인한 음식 명령만 하나씩
+  // 보낸다. 허기는 남겨 두어 정확한 포만감 확인과 가방 꺼내기를 싸움 뒤 feed가 하게 한다.
+  const fightMeals = 3;
+  const eaten = /먹습니다|먹었습니다|못\s*먹겠다/;
+  const sated = /뿌듯|못\s*먹겠다/;
+  async function fightMeal(send, stop) {
+    for (let n = 0; n < fightMeals && memory.food && !stop(); n++) {
+      let reply;
+      try {
+        reply = await send(memory.food + " 먹어", anyPrompt, "meal");
+      } catch (error) {
+        if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+        return status("전투 중 식사 중단 · " + error.message);
+      }
+      // 거절이나 모르는 응답이면 더 보내지 않는다.
+      if (bakkasRefused.test(reply) || !eaten.test(reply))
+        return status("전투 중 식사 중단 · " + clipOf(reply));
+      memory.trial.meals = (memory.trial.meals ?? 0) + 1;
+      if (sated.test(reply)) return;
     }
   }
   // 산촌은 혼잣말이 돌아 회차 안의 식사(keepFed)가 없다. 혼잣말(USE_SKILL.H의 밥먹기)은 허기
@@ -2705,7 +2706,7 @@ async function main() {
       if (trial.cata2 && fightEnded.test(last)) Object.assign(trial, { bakkasFight: false, bakkasRefused: false, combatDrinks: 0 });
       return last;
     }
-    let noMeal = false;
+    let triedMeal = false;
     let casts = 0, unanswered = 0, short = 0, lastAt, longestGap = 0, lowestMp = trial.mp;
     const startMp = trial.mp;
     const waitBefore = trial.mpWaitMs ?? 0;
@@ -2731,8 +2732,10 @@ async function main() {
         const mp = trial.mp;
         await drinkBakkas(send, healRatio, true);
         // 배고프면 자연 회복이 절반이라 정신력 부족을 기다리지 않고 먹는다.
-        if (trial.hungry && !noMeal && !stop() && Date.now() - (trial.fedAt ?? 0) >= feedGapMs)
-          noMeal = (await feed(send, trial, stop)) === false;
+        if (trial.hungry && !triedMeal && !stop()) {
+          triedMeal = true;
+          await fightMeal(send, stop);
+        }
         if (!/정신력이\s*모자라/.test(reply) || stop() || trial.mp > mp) return false;
         // 원본 카타 2층은 회복 아이템을 지정하지 않고 자연 회복을 기다린다.
         const began = Date.now();
@@ -3439,6 +3442,8 @@ async function main() {
         status(name + " 보류 · 먹을 것 없음 · 식당가 보충 실패");
         return false;
       }
+      // 전투 중에는 가방을 조회하지 않으므로 여기서 확인한 음식을 기억한다.
+      memory.food = foods.find((name) => countOf(bag, name));
       if (west.bakkas) bag = await stockBakkas(gen, bag);
       // 원본 (300)/(340)의 악세사리모드: 가진 사파이어만 십이지번과 같은 곳에서 착용한다.
       west.book.sapphires = sapphires.filter((item) => countOf(bag, item));

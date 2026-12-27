@@ -339,8 +339,7 @@ for (const reply of ["전투중엔 마실 수 없습니다!", "전투중에는 �
   test(`카타 2층 전투 중 거절 뒤에는 싸움이 끝날 때까지 기다린다 (${reply})`, () => {
     const r = longFight({ bakkasCombat: { reply } });
     const commands = combatCommands(r);
-    if (commands.length < 0)
-  assert.equal(count2(commands, "박카스 마셔"), 2, commands.join(", "));
+    assert.equal(count2(commands, "박카스 마셔"), 2, commands.join(", "));
     assert.equal(commands[2], "박카스 마셔");
     assert.equal(commands.at(-1), "박카스 마셔");
     assert.match(r.out, /박카스 전투 중 거절 · 체력 2145 → 2145/);
@@ -395,9 +394,33 @@ const meal = "불갈비 먹어";
 
 test("카타 2층 전투 중 허기가 나오면 정신력 부족 전에 공격 사이에 한 번 먹는다", () => {
   const commands = combatCommands(hungryFight());
-  assert.deepEqual(commands.slice(0, 6), ["귀신 쳐", "멸겁화", "점수", "소지품", meal, meal], commands.join(", "));
-  assert.equal(count2(commands, "점수"), 2, commands.join(", "));
+  assert.deepEqual(commands.slice(0, 4), ["귀신 쳐", "멸겁화", meal, "멸겁화"], commands.join(", "));
+  assert.equal(count2(commands, meal), 1, commands.join(", "));
   assert.equal(count2(commands, "멸겁화"), 8, commands.join(", "));
+  for (const query of ["점수", "소지품", "더블백 속봐"])
+    assert.equal(count2(commands, query), 0, commands.join(", "));
+});
+
+test("카타 2층 전투 중 식사는 배부르다는 응답이 없어도 세 개에서 멈춘다", () => {
+  const commands = combatCommands(hungryFight({ mealCombat: { reply: "당신은 불갈비를 먹습니다." } }));
+  assert.equal(count2(commands, meal), 3, commands.join(", "));
+});
+
+test("카타 2층 전투 중 점수가 늦어도 60% 아래가 되면 4초 안에 도망간다", () => {
+  const r = hungryFight({ fightNoScore: true, fightHits: [1000, 2000, 14000] });
+  const time = (tag) => Number(new RegExp("^" + tag + " (\\d+)", "m").exec(r.out)?.[1]);
+  assert(time("FLEE") - time("CROSS") <= 4000, `${time("FLEE") - time("CROSS")}ms\n${r.out}`);
+});
+
+test("카타 2층 전투 중 음식이 가방에만 남아도 회차를 접지 않고 싸움 뒤에 꺼내 먹는다", () => {
+  const r = hungryFight({ fightBagEmpty: true, doubleBag: { 닭고기: 30 }, foodSize: 30 });
+  const commands = combatCommands(r);
+  assert.equal(count2(commands, meal), 1, commands.join(", "));
+  assert.equal(count2(commands, "더블백 속봐"), 0, commands.join(", "));
+  assert(r.sent.indexOf("더블백 닭고기 10 꺼내", r.sent.indexOf(meal)) > 0, r.out);
+  assert.doesNotMatch(r.out, /먹을 것 없음 · (포만감|소지품과)/);
+  assert.doesNotMatch(r.out, /시험 중단/);
+  assert.equal(r.memory.trial.reason, undefined, r.out);
 });
 
 test("카타 2층 전투 중 식사하다 60% 아래로 떨어지면 남은 식사를 두고 바로 도망간다", () => {
@@ -406,13 +429,20 @@ test("카타 2층 전투 중 식사하다 60% 아래로 떨어지면 남은 식�
   assert.match(r.out, /체력 저하 · 1700 < 1716 · 지나온 방으로 도망/);
 });
 
-for (const reply of ["지금 싸우고 이짜나요~!", "전투중엔 먹을 수 없습니다!", "전투중에는 먹을 수 없습니다."]) {
-  test(`카타 2층 전투 중 식사가 거절되면 그 싸움에서는 다시 먹지 않는다 (${reply})`, () => {
-    const r = hungryFight({ mealCombat: { reply } });
+for (const [name, mealCombat] of [
+  ["싸우고 이짜", { reply: "지금 싸우고 이짜나요~!" }],
+  ["전투중엔", { reply: "전투중엔 먹을 수 없습니다!" }],
+  ["전투중에는", { reply: "전투중에는 먹을 수 없습니다." }],
+  ["모르는 문구", { reply: "지금은 입맛이 없다." }],
+  ["무응답", { silent: true }],
+]) {
+  test(`카타 2층 전투 중 식사가 거절되면 그 싸움에서는 다시 먹지 않는다 (${name})`, () => {
+    const r = hungryFight({ mealCombat });
     const commands = combatCommands(r);
     assert.equal(count2(commands, meal), 1, commands.join(", "));
     assert.equal(count2(commands, "멸겁화"), 8, commands.join(", "));
-    assert.match(r.out, /전투 중 식사 거절/);
+    assert.match(r.out, /전투 중 식사 중단/);
+    assert.doesNotMatch(r.out, /먹을 것 없음 · (포만감|소지품과)/);
   });
 }
 
@@ -426,7 +456,6 @@ test("카타 2층 한 싸움의 박카스는 15병까지이고 싸움 뒤에는 
 test("카타 2층 전투 중 음용에 응답이 없으면 그 싸움에서는 더 마시지 않고, 싸움 뒤에는 마신다", () => {
   const r = longFight({ bakkasCombat: { silent: true, heal: 0 } });
   const commands = combatCommands(r);
-  
   assert.equal(count2(commands, "박카스 마셔"), 2, commands.join(", "));
   assert.equal(commands.at(-1), "박카스 마셔");
   assert.match(r.out, /박카스 응답 미확인/);
