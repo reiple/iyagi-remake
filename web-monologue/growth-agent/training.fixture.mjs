@@ -144,6 +144,8 @@ export function game({ room = "광장", absent = {}, train, combat } = {}) {
 // `node --import training.fixture.mjs growth.mjs`로 본체 반복문을 시험한다.
 // fetch를 통째로 바꾸고 대기는 시계만 앞으로 돌린다.
 if (process.env.TRAINING_SCENARIO) {
+  // process.exit 전에 결과가 다 나가도록 동기로 쓴다. Linux의 stdout 파이프는 비동기라 잘린다.
+  process.stdout._handle?.setBlocking(true);
   let { world, laps = 0, minutes } = JSON.parse(process.env.TRAINING_SCENARIO);
   const state = game(world);
   const began = Date.now();

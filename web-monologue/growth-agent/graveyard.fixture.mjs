@@ -915,6 +915,8 @@ export function world(options = {}, saved) {
 // fetch를 통째로 바꾸고 대기는 시계만 앞으로 돌린다. 묘지 혼잣말은 실제 기록기(LapTrail)에
 // 회차 이동을 차례로 보내 흉내 낸다. 원본 SCS 실행은 web-monologue/tests에서 따로 확인한다.
 if (process.env.GRAVEYARD_SCENARIO) {
+  // process.exit 전에 결과가 다 나가도록 동기로 쓴다. Linux의 stdout 파이프는 비동기라 잘린다.
+  process.stdout._handle?.setBlocking(true);
   const { LapTrail, roomKey } = await import("../../src/script/single-lap.ts");
   const scenario = JSON.parse(process.env.GRAVEYARD_SCENARIO);
   const { saved } = scenario;
