@@ -332,7 +332,7 @@ test("카타 2층 연속 교전에서는 체력 75%부터 멸겁화 응답 사�
 test("카타 2층에서 정신력 부족 응답을 한 번 받으면 회복을 확인한 뒤 공격한다", () => {
   // 실서버처럼 회복 때 상태 줄이 없어도 5초쯤 뒤 다시 쳐 보고 이어 간다.
   const r = longFight({ fightMp: 4000, fightMpQuiet: true, witchHit: { at, hp: 2400, casts: 2 } });
-  assert.match(r.out, /멸겁화 3회 .*부족 응답 1회 · 회복 대기 5\d{3}ms/);
+  assert.match(r.out, /멸겁화 3회 .*부족 응답 1회 · 회복 대기 5000ms/);
 });
 
 for (const reply of ["전투중엔 마실 수 없습니다!", "전투중에는 사용할 수 없습니다.", "지금 싸우고 이짜나요~!"]) {
@@ -406,10 +406,112 @@ test("카타 2층 전투 중 식사는 배부르다는 응답이 없어도 세 �
   assert.equal(count2(commands, meal), 3, commands.join(", "));
 });
 
-test("카타 2층 전투 중 점수가 늦어도 60% 아래가 되면 4초 안에 도망간다", () => {
-  const r = hungryFight({ fightNoScore: true, fightHits: [1000, 2000, 14000] });
-  const time = (tag) => Number(new RegExp("^" + tag + " (\\d+)", "m").exec(r.out)?.[1]);
-  assert(time("FLEE") - time("CROSS") <= 4000, `${time("FLEE") - time("CROSS")}ms\n${r.out}`);
+// 60% 아래로 떨어진 상태 줄이 온 때부터 도망까지. 응답을 확인하는 간격(350ms)보다 늦으면 안 된다.
+const attack = /^(?:멸겁화|귀신 쳐)$/;
+function fled(r) {
+  const cross = r.damage.find(([, hp]) => hp < 1716)?.[0];
+  assert(cross, "피해 없음 " + r.sent.join(","));
+  const after = r.timeline.filter(([time]) => time >= cross);
+  const flee = after.findIndex(([, cmd]) => / 도망$/.test(cmd));
+  const sent = after.map(([time, cmd]) => time - cross + " " + cmd).slice(0, 20).join(" | ");
+  assert(flee >= 0, "도망 없음 " + sent);
+  assert.deepEqual(after.slice(0, flee).filter(([, cmd]) => attack.test(cmd)), [], sent);
+  const delay = after[flee][0] - cross;
+  assert(delay <= 350, sent);
+  return { delay, after: after.slice(flee).map(([, cmd]) => cmd), sent };
+}
+// 도망으로 끝난 회차. 더 마시거나 싸우지 않고 사유를 남긴 채 오번으로 돌아온다.
+function wentHome(r, { after, sent }) {
+  const way = after.slice(0, after.indexOf("전산학과 오번") + 1);
+  assert(way.length, sent);
+  assert.deepEqual(way.filter((cmd) => attack.test(cmd) || cmd === "박카스 마셔"), [], sent);
+  const { result } = r.memory.trial;
+  assert.match(result.reason, /^체력 저하 · \d+ < 1716$/, r.out);
+  assert.equal(result.returned, "오번", r.out);
+  assert(r.timeline.every(([time], i) => !i || time - r.timeline[i - 1][0] >= 150), "전송 간격 0.15초 미만");
+}
+const spell = "멸겁화";
+const lostMeal = { mealCombat: { silent: true } };
+const late = (ms, nth = 2) => ({ cmd: spell, nth, ms });
+const gone = (nth = 2) => ({ cmd: spell, nth });
+// 첫 멸겁화의 허기 문구 뒤 350ms에 불갈비를 먹고, 응답이 없으면 6,650ms 뒤 1초 쉬고 두 번째 멸겁화를 친다.
+for (const [name, world] of [
+  ["식사 응답 직후", { fightHits: [{ cmd: meal, ms: 1 }] }],
+  ["식사 뒤 대기 중", { fightHits: [{ cmd: meal, ms: 351 }] }],
+  ["공격 사이 대기 중", { fightHits: [{ cmd: spell, nth: 3, ms: 351 }] }],
+  ["공격 사이 대기가 끝나기 직전", { fightHits: [{ cmd: spell, nth: 3, ms: 1349 }] }],
+  ["나눠 맞은 피해", { fightNoScore: true, fightHits: [1000, 2000, 14000].map((ms) => ({ cmd: spell, ms, hit: 400 })) }],
+  ["음식 무응답을 기다리는 중", { ...lostMeal, fightHits: [{ cmd: meal, ms: 1 }] }],
+  ["음식 무응답이 끝날 때", { ...lostMeal, fightHits: [{ cmd: meal, ms: 6649 }] }],
+  ["음식 무응답 뒤 대기 중", { ...lostMeal, fightHits: [{ cmd: meal, ms: 6651 }] }],
+  ["공격 응답 누락을 기다리는 중", { fightReply: [gone()], fightHits: [{ cmd: spell, nth: 2, ms: 10 }] }],
+  ["공격 응답 누락 뒤 대기 중", { fightReply: [gone()], fightHits: [{ cmd: spell, nth: 2, ms: 6651 }] }],
+  ["공격이 실행되지 않고 응답도 없음", { fightReply: [{ ...gone(), executed: false }], fightHits: [{ cmd: spell, nth: 2, ms: 3000 }] }],
+  ["공격 응답 3.8초 지연", { fightReply: [late(3800)], fightHits: [{ cmd: spell, nth: 2, ms: 10 }] }],
+  ["공격 응답 6.5초 지연", { fightReply: [late(6500)], fightHits: [{ cmd: spell, nth: 2, ms: 10 }] }],
+  ["공격 응답 6.5초 지연 뒤 대기 중", { fightReply: [late(6500)], fightHits: [{ cmd: spell, nth: 2, ms: 6651 }] }],
+  ...[["누락", gone()], ["3.8초 지연", late(3800)], ["6.5초 지연", late(6500)]].flatMap(([label, reply]) => [
+    [`음식 무응답 뒤 대기 중 피해, 공격 응답 ${label}`, { ...lostMeal, fightReply: [reply], fightHits: [1, 4500, 9600].map((ms) => ({ cmd: meal, ms: 6650 + ms })) }],
+    [`음식 무응답, 공격 응답 ${label} 중 피해`, { ...lostMeal, fightReply: [reply], fightHits: [{ cmd: spell, nth: 2, ms: 100 }, { cmd: spell, nth: 2, ms: 5000 }] }],
+    [`음식 무응답, 공격 응답 ${label} 뒤 대기 중 피해`, { ...lostMeal, fightReply: [reply], fightHits: [{ cmd: spell, nth: 2, ms: 6651 }] }],
+  ]),
+])
+  test(`카타 2층 전투에서 60% 아래가 되면 공격 없이 곧바로 도망가 회차를 끝낸다 (${name})`, () => {
+    const r = hungryFight({ witchHit: { at, hp: 2400, casts: 30 }, ...world });
+    const run = fled(r);
+    wentHome(r, run);
+  });
+
+test("카타 2층에서 첫 공격 응답이 없어도 60% 아래면 더 치지 않고 도망간다", () => {
+  const r = longFight({
+    witchHit: { at, hp: 2400, casts: 30 },
+    fightReply: [{ cmd: "귀신 쳐" }],
+    fightHits: [{ cmd: "귀신 쳐", ms: 500 }],
+  });
+  wentHome(r, fled(r));
+});
+
+test("카타 2층 이동을 막은 싸움에서 방 확인 응답이 없어도 60% 아래면 곧바로 도망간다", () => {
+  const r = go({
+    minutes: 40,
+    world: {
+      grabOnLeave: { [firstStop]: "레드리치" }, grabDrain: 2400,
+      fightReply: [{ cmd: "봐" }], fightHits: [{ cmd: "봐", ms: 500 }],
+    },
+  });
+  wentHome(r, fled(r));
+});
+
+for (const executed of [true, false])
+  test(`카타 2층에서 도망 응답을 놓치면 방을 보고 벗어날 때까지 다시 도망간다 (${executed ? "도망함" : "도망하지 못함"})`, () => {
+    const r = longFight({
+      witchHit: { at, hp: 2400, casts: 30 },
+      fightReply: [{ cmd: " 도망", executed }],
+      fightHits: [{ cmd: spell, ms: 100 }],
+    });
+    const run = fled(r);
+    wentHome(r, run);
+    assert.equal(run.after.slice(0, run.after.indexOf("경험치")).filter((cmd) => / 도망$/.test(cmd)).length, executed ? 1 : 2, run.sent);
+  });
+
+test("카타 2층에서 먼저 덤빈 몹이 있는 방에 60% 아래로 닿으면 싸우지 않고 도망가 회차를 끝낸다", () => {
+  const r = hurt({ witchHurtHp: 1700, ambush: [firstStop] });
+  const flee = r.sent.findIndex((cmd) => / 도망$/.test(cmd));
+  assert(flee > 0, r.out);
+  assert(isMove(r.sent[flee - 1]), r.sent.slice(flee - 5, flee + 1).join(","));
+  const way = r.sent.slice(flee, r.sent.indexOf("전산학과 오번", flee));
+  assert.deepEqual(way.filter((cmd) => attack.test(cmd) || cmd === "박카스 마셔"), [], way.join(","));
+  assert.match(r.memory.trial.result.reason, /^체력 저하 · 1700 < 1716$/, r.out);
+});
+
+test("카타 2층에서 체력 저하로 도망가면 박카스를 마시고 되돌아가지 않고 회차를 끝낸다", () => {
+  const r = longFight({ witchHit: { at, hp: 1700, casts: 8 } });
+  const from = r.sent.indexOf("귀신 쳐");
+  assert.match(r.sent[from + 1], / 도망$/, r.sent.slice(from, from + 8).join(","));
+  const way = r.sent.slice(from + 1, r.sent.indexOf("전산학과 오번", from));
+  assert.deepEqual(way.filter((cmd) => attack.test(cmd) || cmd === "박카스 마셔"), []);
+  assert.match(r.memory.trial.result.reason, /^체력 저하 · 1700 < 1716$/, r.out);
+  assert.equal(r.memory.trial.result.returned, "오번", r.out);
 });
 
 test("카타 2층 전투 중 음식이 가방에만 남아도 회차를 접지 않고 싸움 뒤에 꺼내 먹는다", () => {

@@ -352,6 +352,17 @@ export class MissingReply extends Error {
 }
 // The server answered, but the command did not do what was asked.
 export class CommandFailed extends Error {}
+// 보내기 직전이나 응답을 기다리는 사이에 체력이 최저 기준 아래로 떨어졌다. 응답 누락과 달리 삼키지
+// 않고 도망을 맡은 쪽까지 올린다. unsent면 명령을 보내지 않았다.
+class LowHp extends Error {}
+// alarm(출력)이 참이 되면 남은 시간을 기다리지 않는다. gap은 출력을 확인하는 간격이다.
+async function waitUnless(ms, alarm, gap = 200) {
+  if (!alarm) return wait(ms);
+  for (const until = Date.now() + ms; Date.now() < until; ) {
+    await wait(Math.min(gap, until - Date.now()));
+    if (alarm((await output()).text)) throw new LowHp("대기 중 체력 저하");
+  }
+}
 const queries = new Set(["봐", "소지품", "수련도", "점수", "경험치", "나 봐", "엑토스탭 봐"]);
 
 // 실서버는 몇 초 안에 들어온 세 번째 점수에 답하지 않았다. 1분마다 조회하는 웹 모노로그의
@@ -359,7 +370,7 @@ const queries = new Set(["봐", "소지품", "수련도", "점수", "경험치",
 // 2026-12-17 기록에서 약 6초 안의 세 번째는 빠졌고 약 9초 간격이면 답이 왔다.
 const queryWindowMs = 10_000;
 const asked = { 점수: [], 경험치: [] };
-async function paceQuery(cmd) {
+async function paceQuery(cmd, alarm) {
   if (!asked[cmd]) return;
   const { character } = await output();
   const times = [
@@ -368,7 +379,7 @@ async function paceQuery(cmd) {
   ]
     .filter((at) => Date.now() - at < queryWindowMs)
     .sort((a, b) => b - a);
-  if (times.length >= 2) await wait(times[1] + queryWindowMs - Date.now());
+  if (times.length >= 2) await waitUnless(times[1] + queryWindowMs - Date.now(), alarm);
   asked[cmd] = [...asked[cmd].slice(-1), Date.now()];
 }
 
@@ -379,22 +390,29 @@ export async function command(
   canRetry = false,
   notify = log,
   scriptToken,
+  alarm,
 ) {
-  await paceQuery(cmd);
+  await paceQuery(cmd, alarm);
   try {
-    return await sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken);
+    return await sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken, alarm);
   } catch (error) {
     if (!(error instanceof MissingReply) || !queries.has(cmd)) throw error;
     notify(cmd + " 응답 없음 · 한 번 재조회");
     if (error.other) log(cmd, "응답 대신 받은 출력", JSON.stringify(error.other));
-    await paceQuery(cmd);
-    return sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken);
+    await paceQuery(cmd, alarm);
+    return sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken, alarm);
   }
 }
 
-async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptToken) {
+async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptToken, alarm) {
   const prev = await output();
   guard(prev.character, gen, state);
+  const heed = (text, unsent) => {
+    if (alarm?.(text)) throw Object.assign(new LowHp(cmd + " 중단 · 체력 저하"), { unsent });
+  };
+  heed(prev.text, true);
+  // 식사와 음용의 전투 중 거절은 부른 쪽이 응답을 보고 넘긴다. 도망은 앞 명령의 늦은 거절이 섞일 수 있다.
+  const refusable = cmd === "박카스 마셔" || canRetry === "meal" || cmd.endsWith(" 도망");
   await api(target + "send", {
     text: cmd,
     scriptToken,
@@ -418,7 +436,10 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
       !/\n> (?!점수\n|경험치\n)/.test(added.split(echo)[0]),
       cmd + " 입력 변경",
     );
-    if (!added.includes(echo)) continue;
+    if (!added.includes(echo)) {
+      heed(now.text);
+      continue;
+    }
     // Local monitor echoes can split a server sentence between TCP chunks.
     const body = added
       .slice(added.indexOf(echo) + echo.length)
@@ -428,8 +449,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     other = body.trim().slice(0, 200);
     check(
       !/(?:^|\n)> (?!점수\n|경험치\n)/.test(body) &&
-        // "박카스 마셔"의 전투 중 거절은 drinkBakkas가 응답을 보고 넘긴다.
-        (cmd === "귀신 쳐" || cmd === "박카스 마셔" || canRetry === "meal" || !body.includes("싸우고 이짜")),
+        (cmd === "귀신 쳐" || refusable || !body.includes("싸우고 이짜")),
       cmd + " 중단",
     );
     refused(cmd, body);
@@ -437,7 +457,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
       throw Object.assign(new CommandFailed(cmd + " 중단"), {
         unknown: body.includes("모르는 명령"),
       });
-    if (cmd !== "박카스 마셔" && canRetry !== "meal" && body.includes("전투중엔")) {
+    if (!refusable && body.includes("전투중엔")) {
       check(
         canRetry &&
           /전투중엔 움직일\s*수 없습니다/.test(body) &&
@@ -455,6 +475,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
       )
         return { blocked: true };
     } else if (pattern.test(body)) return body;
+    heed(now.text);
   }
   // 늦은 응답을 기다릴 수 있게 보내기 전 출력을 함께 남긴다.
   const late = (error) => Object.assign(error, { before: prev.text });
@@ -480,17 +501,17 @@ function refused(cmd, body) {
 const lateWaitMs = 3 * 60_000;
 const roomCommand =
   /^(?:봐|동|서|남|북|나가는길|광장|땅속|위|서양이동|샛길|마녀촌|한국이동|숲|토굴|폐허수도원|돌문|아래)(?: 도망)?$/;
-async function lateReply(gen, cmd, pattern, canRetry, before, notify, scriptToken) {
+async function lateReply(gen, cmd, pattern, canRetry, before, notify, scriptToken, alarm) {
   const waiting = () => notify(cmd + " 응답 지연 · 다시 보내지 않고 결과 확인");
   waiting();
   const last = /물품의 무게[\s\S]*\[\d+,\d+,\d+\]/;
   try {
-    await sendOnce(gen, "소지품", last, false, "stopped", scriptToken);
+    await sendOnce(gen, "소지품", last, false, "stopped", scriptToken, alarm);
   } catch (error) {
     if (!(error instanceof MissingReply)) throw error;
     for (const until = Date.now() + lateWaitMs; ; ) {
       if (Date.now() > until) return null;
-      await wait(2000);
+      await waitUnless(2000, alarm);
       waiting();
       const now = await output();
       guard(now.character, gen, "stopped");
@@ -2045,19 +2066,42 @@ async function main() {
     phase = home ? "광장 복귀" : "확인 필요";
     status(trialSummary(trial));
   }
+  // 에이전트가 직접 도는 서쪽 회차에서 체력이 최저 기준 아래로 떨어졌는지 보는 한 곳이다. 보내기,
+  // 응답 대기, 쉬는 대기가 모두 이것으로 멈춘다. 싸우는 동안(fightWest)은 언제나 보고, 그 밖에는 체력이
+  // 기준 이상일 때만 본다(싸움 밖에서 체력이 떨어지면 맞은 것이다. 이미 낮으면 마시거나 돌아가는 중이다).
+  let fighting = false;
+  const lowHp = () => memory.trial.walkHp < memory.trial.minHp;
+  function lowAlarm(cmd = "") {
+    const { trial } = memory;
+    if (!trial?.witch || cmd.endsWith(" 도망")) return;
+    if (!fighting && (trial.stage !== "hunt" || lowHp())) return;
+    return (text) => {
+      readVitals(text.slice(-2048));
+      return lowHp();
+    };
+  }
+  // 싸움 밖의 쉬는 대기는 몇 분씩 이어져 1초마다만 본다.
+  const breathe = (ms) => waitUnless(ms, lowAlarm(), fighting ? 200 : 1000);
+  // 체력 저하로 도망간 회차는 회복해도 잇지 않는다.
+  function giveUp() {
+    const { trial } = memory;
+    trial.fled ??= `체력 저하 · ${trial.walkHp} < ${trial.minHp}`;
+    save(state, memory);
+  }
   const trialSend = (gen) => async (cmd, re, retry) => {
     // "meal"은 전투 중 식사다. 거절 응답을 feed가 보고 넘긴다.
     const fight = retry === "meal" ? retry : retry && "fight";
     const token = memory.agentStop;
-    if (!roomCommand.test(cmd)) return command(gen, cmd, re, fight, status, token);
+    const alarm = lowAlarm(cmd);
+    if (!roomCommand.test(cmd)) return command(gen, cmd, re, fight, status, token, alarm);
     try {
-      return await sendOnce(gen, cmd, re, fight, "stopped", token);
+      return await sendOnce(gen, cmd, re, fight, "stopped", token, alarm);
     } catch (error) {
       if (error.before === undefined) throw error;
-      const reply = await lateReply(gen, cmd, re, fight, error.before, status, token);
+      const reply = await lateReply(gen, cmd, re, fight, error.before, status, token, alarm);
       if (reply) return reply;
       if (cmd !== "봐") throw error;
-      return sendOnce(gen, cmd, re, fight, "stopped", token);
+      return sendOnce(gen, cmd, re, fight, "stopped", token, alarm);
     }
   };
   function trialPath() {
@@ -2152,7 +2196,7 @@ async function main() {
     const token = memory.agentStop;
     let { text: seen } = await output();
     const tools = {
-      pause: wait,
+      pause: breathe,
       tell: status,
       ask: async () => readVitals(await send("봐", prompt)),
       async read() {
@@ -2178,7 +2222,7 @@ async function main() {
         trial.fights++;
         status("쉬는 중 전투 · 멸겁화로 대응");
         const last = await fightWest(send, lapStop, "멸겁화", nestFightMs);
-        if (trial.cata2 && inward) await escapeLowHp(send, last);
+        if (trial.witch && inward) await escapeLowHp(send, last);
         ({ text: seen } = await output());
         if (trial.walkHp < trial.minHp) return;
         continue;
@@ -2196,7 +2240,8 @@ async function main() {
     const keyOf = trial.witch ? witchMap.roomKeyOf : roomKey;
     if (trial.witch && re === prompt) re = witchMap.arrival;
     // 폐허수도원·카타 1층에서 가스트 같은 공격 금지 대상에게 붙잡히면 치지 않고 가려던 쪽으로 도망간다.
-    const flee = Symbol("flee");
+    const leave = Symbol("leave");
+    const low = () => !!trial.witch && lowHp();
     const shunnedHere = async () =>
       !!trial.witch && !!westOf(trial).careful &&
       westOf(trial).shunned(await send("봐", witchMap.arrival)).length > 0;
@@ -2218,7 +2263,7 @@ async function main() {
           teleport ? witchMap.moved : re,
           from,
           async (dir, n) => {
-            if (await shunnedHere()) throw flee;
+            if (low() || (await shunnedHere())) throw leave;
             trial.fights++;
             status(dir + " 이동 중 전투 · 멸겁화로 대응 " + n);
             // 사용자로 센 방을 떠나다 덤벼든 것은 그 방의 몹이다.
@@ -2228,15 +2273,15 @@ async function main() {
               trial.crowdedAt = null;
               status("사용자로 본 대상이 먼저 덤빈 몹 · 사용자 겹침에서 뺌");
             }
-            const low = () => !!trial.witch && trial.walkHp < trial.minHp;
             const last = await fightWest(send, low);
-            if (low() && !/싸움이 끝났습니다|공격하나요/.test(last)) throw flee;
+            if (low() && !fightEnded.test(last)) throw leave;
           },
           keyOf,
         ).catch(async (error) => {
-          if (error !== flee) throw error;
+          if (error !== leave) throw error;
           status(cmd + "쪽으로 도망 · 공격 금지 대상은 치지 않고 체력이 낮으면 싸우지 않음");
-          const fled = await slipAway(send, cmd, witchMap.arrival);
+          if (trial.stage === "hunt" && low()) giveUp();
+          const fled = await flee(send, cmd, from);
           if (!fled) throw new StayedPut(cmd + "쪽으로 도망 실패");
           return fled;
         });
@@ -2524,7 +2569,7 @@ async function main() {
     trial.hungry = false;
     // 실서버는 7초 안의 세 번째 점수에 답하지 않아 점수 사이를 띄운다.
     const fullness = async (gap) => {
-      if (gap) await wait(4000);
+      if (gap) await breathe(4000);
       return Number(fullnessSign.exec(await send("점수", fullnessSign))?.[1]);
     };
     try {
@@ -2682,7 +2727,7 @@ async function main() {
   async function waitMp() {
     const { trial } = memory;
     trial.mpWaitMs = (trial.mpWaitMs ?? 0) + 15_000;
-    await wait(15_000);
+    await breathe(15_000);
   }
   // 정신력이 모자라 기술이 연달아 거절되면 먹고 기다린다.
   async function shortOfMp(send) {
@@ -2694,11 +2739,24 @@ async function main() {
   }
   // 사냥 중의 전투. 정신력이 모자라면 shortOfMp로 넘긴다.
   const brawl = (send, limit = stallLimitMs, stop = () => false, spell = "멸겁화") =>
-    fightOff(send, wait, limit, stop, spell, memory.trial && (() => shortOfMp(send)));
+    fightOff(send, breathe, limit, stop, spell, memory.trial && (() => shortOfMp(send)));
   const fightEnded = /공격하나요|싸움이 끝났습니다/;
   // 실서버는 정신력이 차도 상태 줄을 보내지 않아 대개 끝까지 기다린 뒤 다시 쳐 본다.
   const combatMpWaitMs = 5000;
-  async function fightWest(send, stop, spell = "멸겁화", limit = stallLimitMs) {
+  // 체력이 최저 기준 아래로 떨어지면 응답을 기다리던 중이어도 끝내고 빈 응답을 돌려준다. 싸움이
+  // 끝난 것은 응답 원문(fightEnded)으로만 알 수 있다.
+  async function fightWest(...args) {
+    fighting = true;
+    try {
+      return await fightUntilLow(...args);
+    } catch (error) {
+      if (!(error instanceof LowHp)) throw error;
+      return "";
+    } finally {
+      fighting = false;
+    }
+  }
+  async function fightUntilLow(send, stop, spell = "멸겁화", limit = stallLimitMs) {
     const { trial } = memory;
     const inCata2 = trial.cata2 && trial.stage !== "return" && trial.path.rooms.length > cata2Site.gate;
     if (!inCata2) {
@@ -2720,7 +2778,8 @@ async function main() {
         if (/정신력이\s*모자라/.test(reply)) short++;
         return reply;
       } catch (error) {
-        unanswered++;
+        if (error.unsent) casts--;
+        else unanswered++;
         throw error;
       } finally {
         lowestMp = Math.min(lowestMp, trial.mp);
@@ -2728,7 +2787,7 @@ async function main() {
     };
     try {
       // 정신력 부족은 아래에서 모두 다루므로 shortOfMp(60% 확인 없는 식사와 대기)는 넘기지 않는다.
-      const last = await fightOff(cast, wait, limit, stop, spell, undefined, async (reply) => {
+      const last = await fightOff(cast, breathe, limit, stop, spell, undefined, async (reply) => {
         const mp = trial.mp;
         await drinkBakkas(send, healRatio, true);
         // 배고프면 자연 회복이 절반이라 정신력 부족을 기다리지 않고 먹는다.
@@ -2740,7 +2799,7 @@ async function main() {
         // 원본 카타 2층은 회복 아이템을 지정하지 않고 자연 회복을 기다린다.
         const began = Date.now();
         while (!stop() && trial.mp <= mp && Date.now() - began < combatMpWaitMs) {
-          await wait(350);
+          await wait(Math.min(350, combatMpWaitMs - (Date.now() - began)));
           await recordLapOutput();
           lowestMp = Math.min(lowestMp, trial.mp);
         }
@@ -2836,25 +2895,50 @@ async function main() {
       await drinkBakkas(send);
     await escapeLowHp(send, last);
   }
+  // slipAway와 같되 도망 응답을 놓치면 방을 다시 본다. from과 다른 방이거나 싸우는 중이 아니라고
+  // 하면 이미 벗어난 것이다. 아니면 다시 도망간다.
+  function flee(send, dir, from) {
+    let lost = false;
+    const attempt = async (...args) => {
+      const reply = await send(...args).catch((error) => {
+        if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+        lost = true;
+      });
+      const calm = typeof reply === "string" && reply.includes("무서워서 도망");
+      if (!lost || (reply !== undefined && !calm)) return reply;
+      const look = await send("봐", witchMap.arrival).catch((error) => {
+        if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+      });
+      if (look && (calm || (from && witchMap.roomKeyOf(look) !== from))) return look;
+    };
+    return slipAway(attempt, dir, witchMap.arrival);
+  }
   // 싸우다 체력이 최저 기준 아래로 떨어졌다. 공격만 멈추면 몹이 계속 때리므로(2026-12-19 전산학과
   // 2회차 874/2,860) 지나온 방으로 도망가고, 도망가지 못하면 싸움을 끝낸다. 그 뒤 회차를 멈추고
   // 걸어서나 오번으로 돌아온다.
-  async function escapeLowHp(send, last) {
+  // last가 비었으면 응답을 놓친 것이지 싸움이 끝난 것이 아니다.
+  async function escapeLowHp(send, last = "") {
     const { trial } = memory;
-    if (!(trial.walkHp < trial.minHp) || !last || /싸움이 끝났습니다|공격하나요/.test(last)) return;
+    if (trial.dead || !lowHp() || fightEnded.test(last)) return;
+    giveUp();
     const rooms = trial.path?.rooms ?? [];
-    const back = rooms.length > 1 && reverse[rooms.at(-1).dir];
-    if (back && ["동", "서", "남", "북"].includes(back)) {
-      status(`체력 저하 · ${trial.walkHp} < ${trial.minHp} · 지나온 방으로 도망`);
-      const reply = await slipAway(send, back, witchMap.arrival);
-      if (reply) {
-        readVitals(reply);
-        rooms.pop();
-        trial.path.pending = null;
-        watchedLap = undefined;
-        save(state, memory);
-        return;
+    const pending = trial.path?.pending?.dir;
+    // 이동 응답을 기다리다 떨어졌으면 옮겼는지 모른다. 가려던 쪽, 그 출구가 없으면 온 쪽으로 간다.
+    const ways = pending ? [pending, reverse[pending]] : [rooms.length > 1 && reverse[rooms.at(-1).dir]];
+    for (const way of ways.filter((dir) => ["동", "서", "남", "북"].includes(dir))) {
+      status(`체력 저하 · ${trial.walkHp} < ${trial.minHp} · ${pending ? way + "쪽으로" : "지나온 방으로"} 도망`);
+      let reply;
+      try {
+        reply = await flee(send, way, pending ? null : rooms.at(-1).key);
+      } catch (error) {
+        if (!(error instanceof StayedPut)) throw error;
       }
+      if (!reply) continue;
+      readVitals(reply);
+      if (!pending) rooms.pop();
+      watchedLap = undefined;
+      save(state, memory);
+      return;
     }
     status(`체력 저하 · ${trial.walkHp} < ${trial.minHp} · 도망가지 못해 싸움을 끝냄`);
     await brawl(send);
@@ -2863,13 +2947,7 @@ async function main() {
   // 묶음을 다 옮긴 방(118방)에서만 몹을 찾는다. 다른 방에서는 먼저 덤빈 몹만 상대한다.
   // 다음 방으로 바로 이어 가도 되면 true다.
   async function stepWitch(c, text) {
-    const { trial } = memory;
-    const west = westOf(trial);
-    const path = trialPath();
-    const s = c.gameStatus?.latest;
-    const measured =
-      c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
-    const raw = trialSend(trial.gen);
+    const raw = trialSend(memory.trial.gen);
     const send = async (...args) => {
       try {
         return await raw(...args);
@@ -2877,8 +2955,27 @@ async function main() {
         await recordLapOutput();
       }
     };
+    try {
+      return await stepWitchRoom(c, text, send);
+    } catch (error) {
+      if (!(error instanceof LowHp)) throw error;
+      // 싸움 밖의 명령이나 대기 중에 맞아 떨어졌다.
+      await escapeLowHp(send);
+      return true;
+    }
+  }
+  async function stepWitchRoom(c, text, send) {
+    const { trial } = memory;
+    const west = westOf(trial);
+    const path = trialPath();
+    const s = c.gameStatus?.latest;
+    const measured =
+      c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
+    if (trial.fled && !atClinic(text)) return turnBack(trial.fled);
     if (west.bakkas && !atClinic(text) && !nestRoom?.attacked && trial.walkHp > 0 && trial.path?.rooms.length > west.west)
       await drinkBakkas(send);
+    // 먼저 덤빈 몹이 있는 채로 낮으면 돌아가기 전에 싸움에서 벗어난다.
+    if (!atClinic(text) && lowHp() && (nestRoom?.attacked || trial.bakkasFight)) throw new LowHp("싸우는 중 체력 저하");
     const halt = atClinic(text)
       ? "치료소 이동 감지"
       : !(trial.hunt ? west.hunt : west.no)
@@ -3041,6 +3138,7 @@ async function main() {
       nestRoom = witchRoom(roomReplied);
       return witchMoved(path, n);
     } catch (error) {
+      if (error instanceof LowHp) throw error;
       // 이동력이 없어 움직이지 않았다(거절 응답). 그 자리에서 쉬고 같은 이동을 다시 한다.
       if (error.tired && !path.pending)
         try {
@@ -3050,12 +3148,14 @@ async function main() {
           await catchBreath(send, westMinMovement(trial.maxMovement));
           return true;
         } catch (rest) {
+          if (rest instanceof LowHp) throw rest;
           return turnBack(rest.message);
         }
       // 이동 응답을 확인하지 못했다. 현재 방을 다시 보고 지나온 방이면 다시, 다음 방이면 이어 간다.
       if (path.pending?.kind === "go" && !(error instanceof StayedPut) && trial.tries < 3) {
         trial.tries++;
         const moved = await relocateWitch(send, path, error).catch((lost) => {
+          if (lost instanceof LowHp) throw lost;
           status("위치 복구 실패 · " + lost.message);
           return null;
         });
@@ -3093,7 +3193,7 @@ async function main() {
     const n = path.rooms.length - 1;
     const { dir } = path.pending;
     status(error.message + " · 현재 방을 다시 보고 위치 복구");
-    await wait(3000);
+    await breathe(3000);
     const look = await send("봐", witchMap.arrival);
     const key = witchMap.roomKeyOf(look);
     if (!key) return null;

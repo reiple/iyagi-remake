@@ -67,6 +67,11 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   배고픔: starve { at } 둥지 안 이 이동에서 포만감 0, 정신력 100이 되고 먹기 전까지 정신력이
 //     차지 않으며 멸겁화는 "정신력이 모자라"로 거절된다. doubleBag { 음식: 개수 } 더블백에 든 음식.
 //     foodSize: 닭고기·개떡 하나의 포만감(기본 10).
+//   오래 버티는 싸움(witchHit)이나 붙잡힌 싸움(grabOnLeave)이 시작된 뒤의 피해와 응답. cmd는 명령의 끝부분, nth는 그 뒤 몇 번째 전송인지다(기본 1).
+//     fightHits [{ cmd, nth, ms, hit }]: 그 전송 ms 뒤에 싸우는 중이면 hit만큼 맞고 상태 줄이 온다.
+//       타이머로 예약하며 실제로 맞은 시각과 체력을 결과의 damage에 남긴다.
+//     fightReply [{ cmd, nth, ms, executed }]: 그 전송의 응답이 ms 뒤에 온다. ms가 없으면 오지 않고,
+//       executed가 false면 실행도 되지 않는다.
 export function build({
   brokenRoad,
   strangeEnd,
@@ -781,7 +786,6 @@ export function world(options = {}, saved) {
       if (options.fightHunger && state.witchHitDone && !state.fightHungry) {
         state.fightHungry = true;
         state.fullness = 30;
-        state.hungerStart = Date.now();
         // fightBagEmpty: 싸우는 사이에 소지품의 음식이 떨어져 더블백에만 남는다.
         if (options.fightBagEmpty) Object.assign(state, { bag: 0, food: {} });
         return cast() + "당신은 배가 고파 힘이 나지 않습니다.\n";
@@ -935,7 +939,6 @@ export function world(options = {}, saved) {
       if (options.mealCombat?.silent && /먹어$/.test(cmd) && state.fighting) return "";
       // fightNoScore: 싸우는 중의 점수에 응답이 없다.
       if (options.fightNoScore && cmd === "점수" && state.fighting) return "";
-      if (options.fightHits && / 도망$/.test(cmd)) console.log("FLEE " + Date.now());
       // bakkasCombat.silent: 싸우는 중의 음용에 아무 응답이 없다.
       if (cmd === "박카스 마셔" && state.fighting && options.bakkasCombat?.silent) return "";
       if (cmd === "박카스 마셔" && state.fighting && options.bakkasCombat?.reply === reply.trim())
@@ -1008,6 +1011,7 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
       room: state.at,
       runs,
       timeline,
+      damage,
       saved: {
         game: state,
         file,
@@ -1090,6 +1094,24 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
   }
   // 보낸 명령과 시각. 전송 간격을 확인할 때 쓴다.
   const timeline = [];
+  // 싸움 중 피해가 실제로 들어온 시각과 남은 체력.
+  const damage = [];
+  const fightSends = [];
+  const nthSend = ({ cmd, nth = 1 }) =>
+    fightSends.at(-1).endsWith(cmd) && fightSends.filter((x) => x.endsWith(cmd)).length === nth;
+  function fightSend(cmd) {
+    const opening = cmd === "귀신 쳐" && state.witchSteps >= scenario.world?.witchHit?.at;
+    if (!state.witchHitDone && !state.grabbed && !opening) return;
+    fightSends.push(cmd);
+    for (const { ms, hit = 700 } of (scenario.world?.fightHits ?? []).filter(nthSend))
+      setTimeout(() => {
+        if (!state.fighting) return;
+        state.hp -= hit;
+        damage.push([now(), state.hp]);
+        add(`\n리치의 공격!\n[${state.hp},${state.mp},${state.movement}] \n`);
+      }, ms);
+    return (scenario.world?.fightReply ?? []).find(nthSend);
+  }
   let visit = 0,
     missed = false,
     muted = 0,
@@ -1157,15 +1179,6 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     const hunger = 400_000 / (scenario.hunger ?? 1);
     for (; now() - hungry >= hunger; hungry += hunger)
       state.fullness = Math.max(0, state.fullness - 1);
-    // fightHits: 허기 문구 뒤 이 시각(ms)들에 400씩 맞는다. 60% 아래가 된 시각을 남긴다.
-    const hits = scenario.world?.fightHits;
-    if (hits && state.fighting && state.hungerStart !== undefined &&
-      now() - state.hungerStart >= hits[state.hitCount ?? 0]) {
-      state.hitCount = (state.hitCount ?? 0) + 1;
-      if (state.hp >= 1716 && state.hp - 400 < 1716) console.log("CROSS " + now());
-      state.hp -= 400;
-      add(`\n리치의 공격!\n[${state.hp},${state.mp},${state.movement}] \n`);
-    }
     if (state.fightMpAt && !state.fightMpRecovered) {
       if (now() - state.fightMpAt >= scenario.world.fightMp) {
         state.fightMpRecovered = true;
@@ -1303,6 +1316,22 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     if (ignored(body.text)) {
       state.sent.push(body.text);
       add(scenario.chatter ?? "");
+      return Response.json({ ok: true });
+    }
+    const fault = fightSend(body.text);
+    if (fault) {
+      // 늦은 응답은 그때의 체력으로 온다. 그사이 싸움에서 벗어났으면 오지 않는다.
+      if (fault.ms !== undefined)
+        setTimeout(() => {
+          if (!state.fighting) return;
+          add(game.reply(body.text));
+          state.sent.pop();
+        }, fault.ms);
+      else if (fault.executed !== false) {
+        game.reply(body.text);
+        state.sent.pop();
+      }
+      state.sent.push(body.text);
       return Response.json({ ok: true });
     }
     const reply = game.reply(body.text);
