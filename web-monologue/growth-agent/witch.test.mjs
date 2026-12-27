@@ -292,10 +292,11 @@ test("시험: 서양이동으로 가서 118방을 돌고 오번으로 광장에 
   assert.equal(count(trip(r), "삼매신수"), 118);
   assert.equal(count(trip(r), "멸겁화"), 0);
   assert.equal(count(r.sent, "전산학과 오번"), 1);
-  // 십이지번을 소지품에서 확인하고 떠났다. 소지품에 먹을 것이 없어 더블백도 확인했다(이 캐릭터는
-  // 더블백이 없다). 광장에서는 착용이 거절되므로 서양이동 뒤 숲속의 공터에서 입었다.
-  const start = depart(r.sent);
-  assert.deepEqual(r.sent.slice(start, start + 2), ["소지품", "더블백 속봐"]);
+  // 소지품에 먹을 것이 없어 더블백을 확인하고(이 캐릭터는 더블백이 없다) 식당가에서 채운 뒤 떠났다.
+  // 광장에서는 착용이 거절되므로 서양이동 뒤 숲속의 공터에서 입었다.
+  const stocked = r.sent.slice(0, depart(r.sent));
+  assert(stocked.indexOf("더블백 속봐") < stocked.indexOf("불갈비 구입"), stocked.join(","));
+  assert.equal(count(stocked, "불갈비 구입"), 25);
   const west = r.sent.indexOf("서양이동");
   assert.equal(r.sent.indexOf("십이지번 착용"), west + 2, r.sent.slice(west, west + 5).join(","));
   assert.equal(r.memory.banner.state, "착용함");

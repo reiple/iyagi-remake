@@ -27,7 +27,9 @@ export const mobs = [
   ]),
 ];
 // 임무 2-x의 NPC.
-export const passBy = [...ruinMap.passBy, "길리틴", "크리스티", "게르헨", "클렘펠러", "여자귀신"];
+export const passBy = [...ruinMap.passBy, "길리틴", "크리스티", "게르헨", "클렘펠러", "여자귀신",
+  // "죽고서도 안식을 얻지 못한 …이 서 있다." NPC로 가정해 치지 않고 지나간다(실서버 확인 전).
+  "니진스키", "오토", "실비아"];
 // 가디너는 원본의 제외몹목록이다.
 export const avoid = ["가디너", ...ruinMap.avoid];
 export const shunned = (text = "") =>

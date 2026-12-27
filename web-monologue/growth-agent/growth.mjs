@@ -22,6 +22,7 @@ import {
   witch,
   ruin,
   cata1,
+  cata2,
   zone,
   fileOf,
   lapMark,
@@ -89,6 +90,7 @@ import * as nestMap from "./nest-map.mjs";
 import * as witchMap from "./witch-map.mjs";
 import * as ruinMap from "./ruin-map.mjs";
 import * as cata1Map from "./cata1-map.mjs";
+import * as cata2Map from "./cata2-map.mjs";
 import {
   attackedBy,
   clearRoom,
@@ -426,7 +428,8 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     other = body.trim().slice(0, 200);
     check(
       !/(?:^|\n)> (?!점수\n|경험치\n)/.test(body) &&
-        (cmd === "귀신 쳐" || !body.includes("싸우고 이짜")),
+        // "박카스 마셔"의 전투 중 거절은 drinkBakkas가 응답을 보고 넘긴다.
+        (cmd === "귀신 쳐" || cmd === "박카스 마셔" || !body.includes("싸우고 이짜")),
       cmd + " 중단",
     );
     refused(cmd, body);
@@ -476,7 +479,7 @@ function refused(cmd, body) {
 // 이렇게 하면 늦은 응답이 다음 이동의 응답으로 잘못 읽히지도 않는다. 확인하지 못하면 null이다.
 const lateWaitMs = 3 * 60_000;
 const roomCommand =
-  /^(?:봐|동|서|남|북|나가는길|광장|땅속|위|서양이동|샛길|마녀촌|한국이동|숲|토굴|폐허수도원|돌문)(?: 도망)?$/;
+  /^(?:봐|동|서|남|북|나가는길|광장|땅속|위|서양이동|샛길|마녀촌|한국이동|숲|토굴|폐허수도원|돌문|아래)(?: 도망)?$/;
 async function lateReply(gen, cmd, pattern, canRetry, before, notify, scriptToken) {
   const waiting = () => notify(cmd + " 응답 지연 · 다시 보내지 않고 결과 확인");
   waiting();
@@ -562,6 +565,11 @@ export function trainingPlace(text, places) {
   if (has("승강기", "카톨릭학원")) return "3층";
   if (room.exits.join() === "밖" && /^[^:\n]*입출금기/m.test(text)) return "은행";
   if (has("승강기", "은행")) return "3층 서쪽";
+  if (has("식당가")) return "식당 앞";
+  if (has("클래식카페")) return "상가";
+  if (room.exits.join() === "밖" && /^\s*(?:<<\s*)?클래식카페\s*(?:>>)?\s*$/m.test(text)) return "클래식카페";
+  if (has("한식집")) return "식당가";
+  if (room.exits.join() === "밖" && /^\s*(?:<<\s*)?한\s*식\s*집\s*(?:>>)?\s*$/m.test(text)) return "한식집";
   const known = room.title
     ? Object.keys(homeward).filter((x) => places?.[x] === room.key)
     : [];
@@ -652,6 +660,16 @@ homeward["3층 서쪽"] = [["동", thirdFloor, "3층"], ...toSquare];
 homeward.은행 = [["밖", bankHall, "3층 서쪽"], ...homeward["3층 서쪽"]];
 homeward["3층 동쪽"] = [["서", thirdFloor, "3층"], ...toSquare];
 homeward.성구점 = [["밖", shopHall, "3층 동쪽"], ...homeward["3층 동쪽"]];
+const dinerFront = /갈수 있는 곳은 .*식당가/;
+const dinerStreet = /갈수 있는 곳은 .*한식집/;
+const dinerRoom = /(?:<<\s*한\s*식\s*집\s*>>|^\s*한식집\s*$)[\s\S]*갈수 있는 곳은 .*밖/m;
+const toDiner = [["동", dinerFront], ["식당가", dinerStreet], ["한식집", dinerRoom]];
+const fromDiner = [["밖", dinerStreet], ["북", dinerFront], ["서", square]];
+homeward["식당 앞"] = [["서", square, "광장"]];
+homeward.식당가 = [["북", dinerFront, "식당 앞"], ...homeward["식당 앞"]];
+homeward.한식집 = [["밖", dinerStreet, "식당가"], ...homeward.식당가];
+homeward.상가 = [["서", /갈수 있는 곳은 식당가/, "식당 앞"], ...homeward["식당 앞"]];
+homeward.클래식카페 = [["밖", /갈수 있는 곳은 승강기 클래식카페/, "상가"], ...homeward.상가];
 
 // 십이지번을 살 때 남겨 둘 소지품 무게와 부피. 십이지번의 무게는 확인하지 못했다.
 export const bannerRoom = 10000;
@@ -778,14 +796,7 @@ async function eatAtSquare(send, walk, observe, enough = 31) {
     }
   }
   if (shopping) {
-    await walk([
-      ["동", /갈수 있는 곳은 .*식당가/],
-      ["식당가", /갈수 있는 곳은 .*한식집/],
-      [
-        "한식집",
-        /(?:<<\s*한\s*식\s*집\s*>>|^\s*한식집\s*$)[\s\S]*갈수 있는 곳은 .*밖/m,
-      ],
-    ]);
+    await walk(toDiner);
     await once("불갈비 구입");
     check((await supplies()).includes("불갈비"), "불갈비 구입 미확인");
   }
@@ -794,11 +805,7 @@ async function eatAtSquare(send, walk, observe, enough = 31) {
   check(after > before, "불갈비 식사 후 포만감 증가 미확인");
   observe({ meal: after });
   if (shopping)
-    await walk([
-      ["밖", /갈수 있는 곳은 .*한식집/],
-      ["북", /갈수 있는 곳은 .*식당가/],
-      ["서", square],
-    ]);
+    await walk(fromDiner);
   check(!lowFullness(after), "식사 후에도 포만감 낮음");
 }
 
@@ -964,6 +971,29 @@ export async function withdrawAtBank(send, walk, need, coins, limit, observe = (
   return coins;
 }
 
+export const hungerSign = /배가\s*너무\s*고파서|배가\s*고파\s*힘이|굶주린\s*나머지|허리가\s*휠/;
+// 허기 1단계. 서양 사냥터에서만 먹을지 확인한다(둥지·산촌은 이 문구로 회차를 접지 않는다).
+export const firstHunger = /조금씩\s*허기가/;
+const cafeStreet = /갈수 있는 곳은 승강기 클래식카페/;
+// 방 이름 줄의 모양(<< >> 여부)에 기대지 않는다.
+const cafeRoom = /클래식\s*카페[\s\S]*갈수 있는 곳은 .*밖/;
+const eastOfSquare = /갈수 있는 곳은 식당가/;
+// 광장에서 클래식카페에 다녀와 박카스 100개(10,000동전)를 산다. 구입이 확인되지 않으면 광장에
+// 돌아온 뒤 그 오류를 돌려준다. 걷기 실패는 그대로 던진다.
+export async function buyBakkas(send, walk) {
+  await walk([["동", eastOfSquare], ["동", cafeStreet], ["클래식카페", cafeRoom]]);
+  let failed;
+  try {
+    await send("박카스 100", /박카스 100개를 주었습니다/);
+    const bag = await send("소지품", /물품의 무게/);
+    check(Number(/(\d+)개의 박카스/.exec(bag)?.[1]) >= 100, "박카스 구입 미확인");
+  } catch (error) {
+    failed = error;
+  }
+  await walk([["밖", cafeStreet], ["서", eastOfSquare], ["서", square]]);
+  return failed;
+}
+
 export async function prepareAtClinic(send, observe) {
   const bag = () => send("소지품", /물품의 무게/);
   const count = (inventory, name) =>
@@ -1008,20 +1038,8 @@ export async function prepareAtClinic(send, observe) {
   await eatAtSquare(send, walk, observe);
   inventory = await bag();
   if (!count(inventory, "박카스")) {
-    const east = /갈수 있는 곳은 식당가/;
-    const shops = /갈수 있는 곳은 승강기 클래식카페/;
-    await walk([
-      ["동", east],
-      ["동", shops],
-      ["클래식카페", /클래식카페\s*\n[\s\S]*갈수 있는 곳은 밖/],
-    ]);
-    await send("박카스 100", /박카스 100개를 주었습니다/);
-    check(count(await bag(), "박카스") >= 100, "박카스 구입 미확인");
-    await walk([
-      ["밖", shops],
-      ["서", east],
-      ["서", square],
-    ]);
+    const failed = await buyBakkas(send, walk);
+    if (failed) throw failed;
   }
   stats = await current();
   if (stats.hp.current < stats.hp.max * 0.8 || stats.movement.current < 100) {
@@ -1525,27 +1543,32 @@ async function main() {
   const threshold = Number(process.env.MIN_XP ?? 50000);
   check(Number.isSafeInteger(threshold) && threshold > 0, "MIN_XP 설정 오류");
   const active = process.env.ACTIVE === "1";
-  const trialNo = settingNumber("GRAVEYARD_TRIAL", process.env.GRAVEYARD_TRIAL);
-  const huntNo = settingNumber("GRAVEYARD_HUNT", process.env.GRAVEYARD_HUNT);
+  // CATA2_HUNT를 켜면 묘지·벌레둥지를 포함한 이전 사냥터 설정을 모두 끈다(산촌은 topHunt가 막는다).
+  const cata2Hunt = settingNumber("CATA2_HUNT", process.env.CATA2_HUNT);
+  const earlier = (name) => (cata2Hunt ? 0 : settingNumber(name, process.env[name]));
+  const trialNo = earlier("GRAVEYARD_TRIAL");
+  const huntNo = earlier("GRAVEYARD_HUNT");
   // 묘지 회차 사이에 벌레둥지를 들른다. 켜면 NEST_TRIAL 시험은 하지 않는다.
-  const nestHunt = settingNumber("NEST_HUNT", process.env.NEST_HUNT) > 0;
-  const nestNo = nestHunt ? 0 : settingNumber("NEST_TRIAL", process.env.NEST_TRIAL);
+  const nestHunt = earlier("NEST_HUNT") > 0;
+  const nestNo = nestHunt ? 0 : earlier("NEST_TRIAL");
   // 마녀촌 한 바퀴 시험(번호마다 한 번)과 주 사냥터. 주 사냥터는 시험으로 완주와 광장 복귀를
   // 확인한 뒤에만 쓰며, 켜져 있으면 묘지 회차 대신 마녀촌 회차를 돈다.
   // 폐허수도원(RUIN_TRIAL·RUIN_HUNT)은 같은 규칙이다. RUIN_HUNT를 켜면 마녀촌을 포함한 이전
   // 사냥터에는 가지 않으므로 마녀촌 설정은 끈다.
   // 카타 1층(CATA1_TRIAL·CATA1_HUNT)도 같다. CATA1_HUNT를 켜면 폐허수도원 설정까지 끈다.
-  const cata1No = settingNumber("CATA1_TRIAL", process.env.CATA1_TRIAL);
-  const cata1Hunt = settingNumber("CATA1_HUNT", process.env.CATA1_HUNT);
-  const ruinNo = cata1Hunt ? 0 : settingNumber("RUIN_TRIAL", process.env.RUIN_TRIAL);
-  const ruinHunt = cata1Hunt ? 0 : settingNumber("RUIN_HUNT", process.env.RUIN_HUNT);
+  // 카타 2층(CATA2_TRIAL·CATA2_HUNT)도 같다. 시험만 켜면 시험을 마친 뒤 하던 주 사냥을 잇는다.
+  const cata2No = settingNumber("CATA2_TRIAL", process.env.CATA2_TRIAL);
+  const cata1No = earlier("CATA1_TRIAL");
+  const cata1Hunt = earlier("CATA1_HUNT");
+  const ruinNo = cata1Hunt ? 0 : earlier("RUIN_TRIAL");
+  const ruinHunt = cata1Hunt ? 0 : earlier("RUIN_HUNT");
   // 이 주 사냥터가 켜져 있으면 완주 전이거나 중지돼도 이전 사냥터에 가지 않는다.
-  const topHunt = cata1Hunt || ruinHunt;
-  const witchNo = topHunt ? 0 : settingNumber("WITCH_TRIAL", process.env.WITCH_TRIAL);
-  const witchHunt = topHunt ? 0 : settingNumber("WITCH_HUNT", process.env.WITCH_HUNT);
+  const topHunt = cata2Hunt || cata1Hunt || ruinHunt;
+  const witchNo = topHunt ? 0 : earlier("WITCH_TRIAL");
+  const witchHunt = topHunt ? 0 : earlier("WITCH_HUNT");
   // 광장에 다녀올 때마다 임무·십이지번·수련도를 보는 주 사냥.
   const westHunt = witchHunt || topHunt;
-  const westOn = !!(witchNo || ruinNo || cata1No || westHunt);
+  const westOn = !!(witchNo || ruinNo || cata1No || cata2No || westHunt);
   // 강한 캐릭터용(NEST_MAIN=1). 산촌·묘지 없이 마녀촌 완주를 확인하기 전까지 벌레둥지를 주
   // 사냥터로 돈다. 혼잣말은 실행하지 않고, 지정해 둔 벌레둥지 혼잣말은 대상 확인에만 쓴다.
   const nestMain = settingNumber("NEST_MAIN", process.env.NEST_MAIN) > 0;
@@ -1597,7 +1620,8 @@ async function main() {
   const coven = (memory.witch ??= {});
   const abbey = (memory.ruin ??= {});
   const crypt = (memory.cata1 ??= {});
-  for (const [book, hunt] of [[coven, witchHunt], [abbey, ruinHunt], [crypt, cata1Hunt]]) {
+  const depths = (memory.cata2 ??= {});
+  for (const [book, hunt] of [[coven, witchHunt], [abbey, ruinHunt], [crypt, cata1Hunt], [depths, cata2Hunt]]) {
     book.keys ??= {};
     // 공백과 탭을 맞추기 전에 남긴 방 이름도 같은 모양으로 바꾼다.
     for (const n of Object.keys(book.keys)) book.keys[n] = witchMap.tidy(book.keys[n]);
@@ -1622,7 +1646,7 @@ async function main() {
     script: nest,
     book: den,
   };
-  // WITCH_START_DELAY·RUIN_START_DELAY·CATA1_START_DELAY(분, 기본 0): 여러 캐릭터가 같은 길을 겹쳐 돌지 않게,
+  // WITCH_START_DELAY·RUIN_START_DELAY·CATA1_START_DELAY·CATA2_START_DELAY(분, 기본 0): 여러 캐릭터가 같은 길을 겹쳐 돌지 않게,
   // 에이전트를 켠 뒤 첫 출발을 이만큼 늦춘다. 회차 길이가 비슷해 한 번 엇갈리면 한동안 떨어져 돈다.
   const delayOf = (name) => settingNumber(name, process.env[name]) * 60_000;
   const witchSite = {
@@ -1643,12 +1667,19 @@ async function main() {
     mobNames: cata1Map.mobList(process.env.CATA1_MOBS ?? ""),
     careful: true,
   };
+  const cata2Site = {
+    ...cata2Map, key: "cata2", name: "카타 2층", script: cata2, book: depths,
+    no: cata2No, hunt: cata2Hunt, delayMs: delayOf("CATA2_START_DELAY"),
+    mobNames: cata2Map.mobList(process.env.CATA2_MOBS ?? ""),
+    careful: true,
+    bakkas: true,
+  };
   // 광장에서 서양이동으로 가는 사냥터. 앞의 것이 차례면 먼저다.
-  const wests = [cata1Site, ruinSite, witchSite];
+  const wests = [cata2Site, cata1Site, ruinSite, witchSite];
   const siteByKey = (key) => wests.find((site) => site.key === key);
   const westOf = (trial) => siteByKey(westKey(trial));
   // 주 사냥터. 광장에서 기다리는 이유와 기록 대조에 쓴다.
-  const mainWest = cata1Hunt ? cata1Site : ruinHunt ? ruinSite : witchSite;
+  const mainWest = cata2Hunt ? cata2Site : cata1Hunt ? cata1Site : ruinHunt ? ruinSite : witchSite;
   const siteOf = (trial) => (trial.witch ? westOf(trial) : trial.nest ? nestSite : yardSite);
   // 레벨은 점수의 레벨 대신 여섯 능력치로 계산한다(초보메뉴얼).
   function fillSkills(skills) {
@@ -1897,6 +1928,7 @@ async function main() {
       witch: westView(witchSite, data, at),
       ruin: westView(ruinSite, data, at),
       cata1: westView(cata1Site, data, at),
+      cata2: westView(cata2Site, data, at),
       nest: nestMain
         ? nestMainView(nestMain, memory, data.stats, at)
         : nestHunt
@@ -2183,14 +2215,16 @@ async function main() {
               trial.crowdedAt = null;
               status("사용자로 본 대상이 먼저 덤빈 몹 · 사용자 겹침에서 뺌");
             }
-            await brawl(send);
+            const low = () => !!trial.witch && trial.walkHp < trial.minHp;
+            const last = await brawl(send, stallLimitMs, low);
+            if (low() && !/싸움이 끝났습니다|공격하나요/.test(last)) throw flee;
           },
           keyOf,
         ).catch(async (error) => {
           if (error !== flee) throw error;
-          status(cmd + "쪽으로 도망 · 공격 금지 대상은 치지 않음");
+          status(cmd + "쪽으로 도망 · 공격 금지 대상은 치지 않고 체력이 낮으면 싸우지 않음");
           const fled = await slipAway(send, cmd, witchMap.arrival);
-          if (!fled) throw new StayedPut(cmd + "쪽으로 도망 실패 · 공격 금지 대상");
+          if (!fled) throw new StayedPut(cmd + "쪽으로 도망 실패");
           return fled;
         });
     if (teleport && !keyOf(reply)) {
@@ -2224,7 +2258,7 @@ async function main() {
     try {
       const added = delta(trial.tail, body);
       track(trial, added);
-      if (hungerSign.test(added)) {
+      if (hungerSign.test(added) || (trial.witch && firstHunger.test(added))) {
         trial.hungry = true;
         trial.hungerSeen = (trial.hungerSeen ?? 0) + 1;
       }
@@ -2242,7 +2276,6 @@ async function main() {
   // 정신력이 차지 않아 거대풍뎅이에게 "정신력이 모자라"만 되풀이했다. 먹을 것은 더블백에 있었다.
   // 그래서 이 문구가 보이거나 포만감이 낮으면 바로 먹고, 소지품에 없으면 더블백에서 꺼낸다.
   // 굶주림 단계의 문구는 산촌 혼잣말(USE_SKILL.H)의 대기문구와 2026-12-23 실서버에서 가져왔다.
-  const hungerSign = /배가\s*너무\s*고파서|배가\s*고파\s*힘이|굶주린\s*나머지|허리가\s*휠/;
   // 호롱불장수. 돌아다니는 NPC로, 옛 혼잣말(백금사냥_주술사 test.scs)에 "호롱불장수 : 어두운
   // 밤에도 다닐 수 있는 호롱불 안사시려우?"로 나온다. 소유자 지시(2026-12-19): 만나면 호롱불을
   // 산다. 사용자도 몹도 아니다(witchMap.passBy). 켜는 것은 아직 하지 않는다.
@@ -2349,14 +2382,18 @@ async function main() {
       save(state, memory);
     }
   }
-  const foods = ["불갈비", "닭고기", "개떡"];
+  // 원본 USE_SKILL.H의 밥먹기 목록과 개떡. 불갈비를 먼저 먹는다.
+  const foods = [
+    "불갈비", "닭고기", "개떡", "달걀후라이", "꼼장어", "통조림", "찬밥", "호박", "떡볶이", "튀김",
+    "순대", "라면", "통닭", "도시락", "짜장면", "짬뽕", "갈비탕", "탕수육", "불고기",
+  ];
   const fedEnough = 50;
   const feedGapMs = 60_000;
   const fullnessSign = /포만감\s*:\s*(\d+)/;
   // "1300개의 닭고기"와 "닭고기 1300개" 모두 센다. 더블백 속봐의 모양은 확인하지 못했다.
   const countOf = (text, food) =>
     Number(
-      new RegExp("(\\d+)\\s*개의\\s*" + food).exec(text)?.[1] ??
+      new RegExp("(\\d+)\\s*개의\\s*" + food + "(?![가-힣])").exec(text)?.[1] ??
         new RegExp(food + "\\s*(\\d+)\\s*개").exec(text)?.[1] ??
         0,
     );
@@ -2368,6 +2405,96 @@ async function main() {
     if (!food) return bag;
     await send(`더블백 ${food} 10 꺼내`, anyPrompt);
     return send("소지품", /물품의 무게/);
+  }
+  // 서쪽 사냥터로 떠날 때 챙길 음식 수. 1차 2층 시험(140분)에서 소지품과 더블백이 바닥났다.
+  const foodStock = 25;
+  const sapphires = ["핀", "반지", "목걸이", "팔찌", "브로치", "버클"].map((part) => "사파이어" + part);
+  const stockOf = (bag) => foods.reduce((n, food) => n + countOf(bag, food), 0);
+  // 광장에서 한식집에 다녀와 불갈비를 foodStock개까지 채운다. 수가 늘지 않으면(돈 부족 등) 그만 산다.
+  async function restock(gen, bag) {
+    const send = (cmd, re, retry) => command(gen, cmd, re, retry, status, memory.agentStop);
+    const walk = walker(send, observe);
+    status(`음식 ${stockOf(bag)}개 · 식당가에서 불갈비 보충`);
+    await walk([["봐", square], ...toDiner]);
+    for (let have = stockOf(bag); have < foodStock; ) {
+      try {
+        await send("불갈비 구입", anyPrompt);
+      } catch (error) {
+        if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+      }
+      const now = stockOf(await send("소지품", /물품의 무게/));
+      if (!(now > have)) break;
+      have = now;
+    }
+    await walk(fromDiner);
+    return send("소지품", /물품의 무게/);
+  }
+  // 2층 완주용 박카스. 체력이 healRatio 이하일 때 싸움 밖에서 마신다.
+  const bakkasStock = 15;
+  const healRatio = 0.75;
+  const bakkasMisses = 3;
+  const bakkasOf = (bag) => countOf(bag, "박카스");
+  // 실서버 원문을 로그에서 확인할 수 있게 응답 끝을 남긴다.
+  const clipOf = (text) => text.replace(/\[\d+,\d+,\d+\]/g, "").replace(/\s+/g, " ").trim().slice(-120);
+  // 사지 못해도 사냥은 막지 않는다.
+  async function stockBakkas(gen, bag) {
+    if (bakkasOf(bag) >= bakkasStock) return bag;
+    const send = (cmd, re, retry) => command(gen, cmd, re, retry, status, memory.agentStop);
+    const coins = countOf(bag, "동전");
+    const room = bagRoom(bag);
+    if (coins < 10000 || (room && (room.weight < bannerRoom || room.volume < bannerRoom))) {
+      status("경고 · 박카스 보충 건너뜀 · 동전 또는 소지품 여유 부족");
+      return bag;
+    }
+    status(`박카스 ${bakkasOf(bag)}개 · 클래식카페에서 보충`);
+    const failed = await buyBakkas(send, walker(send, observe));
+    if (failed) status("경고 · 박카스 구입 실패 · " + failed.message);
+    return send("소지품", /물품의 무게/);
+  }
+  // from 이하에서 마시기 시작해, 새 싸움을 거는 체력(engageRatio)이 될 때까지 마신다. 체력이
+  // 오르지 않으면 이번 시도를 끝내고, 연달아 bakkasMisses번이면 이번 회차는 그만 마신다.
+  // 한 번의 시도 안에서는 체력이 올라야만 이어지므로 반복은 끝난다.
+  async function drinkBakkas(send, from = healRatio) {
+    const { trial } = memory;
+    if (trial.walkHp > trial.maxHp * from) return;
+    const target = Math.ceil(trial.maxHp * (westOf(trial).engageRatio ?? engageHpRatio));
+    while (!trial.noBakkas && trial.walkHp < target) {
+      const before = trial.walkHp;
+      let reply;
+      try {
+        reply = await send("박카스 마셔", anyPrompt);
+      } catch (error) {
+        // "전투중엔 …"은 sendOnce가 "이동 결과 불명"으로 던진다. 체력 중단에 닿도록 여기서 끝낸다.
+        if (error.message === "박카스 마셔 이동 결과 불명") {
+          status("박카스 전투 중 거절 · " + clipOf((await output()).text));
+          return;
+        }
+        if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+        return;
+      }
+      readVitals(reply);
+      // 거절 문구에도 "없습니다"가 있어("전투중에는 사용할 수 없습니다.") 소진보다 먼저 본다.
+      if (/전투\s*중|싸우고 이짜/.test(reply)) {
+        status("박카스 전투 중 거절 · " + clipOf(reply));
+        return;
+      }
+      if (/가지고 있지 않|가진 것이 없|그런 (물건|것)|없습니다/.test(reply)) {
+        trial.noBakkas = true;
+        status("박카스 없음 · " + clipOf(reply));
+        return;
+      }
+      status(`박카스 · 체력 ${before} → ${trial.walkHp}`);
+      if (trial.walkHp > before) trial.bakkasMiss = 0;
+      else {
+        // 싸우는 중에 맞은 피해가 회복보다 클 수 있어 한 번으로는 막지 않는다.
+        trial.bakkasMiss = (trial.bakkasMiss ?? 0) + 1;
+        if (trial.bakkasMiss >= bakkasMisses) {
+          trial.noBakkas = true;
+          status("박카스로 체력이 오르지 않음 · 이번 회차는 그만 마심 · " + clipOf(reply));
+        }
+        return;
+      }
+    }
   }
   // 먹고 나서 포만감을 trial.fullness에 남긴다. 먹을 것이 없으면 trial.noFood를 세운다.
   async function feed(send, trial = memory.trial) {
@@ -2498,13 +2625,13 @@ async function main() {
     !(Date.now() - memory.summitRecallAt < summitRecallMs);
   // 사냥 중 포만감을 확인한다. 먹었으면 그 값을, 아니면 웹 모노로그가 잰 값을 쓴다.
   // 멈춰야 하면 그 까닭을 돌려준다.
-  async function keepFed(send, s, measured) {
+  async function keepFed(send, s, measured, eatBelow = minFullness) {
     const { trial } = memory;
     const at = measured ? Date.parse(s.observedAt) : 0;
     const known = () =>
       trial.fullAt > at ? trial.fullness : measured && s.fullness !== null ? s.fullness : null;
     const low = () => known() !== null && known() < minFullness;
-    if (trial.hungry || low()) await feed(send);
+    if (trial.hungry || (known() !== null && known() < eatBelow)) await feed(send);
     if (trial.noFood) return "먹을 것 없음 · 포만감 " + (known() ?? "미확인");
     return low() ? "포만감 부족 · " + known() : null;
   }
@@ -2562,6 +2689,7 @@ async function main() {
   // 마녀촌 한 바퀴의 총 제한 시간. 에이전트가 118방을 직접 돌므로 묘지(혼잣말)보다 길게 둔다.
   // 실측 전의 운영 값이다.
   const witchLimitMs = 240 * 60_000;
+  const westEatBelow = 40;
   // 마녀촌에서 먼저 덤비거나 길을 막은 몹과 싸운다. 좀비·흑마법사가 보이면 원본처럼 삼매신수를
   // 쓰고, 삼매신수를 모른다는 응답이면 이번 회차는 멸겁화만 쓴다.
   // 마녀촌 방 화면. 공격하지 않을 숙요마장·하급악마가 보이면 shunned에 남긴다.
@@ -2603,6 +2731,7 @@ async function main() {
       status(spell + " 사용 불가 · 멸겁화로 대응");
       last = await brawl(send, stallLimitMs, lapStop);
     }
+    if (westOf(trial).bakkas && /싸움이 끝났습니다|공격하나요/.test(last)) await drinkBakkas(send);
     await escapeLowHp(send, last);
   }
   // 싸우다 체력이 최저 기준 아래로 떨어졌다. 공격만 멈추면 몹이 계속 때리므로(2026-12-19 전산학과
@@ -2638,6 +2767,16 @@ async function main() {
     const s = c.gameStatus?.latest;
     const measured =
       c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
+    const raw = trialSend(trial.gen);
+    const send = async (...args) => {
+      try {
+        return await raw(...args);
+      } finally {
+        await recordLapOutput();
+      }
+    };
+    if (west.bakkas && !atClinic(text) && !nestRoom?.attacked && trial.walkHp > 0 && trial.path?.rooms.length > west.west)
+      await drinkBakkas(send);
     const halt = atClinic(text)
       ? "치료소 이동 감지"
       : !(trial.hunt ? west.hunt : west.no)
@@ -2649,16 +2788,8 @@ async function main() {
             : trial.walkHp < trial.minHp
               ? `체력 저하 · ${trial.walkHp} < ${trial.minHp}`
               : null;
-    const raw = trialSend(trial.gen);
-    const send = async (...args) => {
-      try {
-        return await raw(...args);
-      } finally {
-        await recordLapOutput();
-      }
-    };
     if (halt) return turnBack(halt);
-    const hungry = await keepFed(send, s, measured);
+    const hungry = await keepFed(send, s, measured, westEatBelow);
     if (hungry) return turnBack(hungry);
     if (trial.lampSeen) {
       trial.lampSeen = false;
@@ -2706,6 +2837,18 @@ async function main() {
         save(state, memory);
         status("십이지번 착용 · " + (clip || "응답 없음"));
       }
+      if (n === west.west && west.book.sapphires?.length) {
+        for (const item of west.book.sapphires) {
+          try {
+            await send(item + " 착용", anyRoom);
+          } catch (error) {
+            if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+            status("경고 · " + item + " 착용 확인 실패");
+          }
+        }
+        delete west.book.sapphires;
+        save(state, memory);
+      }
       // 숙요마장·하급악마가 보이는 방에서는 공격 명령을 보내지 않는다.
       if (nestRoom?.shunned.length && west.stops[n]) {
         trial.dodged++;
@@ -2716,7 +2859,10 @@ async function main() {
       // 언제든 오번으로 돌아올 수 있게 새로 공격하기 전에 오번 몫의 정신력을 남긴다.
       // 체력이 낮으면(최대의 engageHpRatio 아래) 새로 공격하지 않고 지나간다. 마녀촌 몹 한 마리에
       // 체력이 2,000 가까이 빠지기도 해서 최저 기준(50%)에 닿기 전에 싸움을 피한다.
-      const weak = trial.walkHp < Math.ceil(trial.maxHp * engageHpRatio);
+      // 75~80%에서 몹을 지나치지 않게, 칠 방에서는 80% 아래여도 마신다.
+      if (west.bakkas && nestRoom?.mob && west.stops[n] && !nestRoom.shunned.length && !nestRoom.attacked)
+        await drinkBakkas(send, west.engageRatio);
+      const weak = trial.walkHp < Math.ceil(trial.maxHp * (west.engageRatio ?? engageHpRatio));
       if (weak && nestRoom?.mob && west.stops[n] && !nestRoom.attacked)
         status(`체력 낮음 · ${trial.walkHp}/${trial.maxHp} · 새로 공격하지 않고 지나가기`);
       const hunting = nestRoom && west.stops[n] && !nestRoom.shunned.length && !weak;
@@ -2786,8 +2932,8 @@ async function main() {
       }
       const dir = west.route[n];
       // 서양이동은 출구 목록에 나오지 않을 수 있어 확인하지 않는다.
-      // "돌문"이 출구 목록에 나오는지 확인하지 못했다. 안 되면 응답 확인에서 멈춘다.
-      if (dir !== "서양이동" && dir !== "돌문" && !hasExit(path.key, dir))
+      // "돌문"과 "아래"가 출구 목록에 나오는지 확인하지 못했다. 안 되면 응답 확인에서 멈춘다.
+      if (dir !== "서양이동" && dir !== "돌문" && dir !== "아래" && !hasExit(path.key, dir))
         return turnBack(dir + " 출구 없음 · " + path.key);
       await path.go(trialMover(send), dir);
       nestRoom = witchRoom(roomReplied);
@@ -2896,6 +3042,7 @@ async function main() {
   // 그 자리에서 정신력이 오번 몫만큼 찰 때까지 기다린다. 먼저 덤빈 몹은 끝낸다. 마지막으로 본
   // 방 화면을 돌려준다. 제한 시간을 넘기면 움직이지 않은 채로 StayedPut을 던진다.
   async function waitForMp(send, room, needMp = recallMp, needMove = 0) {
+    let before;
     for (const until = Date.now() + recallRestMs; ; room = await send("봐", anyRoom)) {
       if (attackedBy(room)) {
         status("먼저 덤빈 몹 · 멸겁화로 대응");
@@ -2907,10 +3054,21 @@ async function main() {
       if (!(mpOf(room) < needMp) && !(move < needMove)) return room;
       if (Date.now() >= until)
         throw new StayedPut("정신력 회복 제한 시간 초과 · " + mpOf(room) + " · 이동력 " + move);
+      if (mpOf(room) < needMp && mpOf(room) <= before) await feedStarved(send);
+      before = mpOf(room);
       status(`오번 정신력 대기 · ${mpOf(room)}/${needMp}` + (needMove ? ` · 이동력 ${move}/${needMove}` : ""));
       if (mpOf(room) < needMp) await waitMp();
       else await wait(15_000);
     }
+  }
+  async function feedStarved(send) {
+    const full = /포만감\s*:\s*(\d+)/;
+    if (Number(full.exec(await send("점수", full))?.[1]) !== 0) return;
+    const book = memory.trial ?? {};
+    Object.assign(book, { hungry: true, noFood: false });
+    await feed(send, book);
+    if (book.noFood)
+      throw new StayedPut("포만감 0 · 먹을 것 없음 · 정신력이 차지 않아 직접 확인 필요");
   }
   const recallReply = /광장으로\s*왔습니다|사용할 수 없습니다|\[\d+,\d+,\d+\]/;
   const recallFights = 3;
@@ -2943,10 +3101,7 @@ async function main() {
       await waitForMp(send, await send("봐", anyRoom), recallMp, recallMove);
     }
     // 오번이 십이지번이 없다고 거절하면 입고 있다는 기록을 지운다(문구는 실서버 미확인).
-    if (/십이지번[^\n]*(?:없|착용하)/.test(reply)) {
-      memory.bannerLost = Date.now();
-      delete memory.bannerWornAt;
-    }
+    if (/십이지번[^\n]*(?:없|착용하)/.test(reply)) dropBanner();
     const worn = () => {
       memory.bannerWornAt = Date.now();
       delete memory.bannerLost;
@@ -3116,7 +3271,7 @@ async function main() {
     // 광장에서 회복을 기다렸다 떠나고, 보류하면 정해진 시간 동안 광장에 머문다.
     const main = kind === "nestMain";
     const visit = kind === "visit" || main;
-    const inWitch = /^(?:witch|ruin|cata1)/.test(kind);
+    const inWitch = /^(?:witch|ruin|cata[12])/.test(kind);
     const west = inWitch ? siteFor(kind) : null;
     const hunt = kind === "hunt" || visit || (inWitch && kind.endsWith("Hunt"));
     const inNest = kind === "nest" || visit;
@@ -3175,10 +3330,19 @@ async function main() {
       // 십이지번은 소지품에 나오지 않으므로, 소지품에 없으면 입고 있다는 기록으로 판단한다.
       let bag = await send("소지품", /물품의 무게/);
       // 배고프면 정신력이 차지 않으므로 먹을 것을 더블백에만 두지 않고 소지품에 꺼내 간다.
-      if (!foods.some((food) => countOf(bag, food))) bag = await unpackFood(send, bag);
+      if (!stockOf(bag)) bag = await unpackFood(send, bag);
+      if (stockOf(bag) < foodStock) bag = await restock(gen, bag);
+      if (!stockOf(bag)) {
+        hold("먹을 것 없음 · 식당가 보충 실패");
+        status(name + " 보류 · 먹을 것 없음 · 식당가 보충 실패");
+        return false;
+      }
+      if (west.bakkas) bag = await stockBakkas(gen, bag);
+      // 원본 (300)/(340)의 악세사리모드: 가진 사파이어만 십이지번과 같은 곳에서 착용한다.
+      west.book.sapphires = sapphires.filter((item) => countOf(bag, item));
       const inBag = hasBanner(bag);
       const wearing =
-        !inBag && (bannerSeen || bannerWorn() || memory.banner?.state === "착용함");
+        !inBag && (bannerSeen || bannerWorn() || (!memory.bannerLost && memory.banner?.state === "착용함"));
       // 구입 응답은 확인했는데 소지품에 보이지 않으면 입어 보고 그 응답으로 확인한다.
       const bought = !inBag && !wearing && !!memory.banner?.bought && bannerReady(memory.banner);
       if (wearing) status(name + " · 소지품에 십이지번 없음 · 착용 중으로 보고 출발");
@@ -3231,6 +3395,7 @@ async function main() {
       inWitch ? (hunt ? "회차" : west.no) : undefined,
     ));
     if (west && west.key !== "witch") trial[west.key] = true;
+    if (west?.minHpRatio) trial.minHp = Math.ceil(stats.hp.max * west.minHpRatio);
     if (main) trial.main = true;
     // 회차끼리 비교할 수 있게 떠날 때의 무기를 남긴다.
     const { wielded = null, condition = null } = memory.weapon ?? {};
@@ -3505,6 +3670,8 @@ async function main() {
         check(stats, "점수 확인 실패");
         await leaveClinic(send, stats);
         trial.way = "치료소";
+        // 2026-12-27: 치료소를 거친 뒤 "착용 중으로 보고" 떠났다가 오번이 거절되어 고립됐다.
+        if (trial.witch) dropBanner();
       } else if (trial.witch) trial.way = await witchHome(send, walk);
       else {
         status(site.name + "에서 중앙광장으로 복귀 · 방마다 기록과 대조하며 이동");
@@ -3546,6 +3713,8 @@ async function main() {
   if (nestHunt) log("묘지 회차 사이 벌레둥지 방문 켜짐");
   if (witchNo) log("마녀촌 시험 켜짐 · 번호", witchNo);
   if (witchHunt) log("마녀촌 주 사냥터 켜짐 · 번호", witchHunt);
+  if (cata2No) log("카타 2층 시험 켜짐 · 번호", cata2No);
+  if (cata2Hunt) log("카타 2층 주 사냥터 켜짐 · 번호", cata2Hunt);
   if (cata1No) log("카타 1층 시험 켜짐 · 번호", cata1No);
   if (cata1Hunt) log("카타 1층 주 사냥터 켜짐 · 번호", cata1Hunt);
   if (ruinNo) log("폐허수도원 시험 켜짐 · 번호", ruinNo);
@@ -3679,9 +3848,9 @@ async function main() {
       !(Date.now() - memory.monumentAt < missionRecheckMs)
     )
       memory.recheckMissions["1-4"] = true;
-    // 카타 1층을 켰으면 임무 1-5도 같은 간격으로 다시 본다. 예전 "명단 검색 결과 없음"에 막히지 않는다.
+    // 카타 1·2층을 켰으면 임무 1-5도 같은 간격으로 다시 본다. 예전 "명단 검색 결과 없음"에 막히지 않는다.
     if (
-      (cata1No || cata1Hunt) &&
+      (cata1No || cata1Hunt || cata2No || cata2Hunt) &&
       memory.missions["1-5"] &&
       memory.missions["1-5"] !== "완료" &&
       !(Date.now() - memory.monumentAt < missionRecheckMs)
@@ -3696,12 +3865,17 @@ async function main() {
   // 착용만 보낸다. 다시 접속하면 착용이 풀리므로 마녀촌으로 떠날 때마다 따로 다시 입는다(startLap).
   // 십이지번을 입고 있다고 볼 근거. 오번이 성공하면 남기고(bannerWornAt), 오번이 십이지번이 없다고
   // 거절하면 지운다. 이 기록이 생기기 전의 상태 파일은 오번으로 돌아온 마녀촌 회차로 본다.
+  function dropBanner() {
+    memory.bannerLost = Date.now();
+    delete memory.bannerWornAt;
+    delete memory.banner;
+  }
   function bannerWorn() {
     if (memory.bannerLost) return false;
     return !!memory.bannerWornAt || wests.some(({ book }) => book.runs?.some((run) => run.returned === "오번"));
   }
   // 마녀촌 주 사냥을 켜고 완주를 확인했으며 중지되지 않았으면, 차례가 아닐 때 광장에서 기다린다.
-  // RUIN_HUNT·CATA1_HUNT는 완주 전이거나 중지돼도 이전 사냥터로 가지 않고 광장에서 기다린다.
+  // RUIN_HUNT·CATA1_HUNT·CATA2_HUNT는 완주 전이거나 중지돼도 이전 사냥터로 가지 않고 광장에서 기다린다.
   function squareHold() {
     if (topHunt) return true;
     return !!(witchHunt && coven.proof && coven.stopped !== witchHunt);
@@ -4192,6 +4366,7 @@ async function main() {
               delete coven.stranded;
               delete abbey.stranded;
               delete crypt.stranded;
+              delete depths.stranded;
               delete den.stranded;
             }
             reply = await returnToSquare(

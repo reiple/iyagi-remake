@@ -1,0 +1,314 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { cata1, cata2, ruin, zones } from "./routes.mjs";
+import * as map from "./cata2-map.mjs";
+import * as cata1Map from "./cata1-map.mjs";
+import { readView } from "./nest-lap.mjs";
+import { runAgent } from "./agent.fixture.mjs";
+import { witchDue, witchView, westMinMovement } from "./trial.mjs";
+import { direct } from "./chat.mjs";
+import { firstHunger, hungerSign, trainingPlace } from "./growth.mjs";
+
+const read = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
+const source = read("../OLD-UTF8/" + cata2);
+const bundles = [...source.matchAll(/방목록\[\d+\] = "([^"]+)"/g)].map((m) =>
+  m[1].split("|").filter((d) => /^[동서남북]$/.test(d)),
+);
+const walk = (dirs, from = [0, 0]) =>
+  dirs.reduce(([x, y], d) => [x + (d === "동") - (d === "서"), y + (d === "남") - (d === "북")], from);
+const isMove = (cmd) => /^(?:동|서|남|북|서양이동|토굴|폐허수도원|돌문|아래)$/.test(cmd);
+
+test("2층 순환은 원본 80묶음 178칸이고 입구에서 시작해 입구로 끝난다", () => {
+  assert.equal(bundles.length, 80);
+  assert.deepEqual(zones[cata2].bundles, bundles);
+  assert.equal(zones[cata2].loop.length, 178);
+  assert.deepEqual(walk(zones[cata2].loop), [0, 0]);
+  assert.equal(map.lapRooms, 80);
+});
+
+test("가는 길은 1층 입구에서 임무 혼잣말과 같은 25칸 뒤 아래다", () => {
+  const head = zones[cata1].outward;
+  assert.deepEqual(zones[cata2].outward.slice(0, head.length), head);
+  const inner = zones[cata2].outward.slice(head.length);
+  assert.equal(inner.length, 26);
+  assert.equal(inner.at(-1), "아래");
+  assert.equal(map.gate, 94);
+  for (const name of ["2-1", "2-3"]) {
+    const old = read("../OLD-UTF8/MUD/MUD/퇴마요새/혼잣말/퇴마 임무/" + name + ".scs");
+    const steps = [...old.matchAll(/이동길\[\d+\]="([^"]*)"/g)].map((m) => m[1]);
+    const door = steps.indexOf("돌문");
+    assert.deepEqual(steps.slice(door + 1, door + 27), inner, name);
+  }
+});
+
+test("죽음의신과 1층 제외 몹은 CATA2_MOBS에 넣어도 치지 않고, NPC는 사용자가 아니다", () => {
+  assert.deepEqual(map.avoid, ["죽음의신", ...cata1Map.avoid]);
+  assert.deepEqual(map.mobList("죽음의신,가디너,해골병사"), [...map.mobs, "해골병사"]);
+  const room = (line) => "<<  카타콤프 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n" + line + "\n[1,2,3]";
+  const view = (line) => readView(room(line), map.mobList(), [...map.passBy, ...map.avoid]);
+  for (const name of [...map.avoid, ...map.passBy]) assert.deepEqual(view(name + "가 서 있다.").users, [], name);
+  assert.deepEqual(map.shunned(room("죽음의 신이 서 있다.")), ["죽음의신"]);
+  assert.deepEqual(view("살아있는 석상 리빙스태튜가 꼼짝도 않고 서 있다.").found, ["리빙스태튜"]);
+});
+
+const stats = { 민첩성: 340, 정확도: 300, 인내: 250, 지능: 300, 힘: 200, 다리힘: 200 };
+const known = { prices: { 십이지신술: { value: 31 } }, missions: { "1-5": "완료" } };
+test("CATA2 진입 조건: 민첩성 340, 정확도 300, 임무 1-5", () => {
+  const due = (s = stats, memory = known) =>
+    witchDue(1, 0, memory, "x", s, Date.now(), "cata2");
+  assert.equal(due(), "cata2");
+  for (const name of ["민첩성", "정확도"]) assert.equal(due({ ...stats, [name]: stats[name] - 1 }), null, name);
+  assert.equal(due(stats, { ...known, missions: {} }), null);
+  const open = { ...known, trial: { witch: 1, cata2: true } };
+  assert.equal(witchView(1, 0, open, "x", stats, Date.now(), "cata2").label, "진행 중");
+  assert.notEqual(witchView(1, 0, open, "x", stats, Date.now(), "cata1").label, "진행 중");
+});
+
+const go = (scenario = {}, extra = {}) =>
+  runAgent(
+    {
+      minutes: 180,
+      ...scenario,
+      world: { stats, ...scenario.world, start: { ownBanner: true, ...scenario.world?.start } },
+    },
+    { trial: "0", cata2: "1", ...extra },
+  );
+const trip = (r) => {
+  const from = r.sent.lastIndexOf("소지품", r.sent.indexOf("서양이동"));
+  return r.sent.slice(from, r.sent.indexOf("전산학과 오번", from) + 1);
+};
+let first;
+const proven = () => (first ??= go());
+const [sx, sy] = walk(bundles[0]);
+const firstStop = `지하 ${sx},${-sy}`;
+const at = zones[cata2].outward.length - zones[ruin].outward.length + bundles[0].length + 1;
+
+test("시험: 아래로 내려가 80방을 돌고 오번으로 돌아와 memory.cata2와 상태에 남긴다", () => {
+  const r = proven();
+  const result = r.memory.trial.result;
+  assert.equal(result.complete, true, r.out);
+  assert.equal(result.returned, "오번");
+  assert.deepEqual(trip(r).filter(isMove), map.route);
+  assert.equal(r.memory.cata2.proof.no, 1);
+  assert.equal(r.memory.cata1.proof, undefined);
+  assert.equal(r.snapshot.cata2.label, "시험 마침");
+  assert(result.mobs.includes("리빙스태튜"), r.out);
+  assert(r.snapshot.rates["카타 2층"], r.out);
+  assert.match(direct(r.snapshot, "카타 2층 결과는?"), /카타 2층 · 시험 마침/);
+});
+
+test("CATA2_TRIAL을 마치면 주 사냥터인 카타 1층으로 돌아간다", () => {
+  const memory = structuredClone(proven().memory);
+  memory.cata1 = { keys: {}, links: [], proof: { at: 0, no: 1 } };
+  delete memory.cata2;
+  delete memory.trial;
+  const r = go({ minutes: 300 }, { cata1Hunt: "1", memory });
+  assert.equal(r.memory.cata2.runs.length, 1, r.out);
+  assert.equal(r.memory.cata2.runs[0].hunt, false);
+  assert(r.memory.cata1.runs.some((run) => run.hunt), r.out);
+});
+
+test("CATA2_HUNT를 켜면 이전 사냥터 설정이 모두 켜져 있어도 카타 2층만 돈다", () => {
+  const all = {
+    cata2Hunt: "1", cata1: "1", cata1Hunt: "1", ruin: "1", ruinHunt: "1",
+    witch: "1", witchHunt: "1", nest: "1", nestHunt: "1", hunt: "1", trial: "1",
+  };
+  const r = go({ minutes: 240 }, { ...all, memory: structuredClone(proven().memory) });
+  assert(r.memory.cata2.runs.some((run) => run.hunt), r.out);
+  for (const name of ["witch", "ruin", "cata1"]) {
+    assert.equal(r.snapshot[name].on, false, r.out);
+    assert.equal(r.memory[name].runs, undefined, name);
+  }
+  assert.equal(r.snapshot.graveyard.on, false, r.out);
+  assert.equal(r.snapshot.nest.on, false, r.out);
+  assert.equal(r.snapshot.region, "카타 2층", r.out);
+  assert(!r.sent.includes("마녀촌"), r.out);
+});
+
+test("CATA2_HUNT만 켜고 완주 기록이 없으면 광장에서 기다린다", () => {
+  const r = go({ minutes: 30 }, { cata2: "0", cata2Hunt: "1", cata1Hunt: "1" });
+  assert(!r.sent.includes("서양이동"), r.out);
+  assert.match(r.snapshot.msg, /광장 대기 · 카타 2층 시험 필요/, r.out);
+});
+
+test("2층에서 멈춘 기록(stranded)이 있으면 다시 켠 뒤 오번으로 돌아온다", () => {
+  const memory = structuredClone(proven().memory);
+  memory.cata2.stranded = true;
+  const r = go({ minutes: 20, idle: {}, world: { start: { at: "지하 1,-2" } } }, { memory, env: { AUTO_RESUME: "1" } });
+  assert.match(r.out, /카타 2층 쪽에서 멈춤/, r.out);
+  assert(r.sent.includes("전산학과 오번"), r.out);
+  assert.equal(r.memory.cata2.stranded, undefined);
+});
+
+test("안전 방은 westMinMovement 아래에서 먼저 쉬고, 죽음의신 방에서는 빠져나간 뒤 쉰다", () => {
+  for (const visitor of [undefined, "죽음의신이 서 있다."]) {
+    const movement = westMinMovement(640) - 10;
+    const r = go({
+      world: {
+        ...(visitor && { visitors: { [firstStop]: visitor } }),
+        witchDrainAt: { at, movement },
+      },
+    });
+    assert.equal(r.memory.trial.result.complete, true, r.out);
+    assert.match(r.out, new RegExp(`이동력 낮음 · ${movement} · 제자리에서 회복 뒤 계속`));
+    if (!visitor) continue;
+    const when = (text) => Date.parse(r.out.split("\n").find((x) => x.includes(text))?.slice(0, 24));
+    assert(when("이동력 낮음") > when("죽음의신 · 공격 금지"), r.out);
+  }
+});
+
+test("설정과 이미지에 CATA2 기본값과 지도가 들어 있다", () => {
+  for (const file of ["./compose.yaml", "./compose.character.yaml"])
+    for (const [name, value] of [["TRIAL", "0"], ["HUNT", "0"], ["MOBS", ""], ["START_DELAY", "0"]])
+      assert(read(file).includes(`CATA2_${name}: "\${CATA2_${name}:-${value}}"`), file + name);
+  assert.match(read("./Dockerfile"), /cata2-map\.mjs/);
+});
+
+test("1차 시험의 몹 줄은 제 이름으로 읽는다(레드리치·블랙리치가 리치로 잘리지 않는다)", () => {
+  const room = (line) => "<<  카타콤프 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n" + line + "\n[1,2,3]";
+  const view = (line) => readView(room(line), map.mobList(), [...map.passBy, ...map.avoid]);
+  for (const [name, line] of [
+    ["리치", "마법의 기운이 넘쳐흐르는 사악한 리치가 불길 위로 떠있다."],
+    ["레드리치", "엄청난 마력을 뿜어내며 강력한 레드리치가 떠있다."],
+    ["블랙리치", "무시무시한 마력을 뿜어내며 가장 강력한 블랙리치가 떠있다."],
+    ["스컬번", "수천개의 해골이 뭉쳐진 괴물 스컬번이 마구 굴러다니고 있다."],
+    ["강철가고일", "거대한 강철 가고일이 서 있다."],
+  ]) {
+    const got = view(line);
+    assert.deepEqual([got.found, got.users, got.strange], [[name], [], []], line);
+  }
+  const silvia = view("죽고서도 안식을 얻지 못한 실비아가 서 있다.");
+  assert.deepEqual([silvia.mob, silvia.users], [false, []]);
+});
+
+test("이동 중 전투에서 체력이 기준 아래면 끝까지 싸우지 않고 도망간 뒤 돌아온다", () => {
+  const r = go({ world: { grabOnLeave: { "지하 0,0": "리치" }, grabDrain: 1500, bakkasPoor: true } });
+  assert(r.sent.includes("남 도망"), r.out);
+  const result = r.memory.trial.result;
+  assert.match(result.reason, /체력 저하 · 1500 < 1716/, r.out);
+  assert.equal(result.returned, "오번", r.out);
+});
+
+test("출발 전에 음식이 모자라면 식당가에서 채우고, 못 사면 떠나지 않는다", () => {
+  const r = go({ minutes: 30 });
+  const before = r.sent.slice(0, r.sent.indexOf("서양이동"));
+  assert.equal(before.filter((cmd) => cmd === "불갈비 구입").length, 25, r.out);
+  const poor = go({ minutes: 20, world: { shopPoor: true } });
+  assert(!poor.sent.includes("서양이동"), poor.out);
+  assert.match(poor.out, /먹을 것 없음 · 식당가 보충 실패/);
+});
+
+test("식당 앞에서 다시 켜면 걸어서 광장으로 돌아온다", () => {
+  const screen = "<< 광\t장 >>\n출구는 동 서 쪽\n갈수 있는 곳은 식당가 이다\n[1,2,3]";
+  assert.equal(trainingPlace(screen), "식당 앞");
+  const memory = structuredClone(proven().memory);
+  const r = go({ minutes: 20, idle: {}, world: { start: { at: "식당 앞" } } }, { memory, env: { AUTO_RESUME: "1" } });
+  assert.doesNotMatch(r.out, /복귀 경로 미확인/, r.out);
+});
+
+test("포만감 0이고 먹을 것이 없으면 정신력을 끝없이 기다리지 않고 알린다", () => {
+  const memory = structuredClone(proven().memory);
+  memory.cata2.stranded = true;
+  const r = go(
+    { minutes: 20, idle: {}, world: { start: { at: "지하 1,-2", fullness: 0, mp: 0, starving: true } } },
+    { memory, env: { AUTO_RESUME: "1" } },
+  );
+  assert.match(r.out, /포만감 0 · 먹을 것 없음/, r.out);
+});
+
+test("십이지번을 잃었다는 기록이 있으면 착용함 기록만 믿고 떠나지 않는다", () => {
+  const memory = structuredClone(proven().memory);
+  Object.assign(memory, { banner: { state: "착용함", at: Date.now() - 1000 }, bannerLost: Date.now() });
+  const r = go({ minutes: 20, world: { start: { ownBanner: false } } }, { memory, cata2: "2" });
+  assert(!r.sent.includes("서양이동"), r.out);
+  assert.match(r.out, /소지품에 십이지번 없음|십이지번 (보류|시도)/, r.out);
+});
+
+const hurt = (world, extra) => go({ world: { witchHurtAt: at, ...world } }, extra);
+const count2 = (sent, cmd) => sent.filter((x) => x === cmd).length;
+
+test("체력이 75% 이하면 박카스를 마시고 이어 간다", () => {
+  const r = hurt({ witchHurtHp: 1800 });
+  assert.equal(count2(r.sent, "박카스 100"), 1, r.out);
+  assert(r.sent.includes("박카스 마셔"), r.out);
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+});
+
+test("박카스를 마셔도 60% 아래면 기존대로 중단하고, 못 사도 사냥은 떠난다", () => {
+  const weak = hurt({ witchHurtHp: 300, bakkasHeal: 50, start: { bakkas: 20 } });
+  assert.equal(count2(weak.sent, "박카스 마셔"), 21, weak.out);
+  assert.match(weak.memory.trial.result.reason, /체력 저하/, weak.out);
+  assert.equal(weak.memory.trial.result.returned, "오번", weak.out);
+  const none = hurt({ witchHurtHp: 1000, bakkasPoor: true });
+  assert(none.sent.includes("서양이동"), none.out);
+  assert.match(none.out, /박카스 구입 실패/);
+  assert.match(none.memory.trial.result.reason, /체력 저하/, none.out);
+});
+
+test("사파이어는 가진 것만 착용한다", () => {
+  const r = go({ world: { start: { sapphires: ["사파이어핀", "사파이어반지"] } } });
+  const worn = r.sent.filter((cmd) => /^사파이어.* 착용$/.test(cmd));
+  assert.deepEqual(worn, ["사파이어핀 착용", "사파이어반지 착용"], r.out);
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+});
+
+test("허기 1단계 문구를 알아보고, 카페에서 멈추면 걸어 돌아오는 자리를 안다", () => {
+  assert(firstHunger.test("당신은 조금씩 허기가 느껴집니다. ( 포만감 : 39 )"));
+  assert(!firstHunger.test("당신은 이제 뿌듯한 포만감을 느낍니다."));
+  const screen = (title, ways) => "<< " + title + " >>\n출구는 서 쪽\n갈수 있는 곳은 " + ways + " 이다\n[1,2,3]";
+  assert.equal(trainingPlace(screen("상가", "승강기 클래식카페")), "상가");
+});
+
+test("전투 중이라 박카스를 거절해도 60% 중단과 오번에 닿는다", () => {
+  const r = hurt({ witchHurtHp: 1000, bakkasReply: "전투중엔 마실 수 없습니다!" });
+  assert(count2(r.sent, "박카스 마셔") <= 2, String(count2(r.sent, "박카스 마셔")));
+  assert.match(r.memory.trial.result?.reason ?? "", /체력 저하/, r.out);
+  assert.equal(r.memory.trial.result.returned, "오번", r.out);
+  assert.match(r.out, /박카스 전투 중 거절/);
+});
+
+test("75~80%에서도 칠 방에서는 마시고, 80%가 될 때까지 마셔 몹을 치운다", () => {
+  const gap = hurt({ witchHurtHp: 2200 });
+  assert(gap.sent.includes("박카스 마셔"), gap.out);
+  assert.doesNotMatch(gap.out, /새로 공격하지 않고 지나가기/);
+  // 1800에서 30씩: 2288(80%)까지 17병.
+  const slow = hurt({ witchHurtHp: 1800, bakkasHeal: 30 });
+  assert.equal(count2(slow.sent, "박카스 마셔"), 17, slow.out);
+});
+
+const once = (world) => {
+  const r = hurt({ witchHurtHp: 1800, ...world });
+  assert.equal(count2(r.sent, "박카스 마셔"), 1, r.out);
+};
+test("소진 문구가 없습니다 계열이면 다시 보내지 않는다", () => once({ bakkasReply: "박카스가 없습니다." }));
+test("마셔도 연달아 세 번 오르지 않으면 그 회차에는 더 마시지 않는다", () => {
+  const r = hurt({ witchHurtHp: 1800, bakkasHeal: 0 });
+  assert.equal(count2(r.sent, "박카스 마셔"), 3, r.out);
+});
+
+// 화면 뒤에 덤빈 몹: 전투 중 한 번 실패해도 싸움 뒤에는 다시 마시고 몹을 친다.
+for (const [name, lateMob, extra] of [
+  ["전투중에는 …없습니다 거절", { reply: "전투중에는 사용할 수 없습니다." }],
+  ["싸우고 이짜 거절", { reply: "지금 싸우고 이짜나요~!" }],
+  ["회복보다 큰 피해", { hit: 150 }, { bakkasHeal: 100 }],
+])
+  test(`전투 중 박카스 실패(${name}) 뒤에도 그 회차에 다시 마신다`, () => {
+    const r = hurt({ witchHurtHp: 2000, lateMob, ...extra });
+    assert(r.memory.trial.result.kills > 50, r.memory.trial.result.kills + " " + r.out);
+    assert.doesNotMatch(r.out, /박카스 없음|이번 회차는 그만/);
+  });
+
+test("싸우고 이짜 거절이 이어져도 60% 중단과 오번에 닿는다", () => {
+  const r = hurt({ witchHurtHp: 1000, bakkasReply: "지금 싸우고 이짜나요~!" });
+  assert(count2(r.sent, "박카스 마셔") <= 3, String(count2(r.sent, "박카스 마셔")));
+  assert.match(r.memory.trial.result?.reason ?? "", /체력 저하/, r.out);
+  assert.equal(r.memory.trial.result.returned, "오번", r.out);
+});
+
+test("처치 0마리 완주는 증거로 남기지 않는다", () => {
+  const r = hurt({ witchHurtHp: 2200, bakkasPoor: true });
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+  assert.equal(r.memory.trial.result.kills, 0, r.out);
+  assert.equal(r.memory.cata2.proof, undefined);
+});

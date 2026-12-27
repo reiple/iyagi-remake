@@ -5,7 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import timers from "node:timers/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { cata1, graveyard, nest, ruin, summit, witch, zones } from "./routes.mjs";
+import { cata1, cata2, graveyard, nest, ruin, summit, witch, zones } from "./routes.mjs";
 import { Chart, den } from "./graveyard-map.mjs";
 import { seen as witchSeen } from "./witch-map.mjs";
 import { rooms as town, moves as townMoves } from "./training.fixture.mjs";
@@ -87,10 +87,12 @@ export function build({
     },
     "식당 앞": {
       title: "식당 앞",
-      exits: { 서: "광장" },
+      exits: { 서: "광장", 동: "상가" },
       extra: ["식당가"],
       go: { 식당가: "식당가" },
     },
+    상가: { title: "상가", exits: { 서: "식당 앞" }, extra: ["승강기", "클래식카페"], go: { 클래식카페: "클래식카페" } },
+    클래식카페: { title: "클래식카페", exits: {}, extra: ["밖"], go: { 밖: "상가" } },
     식당가: {
       title: "식당가",
       exits: { 북: "식당 앞" },
@@ -318,6 +320,33 @@ export function build({
     cataRooms.push(name);
     join(from, dir, name);
   }
+  // 카타 2층: 1층 입구에서 25칸을 걸은 뒤 "아래"로 내려간다. 2층 방 이름은 "지하"로 가른다.
+  const deepRooms = cataRooms.slice(0, zones[cata1].outward.length + 1);
+  cx = cy = 0;
+  for (const dir of zones[cata2].outward.slice(zones[cata1].outward.length, -1)) {
+    const from = deepRooms.at(-1);
+    cx += (dir === "동") - (dir === "서");
+    cy += (dir === "북") - (dir === "남");
+    const name = "카타 " + cx + "," + cy;
+    rooms[name] ??= { title: "카타콤프", exits: {}, extra: [] };
+    deepRooms.push(name);
+    join(from, dir, name);
+  }
+  const stair = rooms[deepRooms.at(-1)];
+  stair.extra.push("아래");
+  stair.go = { ...stair.go, 아래: "지하 0,0" };
+  rooms["지하 0,0"] = { title: "카타콤프 2층", exits: {}, extra: [] };
+  deepRooms.push("지하 0,0");
+  cx = cy = 0;
+  for (const dir of zones[cata2].loop) {
+    const from = deepRooms.at(-1);
+    cx += (dir === "동") - (dir === "서");
+    cy += (dir === "북") - (dir === "남");
+    const name = "지하 " + cx + "," + cy;
+    rooms[name] ??= { title: "카타콤프 2층", exits: {}, extra: [] };
+    deepRooms.push(name);
+    join(from, dir, name);
+  }
   if (witchSealed) {
     const [n, dir] = witchSealed.split(" ");
     delete rooms[witchRooms[n]].exits[dir];
@@ -413,12 +442,13 @@ export function world(options = {}, saved) {
         : 1000;
     return [xp, Math.floor(xp / 10)];
   };
-  const inWitch = (at = state.at) => /^(?:마녀촌|폐허|카타) -?\d/.test(at);
+  const inWitch = (at = state.at) => /^(?:마녀촌|폐허|카타|지하) -?\d/.test(at);
   const field = () => /^(?:봉분|외딴|둥지)/.test(state.at) || inWitch();
   const witchMob = () => {
     if (options.witchMobs?.[state.at]) return options.witchMobs[state.at];
     const [x, y] = state.at.split(" ")[1].split(",").map(Number);
     if (state.at.startsWith("폐허")) return (x + y) % 2 ? "듈라한" : "악마";
+    if (state.at.startsWith("지하")) return "리빙스태튜";
     if (state.at.startsWith("카타")) return (x + y) % 2 ? "셰도우" : "오우거";
     return (x + y) % 2 ? "흑마법사" : "좀비";
   };
@@ -515,7 +545,7 @@ export function world(options = {}, saved) {
       if (options.wearStarve) state.starving = true;
     }
     if (cmd === "소지품")
-      return `${state.bag ? "1개의 불갈비\n" : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${state.weapon.bag ? `${state.weapon.bag}개의 엑토스탭\n` : ""}${Object.entries(
+      return `${state.bakkas ? `${state.bakkas}개의 박카스\n` : ""}${(state.sapphires ?? []).map((x) => `1개의 ${x}\n`).join("")}${state.bag ? `${state.bag}개의 불갈비\n` : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${state.weapon.bag ? `${state.weapon.bag}개의 엑토스탭\n` : ""}${Object.entries(
         state.food ?? {},
       )
         .filter(([, n]) => n)
@@ -603,7 +633,7 @@ export function world(options = {}, saved) {
       state.mp -= 1160;
       if (options.unwear) state.banner = false;
       state.at = "광장";
-      state.cleared = state.cleared.filter((x) => !/^(?:마녀촌|폐허|카타)/.test(x));
+      state.cleared = state.cleared.filter((x) => !/^(?:마녀촌|폐허|카타|지하)/.test(x));
       // 2026-12-19 실서버의 문구. 실제로는 약 7초 걸린다.
       return (
         "- 당신은 오번을 꺼내어 하늘높이 던지며 소리칩니다.\n" +
@@ -622,12 +652,37 @@ export function world(options = {}, saved) {
         `물의 기운이 ${state.fighting ?? "귀신"}를 적시듯이 찌릅니다. [9000]`,
       ).replace("당신은 심호흡을 합니다.\n", "");
     }
+    if (cmd === "박카스 100" && state.at === "클래식카페") {
+      if (options.bakkasPoor) return "돈이 모자랍니다.\n";
+      state.bakkas = (state.bakkas ?? 0) + 100;
+      return "박카스 100개를 주었습니다\n";
+    }
+    if (cmd === "박카스 마셔") {
+      // lateMob: 방 화면 뒤에 덤빈 몹. 첫 박카스 때 싸움이 시작된다. 싸우는 동안 reply가 있으면
+      // 그 응답으로 거절하고, hit가 있으면 마시는 사이에 그만큼 맞는다.
+      if (options.lateMob && !state.lateMob) {
+        state.lateMob = true;
+        state.fighting = "흡혈박쥐";
+      }
+      if (state.fighting && options.lateMob?.reply) return options.lateMob.reply + "\n";
+      if (state.fighting) state.hp -= options.lateMob?.hit ?? 0;
+      // bakkasReply: 마시지 못할 때의 응답. 병과 체력은 그대로다.
+      if (options.bakkasReply) return options.bakkasReply + "\n";
+      if (!state.bakkas) return "그런 물건을 가지고 있지 않습니다.\n";
+      state.bakkas--;
+      state.hp += options.bakkasHeal ?? 500;
+      return "박카스를 마십니다.\n";
+    }
+    if (state.sapphires?.some((x) => cmd === x + " 착용")) {
+      state.sapphires = state.sapphires.filter((x) => cmd !== x + " 착용");
+      return "착용합니다.\n";
+    }
     if (cmd === "불갈비 구입" && state.at === "한식집") {
-      state.bag = 1;
+      if (!options.shopPoor) state.bag++;
       return "";
     }
     if (cmd === "불갈비 먹어" && state.bag) {
-      state.bag = 0;
+      state.bag--;
       state.fullness = Math.min(100, state.fullness + (options.mealSize ?? 40));
       return "";
     }
@@ -699,10 +754,10 @@ export function world(options = {}, saved) {
     }
     if (cmd === "멸겁화") {
       if (!state.fighting) return "누구를 공격하나요?\n";
-      if (options.starve && state.mp < 469)
+      if (options.starve && !options.starve.line && state.mp < 469)
         return "당신은 정신력이 모자라 이 기술을 사용할 수 없습니다.\n";
       state.mp -= 469;
-      if (!options.starve && state.mp < 469) state.mp = 3950;
+      if ((!options.starve || options.starve.line) && state.mp < 469) state.mp = 3950;
       return cast();
     }
     if (cmd === "시작점" || (cmd === "광장" && state.at === "시작점")) {
@@ -732,6 +787,8 @@ export function world(options = {}, saved) {
     if (options.grabOnLeave?.[state.at] && !state.grabbed?.includes(state.at)) {
       (state.grabbed ??= []).push(state.at);
       state.fighting = options.grabOnLeave[state.at];
+      // grabDrain: 붙잡힌 뒤 체력이 이 값이고 오래 버틴다.
+      if (options.grabDrain) Object.assign(state, { hp: options.grabDrain, need: 8 });
     }
     if (state.fighting) return "전투중엔 움직일수 없습니다!\n";
     if (options.weak && state.fullness === 0) return "굶주린 나머지 걸음 옮기기도 어렵습니다.\n";
@@ -747,8 +804,9 @@ export function world(options = {}, saved) {
       state.lapSteps = (state.lapSteps ?? 0) + 1;
       // 배고파 현기증이 나면 정신력이 차지 않는다(2026-12-19 실서버).
       if (state.lapSteps === options.starve?.at) {
-        Object.assign(state, { fullness: 0, mp: 100, starving: true });
-        pang = "배가 너무 고파서 현기증이 납니다.\n";
+        // starve.line: 정신력은 그대로이고 이 문구와 포만감만 바뀐다(허기 1단계).
+        Object.assign(state, options.starve.line ? { fullness: options.starve.fullness } : { fullness: 0, mp: 100, starving: true });
+        pang = (options.starve.line ?? "배가 너무 고파서 현기증이 납니다.") + "\n";
       }
       if (state.lapSteps === options.hurtAt && !(options.hurtOnce && state.hurt)) {
         state.hp = 1200;

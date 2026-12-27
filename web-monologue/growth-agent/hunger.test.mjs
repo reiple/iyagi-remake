@@ -97,3 +97,8 @@ test("먹을 것이 소지품에도 더블백에도 없으면 더 공격하지 �
   assert(r.sent.includes("더블백 속봐"));
   assert(!r.sent.some((cmd) => /^(?:닭고기|개떡) 먹어$/.test(cmd)));
 });
+
+test("둥지는 허기 1단계만으로 회차를 접지 않는다", () => {
+  const r = nestRun({ starve: { at: 5, line: "당신은 조금씩 허기가 느껴집니다.", fullness: 39 } });
+  assert.equal(r.memory.nest.result.complete, true, r.out);
+});
