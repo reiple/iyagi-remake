@@ -658,6 +658,14 @@ export function world(options = {}, saved) {
       return "박카스 100개를 주었습니다\n";
     }
     if (cmd === "박카스 마셔") {
+      // lateMob: 방 화면 뒤에 덤빈 몹. 첫 박카스 때 싸움이 시작된다. 싸우는 동안 reply가 있으면
+      // 그 응답으로 거절하고, hit가 있으면 마시는 사이에 그만큼 맞는다.
+      if (options.lateMob && !state.lateMob) {
+        state.lateMob = true;
+        state.fighting = "흡혈박쥐";
+      }
+      if (state.fighting && options.lateMob?.reply) return options.lateMob.reply + "\n";
+      if (state.fighting) state.hp -= options.lateMob?.hit ?? 0;
       // bakkasReply: 마시지 못할 때의 응답. 병과 체력은 그대로다.
       if (options.bakkasReply) return options.bakkasReply + "\n";
       if (!state.bakkas) return "그런 물건을 가지고 있지 않습니다.\n";

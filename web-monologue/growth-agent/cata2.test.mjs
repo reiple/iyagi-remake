@@ -282,4 +282,33 @@ const once = (world) => {
   assert.equal(count2(r.sent, "박카스 마셔"), 1, r.out);
 };
 test("소진 문구가 없습니다 계열이면 다시 보내지 않는다", () => once({ bakkasReply: "박카스가 없습니다." }));
-test("마셔도 체력이 오르지 않으면 그 회차에는 더 마시지 않는다", () => once({ bakkasHeal: 0 }));
+test("마셔도 연달아 세 번 오르지 않으면 그 회차에는 더 마시지 않는다", () => {
+  const r = hurt({ witchHurtHp: 1800, bakkasHeal: 0 });
+  assert.equal(count2(r.sent, "박카스 마셔"), 3, r.out);
+});
+
+// 화면 뒤에 덤빈 몹: 전투 중 한 번 실패해도 싸움 뒤에는 다시 마시고 몹을 친다.
+for (const [name, lateMob, extra] of [
+  ["전투중에는 …없습니다 거절", { reply: "전투중에는 사용할 수 없습니다." }],
+  ["싸우고 이짜 거절", { reply: "지금 싸우고 이짜나요~!" }],
+  ["회복보다 큰 피해", { hit: 150 }, { bakkasHeal: 100 }],
+])
+  test(`전투 중 박카스 실패(${name}) 뒤에도 그 회차에 다시 마신다`, () => {
+    const r = hurt({ witchHurtHp: 2000, lateMob, ...extra });
+    assert(r.memory.trial.result.kills > 50, r.memory.trial.result.kills + " " + r.out);
+    assert.doesNotMatch(r.out, /박카스 없음|이번 회차는 그만/);
+  });
+
+test("싸우고 이짜 거절이 이어져도 60% 중단과 오번에 닿는다", () => {
+  const r = hurt({ witchHurtHp: 1000, bakkasReply: "지금 싸우고 이짜나요~!" });
+  assert(count2(r.sent, "박카스 마셔") <= 3, String(count2(r.sent, "박카스 마셔")));
+  assert.match(r.memory.trial.result?.reason ?? "", /체력 저하/, r.out);
+  assert.equal(r.memory.trial.result.returned, "오번", r.out);
+});
+
+test("처치 0마리 완주는 증거로 남기지 않는다", () => {
+  const r = hurt({ witchHurtHp: 2200, bakkasPoor: true });
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+  assert.equal(r.memory.trial.result.kills, 0, r.out);
+  assert.equal(r.memory.cata2.proof, undefined);
+});

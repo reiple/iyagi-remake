@@ -436,7 +436,8 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
     total.minutes += r.minutes;
   }
   if (!trial.hunt) book.result = { no: trial.witch, ...r };
-  if (r.complete && r.home && r.returned !== "치료소")
+  // 몹을 모두 지나쳐 처치 0인 완주는 사냥할 수 있다는 증거가 아니다.
+  if (r.complete && r.home && r.returned !== "치료소" && r.kills > 0)
     book.proof ??= { at: now, no: trial.witch, hunt: !!trial.hunt };
   // 광장에 돌아온 복구 가능한 중단은 실패로 세지 않고 보류 없이 다시 떠난다. 시험이면 같은
   // 번호를 다시 쓴다.

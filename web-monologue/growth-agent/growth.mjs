@@ -428,7 +428,8 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     other = body.trim().slice(0, 200);
     check(
       !/(?:^|\n)> (?!점수\n|경험치\n)/.test(body) &&
-        (cmd === "귀신 쳐" || !body.includes("싸우고 이짜")),
+        // "박카스 마셔"의 전투 중 거절은 drinkBakkas가 응답을 보고 넘긴다.
+        (cmd === "귀신 쳐" || cmd === "박카스 마셔" || !body.includes("싸우고 이짜")),
       cmd + " 중단",
     );
     refused(cmd, body);
@@ -2431,6 +2432,7 @@ async function main() {
   // 2층 완주용 박카스. 체력이 healRatio 이하일 때 싸움 밖에서 마신다.
   const bakkasStock = 15;
   const healRatio = 0.75;
+  const bakkasMisses = 3;
   const bakkasOf = (bag) => countOf(bag, "박카스");
   // 실서버 원문을 로그에서 확인할 수 있게 응답 끝을 남긴다.
   const clipOf = (text) => text.replace(/\[\d+,\d+,\d+\]/g, "").replace(/\s+/g, " ").trim().slice(-120);
@@ -2450,7 +2452,8 @@ async function main() {
     return send("소지품", /물품의 무게/);
   }
   // from 이하에서 마시기 시작해, 새 싸움을 거는 체력(engageRatio)이 될 때까지 마신다. 체력이
-  // 오르지 않는 병이 나오면 이번 회차는 그만 마시므로 반복은 끝난다.
+  // 오르지 않으면 이번 시도를 끝내고, 연달아 bakkasMisses번이면 이번 회차는 그만 마신다.
+  // 한 번의 시도 안에서는 체력이 올라야만 이어지므로 반복은 끝난다.
   async function drinkBakkas(send, from = healRatio) {
     const { trial } = memory;
     if (trial.walkHp > trial.maxHp * from) return;
@@ -2470,15 +2473,26 @@ async function main() {
         return;
       }
       readVitals(reply);
+      // 거절 문구에도 "없습니다"가 있어("전투중에는 사용할 수 없습니다.") 소진보다 먼저 본다.
+      if (/전투\s*중|싸우고 이짜/.test(reply)) {
+        status("박카스 전투 중 거절 · " + clipOf(reply));
+        return;
+      }
       if (/가지고 있지 않|가진 것이 없|그런 (물건|것)|없습니다/.test(reply)) {
         trial.noBakkas = true;
         status("박카스 없음 · " + clipOf(reply));
         return;
       }
       status(`박카스 · 체력 ${before} → ${trial.walkHp}`);
-      if (!(trial.walkHp > before)) {
-        trial.noBakkas = true;
-        status("박카스로 체력이 오르지 않음 · 이번 회차는 그만 마심 · " + clipOf(reply));
+      if (trial.walkHp > before) trial.bakkasMiss = 0;
+      else {
+        // 싸우는 중에 맞은 피해가 회복보다 클 수 있어 한 번으로는 막지 않는다.
+        trial.bakkasMiss = (trial.bakkasMiss ?? 0) + 1;
+        if (trial.bakkasMiss >= bakkasMisses) {
+          trial.noBakkas = true;
+          status("박카스로 체력이 오르지 않음 · 이번 회차는 그만 마심 · " + clipOf(reply));
+        }
+        return;
       }
     }
   }
