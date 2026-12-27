@@ -240,6 +240,53 @@ const now = { xp: 63_000_000, coins: 1_700_000, spirit: 0 };
 const neverSummit = (r) =>
   assert(!r.runs.some(([name]) => name === summit), r.out);
 
+test("묘지 회차 뒤 동전 대기 중이어도 영기 접수, 흡령부교환, 수련 순서로 진행한다", () => {
+  const r = hunting(
+    {
+      minutes: 12,
+      world: {
+        needTraining: 1,
+        paperCoins: 2_000_000,
+        start: { ...now, coins: 20_000, spirit: 10, fullPaperLine: " 4개의 꽉찬 흡령부\n" },
+      },
+    },
+    { memory: { ...proven(), coinShortAt: Date.now(), coins: 20_000 } },
+  );
+  const [trip] = between(r);
+  assert.deepEqual(trip.filter((cmd) => /^(접수|흡령부교환|지능 수련|은행)$/.test(cmd)), [
+    "접수",
+    "흡령부교환",
+    "지능 수련",
+  ], r.out);
+  assert.match(r.out, /흡령부교환 · 꽉찬 흡령부 4 → 0 · 동전 20010 → 2020010.*교환 뒤의 모의 응답/);
+});
+
+test("산촌 회차 뒤 영기 없이도 교환하고 거절, 미인식 응답, 무응답 뒤 사냥을 잇는다", () => {
+  for (const paperReply of ["교환할 수 없습니다.\n", "모르는 명령입니다. 모의 응답\n", null]) {
+    const r = runAgent(
+      {
+        minutes: 20,
+        noExchangeEcho: paperReply === null,
+        world: {
+          stats: { 지능: 219 },
+          realCost: true,
+          paperReply,
+          start: { ...now, coins: 20_000, fullPaperLine: " 꽉 찬 흡령부\n" },
+        },
+      },
+      { trial: "0", memory: { ...proven(), coinShortAt: Date.now(), coins: 20_000 } },
+    );
+    assert.equal(count(r.sent, "접수"), 0, r.out);
+    assert.equal(count(r.sent, "흡령부교환"), 1, r.out);
+    assert.equal(count(r.sent, "체질개선소"), 1, r.out);
+    assert(r.sent.indexOf("은행") > r.sent.indexOf("체질개선소"), r.out);
+    assert.match(r.out, /사냥 재개/);
+    assert.match(r.out, /흡령부교환 · 꽉찬 흡령부 1 → 1 · 동전 20000 → 20000/);
+    assert(r.out.includes(paperReply?.trim() ?? "흡령부교환 응답 없음"), r.out);
+    assert(r.memory.soulFailedAt > 0, r.out);
+  }
+});
+
 test("수련은 광장에서 시작해 정해진 길만 지나 광장에서 끝난다", () => {
   const r = hunting({ minutes: 8, world: { needTraining: 1, start: now } });
   const [trip] = between(r);

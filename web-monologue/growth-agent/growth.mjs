@@ -476,6 +476,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     if (/모르는 명령|수련할수 없/.test(body))
       throw Object.assign(new CommandFailed(cmd + " 중단"), {
         unknown: body.includes("모르는 명령"),
+        other,
       });
     if (!refusable && body.includes("전투중엔")) {
       check(
@@ -499,12 +500,14 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
   }
   // 늦은 응답을 기다릴 수 있게 보내기 전 출력을 함께 남긴다.
   const late = (error) => Object.assign(error, { before: prev.text });
-  if (silent && !blocked) throw late(new MissingReply(cmd));
+  if ((silent || (!answered && cmd === "흡령부교환")) && !blocked)
+    throw late(new MissingReply(cmd));
   // 광장에서는 기다리는 동안 다른 출력이 끼어든다. 조회는 상태를 바꾸지 않으므로
   // 원하는 답이 없으면 무응답과 똑같이 다시 물어도 된다.
   if (answered && !blocked && queries.has(cmd))
     throw late(new MissingReply(cmd, other));
-  if (answered && !blocked) throw late(new CommandFailed(cmd + " 응답 확인 실패"));
+  if (answered && !blocked)
+    throw late(Object.assign(new CommandFailed(cmd + " 응답 확인 실패"), { other }));
   throw Error(cmd + " 응답 확인 실패");
 }
 // 움직이지 않은 것이 확실한 응답.
@@ -1041,6 +1044,51 @@ export async function buyBakkas(send, walk) {
   return failed;
 }
 
+// 소지품의 꽉 찬 흡령부 수. 1개면 개수 표기가 없다. 채우는 중인 "흡령부 ( 영  기 : N )"는 세지 않는다.
+function fullPapers(bag) {
+  const found = /^[ \t]*(?:(\d+)개의[ \t]*)?꽉[ \t]*찬[ \t]*흡령부[ \t]*$/m.exec(bag);
+  return found ? Number(found[1] ?? 1) : 0;
+}
+
+const spiritInBag = /영\s*기\s*:\s*[1-9]/;
+const bagReply = /물품의 무게/;
+const coinsInBag = (bag) => Number(/(\d+)개의 동전/.exec(bag)?.[1] ?? 0);
+
+// 접수계 안에서 방금 본 소지품(bag)으로 영기를 접수하고 꽉 찬 흡령부를 동전으로 바꾼다. 마지막 소지품을
+// 돌려준다. "흡령부교환"의 응답 문구는 실서버로 확인하지 못해 성공을 판정하지 않고, 한 번만 보낸 뒤
+// 전후의 흡령부·동전과 응답 앞부분을 남긴다.
+async function tradeAtReception(send, observe, bag) {
+  if (spiritInBag.test(bag)) {
+    await send("접수", /동전으로 보상/);
+    bag = await send("소지품", bagReply);
+  }
+  const held = fullPapers(bag);
+  if (!held) return bag;
+  let reply;
+  try {
+    reply = await send("흡령부교환", anyPrompt);
+    if (/^\s*\[\d+,\d+,\d+\]\s*$/.test(reply))
+      reply = new MissingReply("흡령부교환").message;
+  } catch (error) {
+    if (!(error instanceof CommandFailed || error instanceof MissingReply)) throw error;
+    reply = error.other || error.message;
+  }
+  let after;
+  try {
+    after = await send("소지품", bagReply);
+  } catch (error) {
+    if (!(error instanceof CommandFailed || error instanceof MissingReply)) throw error;
+  }
+  observe({
+    soul: {
+      papers: [held, after === undefined ? null : fullPapers(after)],
+      coins: [coinsInBag(bag), after === undefined ? null : coinsInBag(after)],
+      reply: reply.trim().slice(0, 120),
+    },
+  });
+  return after ?? bag;
+}
+
 export async function prepareAtClinic(send, observe) {
   const bag = () => send("소지품", /물품의 무게/);
   const count = (inventory, name) =>
@@ -1065,14 +1113,13 @@ export async function prepareAtClinic(send, observe) {
   const reception = /갈수 있는 곳은 .*접수계/;
   if (
     count(inventory, "동전") < needed &&
-    /영\s*기\s*:\s*[1-9]/.test(inventory)
+    (spiritInBag.test(inventory) || fullPapers(inventory))
   ) {
     await walk([
       ["남", reception],
       ["접수계", /갈수 있는 곳은 밖/],
     ]);
-    await send("접수", /동전으로 보상/);
-    inventory = await bag();
+    inventory = await tradeAtReception(send, observe, inventory);
     await walk([
       ["밖", reception],
       ["북", square],
@@ -1186,10 +1233,8 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
     ["남", reception, "접수계 앞"],
     ["접수계", /갈수 있는 곳은 밖/, "접수계"],
   ]);
-  const bag = await send("소지품", /물품의 무게/);
-  if (/영\s*기\s*:\s*[1-9]/.test(bag)) await send("접수", /동전으로 보상/);
-  const balance = /(\d+)개의 동전/.exec(await send("소지품", /물품의 무게/));
-  let coins = Number(balance?.[1] ?? 0);
+  const bag = await tradeAtReception(send, observe, await send("소지품", bagReply));
+  let coins = coinsInBag(bag);
   await walk(homeward.접수계);
   // 지금 단계가 동전 때문에 막혔으면 필요한 동전. 은행에 다녀오기 전에는 뒤 단계의 싼 능력치를 올리지 않는다.
   let need, xp;
@@ -1551,32 +1596,33 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt, coins)
     },
   };
 }
-async function refreshAtRest(gen, deadline) {
-  async function ask(cmd, parse) {
-    const before = await output();
-    guard(before.character, gen, "running");
-    check(Date.now() < deadline, "휴식 시간 부족");
-    await api(target + "send", { text: cmd, connectionGeneration: gen });
-    const echo = "\n> " + cmd + "\n";
-    while (Date.now() < deadline) {
-      await wait(220);
-      const now = await output();
-      guard(now.character, gen, "running");
-      const diff = delta(before.text, now.text);
-      const pos = diff.indexOf(echo);
-      if (pos === -1) continue;
-      const answer = diff.slice(pos + echo.length);
-      check(
-        !/\n> (?!점수\n|경험치\n)|전투중엔|당신을 공격한다/.test(answer),
-        "휴식 중 상태 변경",
-      );
-      const value = parse(answer);
-      if (value !== undefined) return value;
-    }
-    throw Error("회차 끝 " + cmd + " 재조회 시간 초과");
+async function queryAtRest(gen, deadline, cmd, parse) {
+  const before = await output();
+  guard(before.character, gen, "running");
+  if (Date.now() >= deadline) throw new MissingReply(cmd);
+  await api(target + "send", { text: cmd, connectionGeneration: gen });
+  const echo = "\n> " + cmd + "\n";
+  while (Date.now() < deadline) {
+    await wait(220);
+    const now = await output();
+    guard(now.character, gen, "running");
+    const diff = delta(before.text, now.text);
+    const pos = diff.indexOf(echo);
+    if (pos === -1) continue;
+    const answer = diff.slice(pos + echo.length);
+    check(
+      !/\n> (?!점수\n|경험치\n)|전투중엔|당신을 공격한다/.test(answer),
+      "휴식 중 상태 변경",
+    );
+    const value = parse(answer);
+    if (value !== undefined) return value;
   }
-  const stats = await ask("점수", score);
-  const xp = await ask("경험치", experience);
+  throw new MissingReply(cmd);
+}
+
+async function refreshAtRest(gen, deadline) {
+  const stats = await queryAtRest(gen, deadline, "점수", score);
+  const xp = await queryAtRest(gen, deadline, "경험치", experience);
   return {
     state: "ok",
     latest: {
@@ -2010,6 +2056,7 @@ async function main() {
     absent,
     skipped,
     bank,
+    soul,
   }) => {
     if (place) {
       memory.place = place === "광장" ? null : place;
@@ -2022,6 +2069,14 @@ async function main() {
     if (skipped) status("이번 수련 건너뜀 · " + skipped);
     if (bank)
       status(`수련 은행 확인 · 동전 ${bank.before} → ${bank.after} · 다음 수련 기준 ${bank.need}`);
+    if (soul) {
+      const [before, after] = soul.papers;
+      // 줄지 않았으면 동전 대기 시간 동안은 대기를 깨고 다시 가지 않는다.
+      memory.soulFailedAt = after !== null && after < before ? undefined : Date.now();
+      status(
+        `흡령부교환 · 꽉찬 흡령부 ${before} → ${after ?? "미확인"} · 동전 ${soul.coins[0]} → ${soul.coins[1] ?? "미확인"} · 응답 ${JSON.stringify(soul.reply)}`,
+      );
+    }
     if (meal !== undefined) {
       data.fullness = meal;
       status("불갈비 식사 · 포만감 " + meal);
@@ -4124,19 +4179,31 @@ async function main() {
     );
     return xp;
   }
+  async function assessAfterLap(c, send, ended) {
+    const { prices, coinShortAt, trainingAt, coins, soulFailedAt } = memory;
+    const current = assessment(c, threshold, prices, coinShortAt, trainingAt, coins);
+    if (!ended || !current.view.coinWait || Date.now() - soulFailedAt < coinWaitMs)
+      return current;
+    // 동전 대기만 풀면 수련할 수 있을 때 회차 끝 소지품을 확인한다.
+    const withoutWait = assessment(c, threshold, prices, undefined, trainingAt, coins);
+    if (!withoutWait.goal || withoutWait.goal === peekGoal) return current;
+    try {
+      if (fullPapers(await send("소지품", bagReply))) return withoutWait;
+    } catch (error) {
+      if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+    }
+    return current;
+  }
   async function trainAfterLap(c, send, stats) {
     await askSkills(send);
     const ended = !!memory.lapEnd;
     const at = new Date().toISOString();
     const xp = await squareXp(c, send);
     const latest = { ...stats, experience: xp, observedAt: at };
-    const { goal } = assessment(
+    const { goal } = await assessAfterLap(
       { ...c, gameStatus: { state: "ok", latest } },
-      threshold,
-      memory.prices,
-      memory.coinShortAt,
-      memory.trainingAt,
-      memory.coins,
+      send,
+      ended,
     );
     delete memory.lapEnd;
     save(state, memory);
@@ -4408,13 +4475,11 @@ async function main() {
         c.gameStatus = await refreshAtRest(gen, stopBy - 900);
         s = c.gameStatus.latest;
       }
-      const { goal, view } = assessment(
+      const { goal, view } = await assessAfterLap(
         c,
-        threshold,
-        memory.prices,
-        memory.coinShortAt,
-        memory.trainingAt,
-        memory.coins,
+        (cmd, pattern) => queryAtRest(gen, stopBy - 900, cmd, (body) =>
+          pattern.test(body) ? body : undefined),
+        active && fresh && c.scriptState === "running",
       );
       const region = zone(selected);
       const room = roomProgress(text, selected);

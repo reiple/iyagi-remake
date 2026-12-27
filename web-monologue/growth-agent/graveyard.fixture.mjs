@@ -562,7 +562,7 @@ export function world(options = {}, saved) {
       )
         .filter(([, n]) => n)
         .map(([name, n]) => `${n}개의 ${name}\n`)
-        .join("")}영 기 : ${state.spirit}\n${state.coins}개의 동전\n물품의 무게 : 10\n`;
+        .join("")} 흡령부 ( 영  기 : ${state.spirit} )\n${state.fullPaperLine ?? ""} ${state.coins}개의 동전\n물품의 무게 : 10\n`;
     // 더블백. 속봐의 모양은 실서버에서 확인하지 못해 소지품처럼 지었다.
     if (cmd === "더블백 속봐")
       return options.doubleBag
@@ -714,6 +714,12 @@ export function world(options = {}, saved) {
       state.coins += state.spirit;
       state.spirit = 0;
       return "동전으로 보상\n";
+    }
+    if (cmd === "흡령부교환" && state.at === "접수계") {
+      if (options.paperReply !== undefined) return options.paperReply;
+      delete state.fullPaperLine;
+      state.coins += options.paperCoins;
+      return "교환 뒤의 모의 응답\n";
     }
     // master: 주술학원 수련도가 실서버(2026-12-19 영문학과)처럼 기술을 "마스터"로 보인다.
     if (cmd === "수련도" && people[state.at] === "준후" && options.master)
@@ -1342,6 +1348,10 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     const cut = scenario.cut;
     if (cut && body.text === cut.cmd && (state.lapSteps ?? 0) === cut.steps) return finish();
     timeline.push([now(), body.text, state.at]);
+    if (body.text === "흡령부교환" && scenario.noExchangeEcho) {
+      state.sent.push(body.text);
+      return Response.json({ ok: true });
+    }
     add(`\n> ${body.text}\n`);
     if (ignored(body.text)) {
       state.sent.push(body.text);
