@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  OPENSPEC_TELEMETRY: "0"
+
+jobs:
+  growth-agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # Dockerfile과 같은 버전
+      - name: OpenSpec 검증
+        working-directory: web-monologue/growth-agent
+        run: npx --yes @fission-ai/openspec@2.4.2 validate --all --strict --no-interactive
+      - run: npm ci --omit=dev --ignore-scripts
+        working-directory: web-monologue/growth-agent/overview
+      # 시험마다 모의 서버 프로세스를 띄우고 120초 제한이 있어 동시 실행을 2로 둔다.
+      - run: node --test --test-concurrency=2 web-monologue/growth-agent/*.test.mjs
+
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # 설치 스크립트는 하나도 실행하지 않는다. 타입 검사, 빌드, 시험에는 필요 없다.
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm run build # 시험의 일부가 dist의 worker를 쓴다.
+      - run: npm test
+      - run: npm ci --ignore-scripts
+        working-directory: web-monologue
+      - run: npm run build
+        working-directory: web-monologue
+      - run: npm run check
+        working-directory: web-monologue
+      - run: npm test
+        working-directory: web-monologue

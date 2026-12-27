@@ -56,13 +56,16 @@ export function runAgent(
     ),
   );
   fs.writeFileSync(path.join(dir, "agent.json"), '{"events":[]}');
+  // 저장 상태를 이어받는 시나리오는 Linux의 환경변수 한 개 한도(128KB)를 넘어 파일로 넘긴다.
+  const scenarioFile = path.join(dir, "scenario.json");
+  fs.writeFileSync(scenarioFile, JSON.stringify(scenario));
   const env = {
     ...process.env,
     ACTIVE: "1",
     MIN_XP: "50000",
     MOUNTAIN_TRIAL: "0",
     STATUS_DIR: dir,
-    GRAVEYARD_SCENARIO: JSON.stringify(scenario),
+    GRAVEYARD_SCENARIO_FILE: scenarioFile,
     GRAVEYARD_HUNT: hunt,
     NEST_TRIAL: nest,
     NEST_HUNT: nestHunt,
