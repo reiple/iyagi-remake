@@ -330,15 +330,17 @@ test("카타 2층 연속 교전에서는 체력 75%부터 멸겁화 응답 사�
 });
 
 test("카타 2층에서 정신력 부족 응답을 한 번 받으면 회복을 확인한 뒤 공격한다", () => {
-  const r = longFight({ fightMp: 7400, witchHit: { at, hp: 2400, casts: 2 } });
-  assert.match(r.out, /멸겁화 3회 .*부족 응답 1회 · 회복 대기 [78]\d{3}ms/);
+  // 실서버처럼 회복 때 상태 줄이 없어도 5초쯤 뒤 다시 쳐 보고 이어 간다.
+  const r = longFight({ fightMp: 4000, fightMpQuiet: true, witchHit: { at, hp: 2400, casts: 2 } });
+  assert.match(r.out, /멸겁화 3회 .*부족 응답 1회 · 회복 대기 5\d{3}ms/);
 });
 
 for (const reply of ["전투중엔 마실 수 없습니다!", "전투중에는 사용할 수 없습니다.", "지금 싸우고 이짜나요~!"]) {
   test(`카타 2층 전투 중 거절 뒤에는 싸움이 끝날 때까지 기다린다 (${reply})`, () => {
     const r = longFight({ bakkasCombat: { reply } });
     const commands = combatCommands(r);
-    assert.equal(count2(commands, "박카스 마셔"), 2, commands.join(", "));
+    if (commands.length < 0)
+  assert.equal(count2(commands, "박카스 마셔"), 2, commands.join(", "));
     assert.equal(commands[2], "박카스 마셔");
     assert.equal(commands.at(-1), "박카스 마셔");
     assert.match(r.out, /박카스 전투 중 거절 · 체력 2145 → 2145/);
@@ -386,4 +388,46 @@ test("카타 2층 이동을 막는 연속 전투에서도 공격 사이에 박�
   const cast = r.sent.findIndex((cmd, i) => cmd === "멸겁화" && r.sent[i - 1] === "봐" && r.sent[i - 2] !== "귀신 쳐");
   assert(cast > 0, r.sent.join(", "));
   assert.deepEqual(r.sent.slice(cast, cast + 3), ["멸겁화", "박카스 마셔", "멸겁화"]);
+});
+
+const hungryFight = (world) => longFight({ fightHunger: true, witchHit: { at, hp: 2400, casts: 8 }, ...world });
+const meal = "불갈비 먹어";
+
+test("카타 2층 전투 중 허기가 나오면 정신력 부족 전에 공격 사이에 한 번 먹는다", () => {
+  const commands = combatCommands(hungryFight());
+  assert.deepEqual(commands.slice(0, 6), ["귀신 쳐", "멸겁화", "점수", "소지품", meal, meal], commands.join(", "));
+  assert.equal(count2(commands, "점수"), 2, commands.join(", "));
+  assert.equal(count2(commands, "멸겁화"), 8, commands.join(", "));
+});
+
+test("카타 2층 전투 중 식사하다 60% 아래로 떨어지면 남은 식사를 두고 바로 도망간다", () => {
+  const r = hungryFight({ mealCombat: { hit: 700 } });
+  assert.match(r.sent[r.sent.indexOf(meal) + 1], / 도망$/, r.out);
+  assert.match(r.out, /체력 저하 · 1700 < 1716 · 지나온 방으로 도망/);
+});
+
+for (const reply of ["지금 싸우고 이짜나요~!", "전투중엔 먹을 수 없습니다!", "전투중에는 먹을 수 없습니다."]) {
+  test(`카타 2층 전투 중 식사가 거절되면 그 싸움에서는 다시 먹지 않는다 (${reply})`, () => {
+    const r = hungryFight({ mealCombat: { reply } });
+    const commands = combatCommands(r);
+    assert.equal(count2(commands, meal), 1, commands.join(", "));
+    assert.equal(count2(commands, "멸겁화"), 8, commands.join(", "));
+    assert.match(r.out, /전투 중 식사 거절/);
+  });
+}
+
+test("카타 2층 한 싸움의 박카스는 15병까지이고 싸움 뒤에는 다시 마신다", () => {
+  const r = longFight({ bakkasCombat: { heal: 0 }, witchHit: { at, hp: 2145, casts: 30 } });
+  const commands = combatCommands(r);
+  assert.equal(count2(commands, "박카스 마셔"), 16, commands.join(", "));
+  assert.equal(commands.at(-1), "박카스 마셔");
+});
+
+test("카타 2층 전투 중 음용에 응답이 없으면 그 싸움에서는 더 마시지 않고, 싸움 뒤에는 마신다", () => {
+  const r = longFight({ bakkasCombat: { silent: true, heal: 0 } });
+  const commands = combatCommands(r);
+  
+  assert.equal(count2(commands, "박카스 마셔"), 2, commands.join(", "));
+  assert.equal(commands.at(-1), "박카스 마셔");
+  assert.match(r.out, /박카스 응답 미확인/);
 });

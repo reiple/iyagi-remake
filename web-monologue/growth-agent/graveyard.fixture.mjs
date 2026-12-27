@@ -684,6 +684,11 @@ export function world(options = {}, saved) {
       if (!options.shopPoor) state.bag++;
       return "";
     }
+    // mealCombat: 싸우는 중의 식사. reply가 있으면 거절하고, hit가 있으면 먹는 사이에 그만큼 맞는다.
+    if (cmd === "불갈비 먹어" && state.fighting && options.mealCombat) {
+      if (options.mealCombat.reply) return options.mealCombat.reply + "\n";
+      state.hp -= options.mealCombat.hit ?? 0;
+    }
     if (cmd === "불갈비 먹어" && state.bag) {
       state.bag--;
       state.fullness = Math.min(100, state.fullness + (options.mealSize ?? 40));
@@ -769,6 +774,12 @@ export function world(options = {}, saved) {
       state.mp -= 469;
       if ((!options.starve || options.starve.line) && state.mp < 469) state.mp = 3950;
       if (state.witchHitDone && state.need > 1) state.hp -= options.witchHit.hit ?? 0;
+      // fightHunger: 오래 버티는 싸움의 첫 멸겁화에서 허기 문구가 나오고 포만감이 30이 된다.
+      if (options.fightHunger && state.witchHitDone && !state.fightHungry) {
+        state.fightHungry = true;
+        state.fullness = 30;
+        return cast() + "당신은 배가 고파 힘이 나지 않습니다.\n";
+      }
       return cast();
     }
     if (cmd === "시작점" || (cmd === "광장" && state.at === "시작점")) {
@@ -915,6 +926,8 @@ export function world(options = {}, saved) {
       }
       // 같은 응답이 되풀이돼도 출력 위치를 구분하도록 줄마다 번호를 붙인다.
       const reply = act(cmd);
+      // bakkasCombat.silent: 싸우는 중의 음용에 아무 응답이 없다.
+      if (cmd === "박카스 마셔" && state.fighting && options.bakkasCombat?.silent) return "";
       if (cmd === "박카스 마셔" && state.fighting && options.bakkasCombat?.reply === reply.trim())
         return reply;
       const noise = options.echo ? "" : `바람 소리 ${++replies}\n`;
@@ -1138,7 +1151,8 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
       if (now() - state.fightMpAt >= scenario.world.fightMp) {
         state.fightMpRecovered = true;
         state.mp = 3950;
-        add(`\n[${state.hp},${state.mp},${state.movement}] \n`);
+        // fightMpQuiet: 실서버처럼 회복 때 상태 줄을 따로 보내지 않는다.
+        if (!scenario.world.fightMpQuiet) add(`\n[${state.hp},${state.mp},${state.movement}] \n`);
       }
     } else if (!state.starving) state.mp = Math.min(3950, state.mp + Math.round(ms / 100));
     if (scenario.world?.heal && !state.hunting)
