@@ -44,7 +44,7 @@ async function recoverWithBank(fullPaper) {
     ["남", reception],
     ["접수계", "갈수 있는 곳은 밖"],
     fullPaper ? ["흡령부교환", "교환 뒤의 모의 응답\n" + prompt] : ["접수", "동전으로 보상"],
-    ["소지품", bag("10개의 동전")],
+    ["소지품", bag(" 흡령부 ( 영  기 : 0 )\n 10개의 동전")],
     ["밖", reception],
     ["북", square],
     ["승강기", lift],

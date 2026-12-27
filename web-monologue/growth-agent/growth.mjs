@@ -365,8 +365,8 @@ export async function moveWithCheck(
 }
 
 export class MissingReply extends Error {
-  constructor(cmd, other = "") {
-    super(cmd + " 응답 없음 · 실행 여부 불명");
+  constructor(cmd, other = "", message = cmd + " 응답 없음 · 실행 여부 불명") {
+    super(message);
     this.command = cmd;
     this.other = other;
   }
@@ -500,8 +500,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
   }
   // 늦은 응답을 기다릴 수 있게 보내기 전 출력을 함께 남긴다.
   const late = (error) => Object.assign(error, { before: prev.text });
-  if ((silent || (!answered && cmd === "흡령부교환")) && !blocked)
-    throw late(new MissingReply(cmd));
+  if (silent && !blocked) throw late(new MissingReply(cmd));
   // 광장에서는 기다리는 동안 다른 출력이 끼어든다. 조회는 상태를 바꾸지 않으므로
   // 원하는 답이 없으면 무응답과 똑같이 다시 물어도 된다.
   if (answered && !blocked && queries.has(cmd))
@@ -1599,7 +1598,7 @@ export function assessment(c, threshold, prices, coinShortAt, trainingAt, coins)
 async function queryAtRest(gen, deadline, cmd, parse) {
   const before = await output();
   guard(before.character, gen, "running");
-  if (Date.now() >= deadline) throw new MissingReply(cmd);
+  if (Date.now() >= deadline) throw new MissingReply(cmd, "", "휴식 시간 부족");
   await api(target + "send", { text: cmd, connectionGeneration: gen });
   const echo = "\n> " + cmd + "\n";
   while (Date.now() < deadline) {
@@ -1617,7 +1616,7 @@ async function queryAtRest(gen, deadline, cmd, parse) {
     const value = parse(answer);
     if (value !== undefined) return value;
   }
-  throw new MissingReply(cmd);
+  throw new MissingReply(cmd, "", "회차 끝 " + cmd + " 재조회 시간 초과");
 }
 
 async function refreshAtRest(gen, deadline) {
@@ -4872,8 +4871,9 @@ async function main() {
         guard(confirm.character, gen, "running");
         const end = lapMark(selected);
         check(
+          // 회차 끝에 소지품을 조회하면 긴 응답이 회차 표식을 밀어낸다.
           (early ||
-            (room?.endsWith(" " + end) && confirm.text.slice(-1800).includes(end))) &&
+            (room?.endsWith(" " + end) && text.slice(-1800).includes(end))) &&
             Date.now() < stopBy,
           "회차 확인 실패",
         );
