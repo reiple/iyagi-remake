@@ -1,33 +1,6 @@
 import { build } from "esbuild";
-import { mkdir, copyFile } from "node:fs/promises";
-await mkdir("dist", { recursive: true });
-await build({
-  entryPoints: ["src/main.ts"],
-  outfile: "dist/main.cjs",
-  bundle: true,
-  platform: "node",
-  format: "cjs",
-  external: ["electron"],
-});
-await build({
-  entryPoints: ["src/preload.ts"],
-  outfile: "dist/preload.cjs",
-  bundle: true,
-  platform: "node",
-  format: "cjs",
-  external: ["electron"],
-});
-await build({
-  entryPoints: ["src/renderer/main.ts"],
-  outfile: "dist/renderer.js",
-  bundle: true,
-  platform: "browser",
-  target: "chrome130",
-});
-await copyFile("src/renderer/index.html", "dist/index.html");
-await copyFile("assets/icon.svg", "dist/icon.svg");
-await copyFile("assets/icon.png", "dist/icon.png");
 
+// 루트 시험(tests/script-service.test.ts)이 쓰는 Worker 번들. 웹 앱은 web-monologue/build.mjs가 만든다.
 await build({
   entryPoints: ["src/script/worker.ts"],
   outfile: "dist/script-worker.cjs",
