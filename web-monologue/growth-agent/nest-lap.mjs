@@ -41,7 +41,7 @@ function mobOf(line, mob = nestMob) {
   // 몹 설명 속의 "반점이", "몸이", "수없이", "살이" 같은 말은 다른 주어가 아니다(2026-12-25 실서버).
   const before = line
     .slice(0, found[0].lastIndexOf(found[1]))
-    .replace(/(?:반점이|몸이|이빨이|골격이|수없이|살이) /g, "");
+    .replace(/(?:반점이|몸이|이빨이|골격이|수없이|살이|기운이|해골이) /g, "");
   if (/(?:이|가) /.test(before)) return null;
   return !/공격하고 있다/.test(line) || line.includes("당신을") ? squeeze(found[1]) : null;
 }

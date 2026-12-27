@@ -8,6 +8,7 @@ import { readView } from "./nest-lap.mjs";
 import { runAgent } from "./agent.fixture.mjs";
 import { witchDue, witchView, westMinMovement } from "./trial.mjs";
 import { direct } from "./chat.mjs";
+import { trainingPlace } from "./growth.mjs";
 
 const read = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
 const source = read("../OLD-UTF8/" + cata2);
@@ -162,4 +163,64 @@ test("설정과 이미지에 CATA2 기본값과 지도가 들어 있다", () => 
     for (const [name, value] of [["TRIAL", "0"], ["HUNT", "0"], ["MOBS", ""], ["START_DELAY", "0"]])
       assert(read(file).includes(`CATA2_${name}: "\${CATA2_${name}:-${value}}"`), file + name);
   assert.match(read("./Dockerfile"), /cata2-map\.mjs/);
+});
+
+test("1차 시험의 몹 줄은 제 이름으로 읽는다(레드리치·블랙리치가 리치로 잘리지 않는다)", () => {
+  const room = (line) => "<<  카타콤프 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n" + line + "\n[1,2,3]";
+  const view = (line) => readView(room(line), map.mobList(), [...map.passBy, ...map.avoid]);
+  for (const [name, line] of [
+    ["리치", "마법의 기운이 넘쳐흐르는 사악한 리치가 불길 위로 떠있다."],
+    ["레드리치", "엄청난 마력을 뿜어내며 강력한 레드리치가 떠있다."],
+    ["블랙리치", "무시무시한 마력을 뿜어내며 가장 강력한 블랙리치가 떠있다."],
+    ["스컬번", "수천개의 해골이 뭉쳐진 괴물 스컬번이 마구 굴러다니고 있다."],
+    ["강철가고일", "거대한 강철 가고일이 서 있다."],
+  ]) {
+    const got = view(line);
+    assert.deepEqual([got.found, got.users, got.strange], [[name], [], []], line);
+  }
+  const silvia = view("죽고서도 안식을 얻지 못한 실비아가 서 있다.");
+  assert.deepEqual([silvia.mob, silvia.users], [false, []]);
+});
+
+test("이동 중 전투에서 체력이 기준 아래면 끝까지 싸우지 않고 도망간 뒤 돌아온다", () => {
+  const r = go({ world: { grabOnLeave: { "지하 0,0": "리치" }, grabDrain: 1500 } });
+  assert(r.sent.includes("남 도망"), r.out);
+  const result = r.memory.trial.result;
+  assert.match(result.reason, /체력 저하 · 1500 < 1716/, r.out);
+  assert.equal(result.returned, "오번", r.out);
+});
+
+test("출발 전에 음식이 모자라면 식당가에서 채우고, 못 사면 떠나지 않는다", () => {
+  const r = go({ minutes: 30 });
+  const before = r.sent.slice(0, r.sent.indexOf("서양이동"));
+  assert.equal(before.filter((cmd) => cmd === "불갈비 구입").length, 10, r.out);
+  const poor = go({ minutes: 20, world: { shopPoor: true } });
+  assert(!poor.sent.includes("서양이동"), poor.out);
+  assert.match(poor.out, /먹을 것 없음 · 식당가 보충 실패/);
+});
+
+test("식당 앞에서 다시 켜면 걸어서 광장으로 돌아온다", () => {
+  const screen = "<< 광\t장 >>\n출구는 동 서 쪽\n갈수 있는 곳은 식당가 이다\n[1,2,3]";
+  assert.equal(trainingPlace(screen), "식당 앞");
+  const memory = structuredClone(proven().memory);
+  const r = go({ minutes: 20, idle: {}, world: { start: { at: "식당 앞" } } }, { memory, env: { AUTO_RESUME: "1" } });
+  assert.doesNotMatch(r.out, /복귀 경로 미확인/, r.out);
+});
+
+test("포만감 0이고 먹을 것이 없으면 정신력을 끝없이 기다리지 않고 알린다", () => {
+  const memory = structuredClone(proven().memory);
+  memory.cata2.stranded = true;
+  const r = go(
+    { minutes: 20, idle: {}, world: { start: { at: "지하 1,-2", fullness: 0, mp: 0, starving: true } } },
+    { memory, env: { AUTO_RESUME: "1" } },
+  );
+  assert.match(r.out, /포만감 0 · 먹을 것 없음/, r.out);
+});
+
+test("십이지번을 잃었다는 기록이 있으면 착용함 기록만 믿고 떠나지 않는다", () => {
+  const memory = structuredClone(proven().memory);
+  Object.assign(memory, { banner: { state: "착용함", at: Date.now() - 1000 }, bannerLost: Date.now() });
+  const r = go({ minutes: 20, world: { start: { ownBanner: false } } }, { memory, cata2: "2" });
+  assert(!r.sent.includes("서양이동"), r.out);
+  assert.match(r.out, /소지품에 십이지번 없음|십이지번 (보류|시도)/, r.out);
 });

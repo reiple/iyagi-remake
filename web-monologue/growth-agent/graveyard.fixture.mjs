@@ -543,7 +543,7 @@ export function world(options = {}, saved) {
       if (options.wearStarve) state.starving = true;
     }
     if (cmd === "소지품")
-      return `${state.bag ? "1개의 불갈비\n" : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${state.weapon.bag ? `${state.weapon.bag}개의 엑토스탭\n` : ""}${Object.entries(
+      return `${state.bag ? `${state.bag}개의 불갈비\n` : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${state.weapon.bag ? `${state.weapon.bag}개의 엑토스탭\n` : ""}${Object.entries(
         state.food ?? {},
       )
         .filter(([, n]) => n)
@@ -651,11 +651,11 @@ export function world(options = {}, saved) {
       ).replace("당신은 심호흡을 합니다.\n", "");
     }
     if (cmd === "불갈비 구입" && state.at === "한식집") {
-      state.bag = 1;
+      if (!options.shopPoor) state.bag++;
       return "";
     }
     if (cmd === "불갈비 먹어" && state.bag) {
-      state.bag = 0;
+      state.bag--;
       state.fullness = Math.min(100, state.fullness + (options.mealSize ?? 40));
       return "";
     }
@@ -760,6 +760,8 @@ export function world(options = {}, saved) {
     if (options.grabOnLeave?.[state.at] && !state.grabbed?.includes(state.at)) {
       (state.grabbed ??= []).push(state.at);
       state.fighting = options.grabOnLeave[state.at];
+      // grabDrain: 붙잡힌 뒤 체력이 이 값이고 오래 버틴다.
+      if (options.grabDrain) Object.assign(state, { hp: options.grabDrain, need: 8 });
     }
     if (state.fighting) return "전투중엔 움직일수 없습니다!\n";
     if (options.weak && state.fullness === 0) return "굶주린 나머지 걸음 옮기기도 어렵습니다.\n";
