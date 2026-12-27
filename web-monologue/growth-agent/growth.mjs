@@ -970,8 +970,9 @@ export async function withdrawAtBank(send, walk, need, coins, limit, observe = (
   return coins;
 }
 
-// 허기 문구. 1단계("조금씩 허기가")부터 먹을지 확인한다.
-export const hungerSign = /배가\s*너무\s*고파서|배가\s*고파\s*힘이|굶주린\s*나머지|허리가\s*휠|조금씩\s*허기가/;
+export const hungerSign = /배가\s*너무\s*고파서|배가\s*고파\s*힘이|굶주린\s*나머지|허리가\s*휠/;
+// 허기 1단계. 서양 사냥터에서만 먹을지 확인한다(둥지·산촌은 이 문구로 회차를 접지 않는다).
+export const firstHunger = /조금씩\s*허기가/;
 const cafeStreet = /갈수 있는 곳은 승강기 클래식카페/;
 // 방 이름 줄의 모양(<< >> 여부)에 기대지 않는다.
 const cafeRoom = /클래식\s*카페[\s\S]*갈수 있는 곳은 .*밖/;
@@ -2256,7 +2257,7 @@ async function main() {
     try {
       const added = delta(trial.tail, body);
       track(trial, added);
-      if (hungerSign.test(added)) {
+      if (hungerSign.test(added) || (trial.witch && firstHunger.test(added))) {
         trial.hungry = true;
         trial.hungerSeen = (trial.hungerSeen ?? 0) + 1;
       }
@@ -2431,6 +2432,8 @@ async function main() {
   const bakkasStock = 15;
   const healRatio = 0.75;
   const bakkasOf = (bag) => countOf(bag, "박카스");
+  // 실서버 원문을 로그에서 확인할 수 있게 응답 끝을 남긴다.
+  const clipOf = (text) => text.replace(/\[\d+,\d+,\d+\]/g, "").replace(/\s+/g, " ").trim().slice(-120);
   // 사지 못해도 사냥은 막지 않는다.
   async function stockBakkas(gen, bag) {
     if (bakkasOf(bag) >= bakkasStock) return bag;
@@ -2446,26 +2449,37 @@ async function main() {
     if (failed) status("경고 · 박카스 구입 실패 · " + failed.message);
     return send("소지품", /물품의 무게/);
   }
-  async function drinkBakkas(send) {
+  // from 이하에서 마시기 시작해, 새 싸움을 거는 체력(engageRatio)이 될 때까지 마신다. 체력이
+  // 오르지 않는 병이 나오면 이번 회차는 그만 마시므로 반복은 끝난다.
+  async function drinkBakkas(send, from = healRatio) {
     const { trial } = memory;
-    // shortcut: 한 번에 최대 10병. 한 병의 회복량은 실측 전이다.
-    for (let n = 0; n < 10 && !trial.noBakkas && trial.walkHp <= trial.maxHp * healRatio; n++) {
+    if (trial.walkHp > trial.maxHp * from) return;
+    const target = Math.ceil(trial.maxHp * (westOf(trial).engageRatio ?? engageHpRatio));
+    while (!trial.noBakkas && trial.walkHp < target) {
       const before = trial.walkHp;
       let reply;
       try {
         reply = await send("박카스 마셔", anyPrompt);
       } catch (error) {
+        // "전투중엔 …"은 sendOnce가 "이동 결과 불명"으로 던진다. 체력 중단에 닿도록 여기서 끝낸다.
+        if (error.message === "박카스 마셔 이동 결과 불명") {
+          status("박카스 전투 중 거절 · " + clipOf((await output()).text));
+          return;
+        }
         if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
         return;
       }
       readVitals(reply);
-      if (/가지고 있지 않|그런 (물건|것)/.test(reply)) {
+      if (/가지고 있지 않|가진 것이 없|그런 (물건|것)|없습니다/.test(reply)) {
         trial.noBakkas = true;
-        status("박카스 없음");
+        status("박카스 없음 · " + clipOf(reply));
         return;
       }
       status(`박카스 · 체력 ${before} → ${trial.walkHp}`);
-      if (!(trial.walkHp > before)) return;
+      if (!(trial.walkHp > before)) {
+        trial.noBakkas = true;
+        status("박카스로 체력이 오르지 않음 · 이번 회차는 그만 마심 · " + clipOf(reply));
+      }
     }
   }
   // 먹고 나서 포만감을 trial.fullness에 남긴다. 먹을 것이 없으면 trial.noFood를 세운다.
@@ -2831,6 +2845,9 @@ async function main() {
       // 언제든 오번으로 돌아올 수 있게 새로 공격하기 전에 오번 몫의 정신력을 남긴다.
       // 체력이 낮으면(최대의 engageHpRatio 아래) 새로 공격하지 않고 지나간다. 마녀촌 몹 한 마리에
       // 체력이 2,000 가까이 빠지기도 해서 최저 기준(50%)에 닿기 전에 싸움을 피한다.
+      // 75~80%에서 몹을 지나치지 않게, 칠 방에서는 80% 아래여도 마신다.
+      if (west.bakkas && nestRoom?.mob && west.stops[n] && !nestRoom.shunned.length && !nestRoom.attacked)
+        await drinkBakkas(send, west.engageRatio);
       const weak = trial.walkHp < Math.ceil(trial.maxHp * (west.engageRatio ?? engageHpRatio));
       if (weak && nestRoom?.mob && west.stops[n] && !nestRoom.attacked)
         status(`체력 낮음 · ${trial.walkHp}/${trial.maxHp} · 새로 공격하지 않고 지나가기`);

@@ -8,7 +8,7 @@ import { readView } from "./nest-lap.mjs";
 import { runAgent } from "./agent.fixture.mjs";
 import { witchDue, witchView, westMinMovement } from "./trial.mjs";
 import { direct } from "./chat.mjs";
-import { hungerSign, trainingPlace } from "./growth.mjs";
+import { firstHunger, hungerSign, trainingPlace } from "./growth.mjs";
 
 const read = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
 const source = read("../OLD-UTF8/" + cata2);
@@ -236,8 +236,8 @@ test("체력이 75% 이하면 박카스를 마시고 이어 간다", () => {
 });
 
 test("박카스를 마셔도 60% 아래면 기존대로 중단하고, 못 사도 사냥은 떠난다", () => {
-  const weak = hurt({ witchHurtHp: 300, bakkasHeal: 50 });
-  assert.equal(count2(weak.sent, "박카스 마셔"), 10, weak.out);
+  const weak = hurt({ witchHurtHp: 300, bakkasHeal: 50, start: { bakkas: 20 } });
+  assert.equal(count2(weak.sent, "박카스 마셔"), 21, weak.out);
   assert.match(weak.memory.trial.result.reason, /체력 저하/, weak.out);
   assert.equal(weak.memory.trial.result.returned, "오번", weak.out);
   const none = hurt({ witchHurtHp: 1000, bakkasPoor: true });
@@ -254,8 +254,32 @@ test("사파이어는 가진 것만 착용한다", () => {
 });
 
 test("허기 1단계 문구를 알아보고, 카페에서 멈추면 걸어 돌아오는 자리를 안다", () => {
-  assert(hungerSign.test("당신은 조금씩 허기가 느껴집니다. ( 포만감 : 39 )"));
-  assert(!hungerSign.test("당신은 이제 뿌듯한 포만감을 느낍니다."));
+  assert(firstHunger.test("당신은 조금씩 허기가 느껴집니다. ( 포만감 : 39 )"));
+  assert(!firstHunger.test("당신은 이제 뿌듯한 포만감을 느낍니다."));
   const screen = (title, ways) => "<< " + title + " >>\n출구는 서 쪽\n갈수 있는 곳은 " + ways + " 이다\n[1,2,3]";
   assert.equal(trainingPlace(screen("상가", "승강기 클래식카페")), "상가");
 });
+
+test("전투 중이라 박카스를 거절해도 60% 중단과 오번에 닿는다", () => {
+  const r = hurt({ witchHurtHp: 1000, bakkasReply: "전투중엔 마실 수 없습니다!" });
+  assert(count2(r.sent, "박카스 마셔") <= 2, String(count2(r.sent, "박카스 마셔")));
+  assert.match(r.memory.trial.result?.reason ?? "", /체력 저하/, r.out);
+  assert.equal(r.memory.trial.result.returned, "오번", r.out);
+  assert.match(r.out, /박카스 전투 중 거절/);
+});
+
+test("75~80%에서도 칠 방에서는 마시고, 80%가 될 때까지 마셔 몹을 치운다", () => {
+  const gap = hurt({ witchHurtHp: 2200 });
+  assert(gap.sent.includes("박카스 마셔"), gap.out);
+  assert.doesNotMatch(gap.out, /새로 공격하지 않고 지나가기/);
+  // 1800에서 30씩: 2288(80%)까지 17병.
+  const slow = hurt({ witchHurtHp: 1800, bakkasHeal: 30 });
+  assert.equal(count2(slow.sent, "박카스 마셔"), 17, slow.out);
+});
+
+const once = (world) => {
+  const r = hurt({ witchHurtHp: 1800, ...world });
+  assert.equal(count2(r.sent, "박카스 마셔"), 1, r.out);
+};
+test("소진 문구가 없습니다 계열이면 다시 보내지 않는다", () => once({ bakkasReply: "박카스가 없습니다." }));
+test("마셔도 체력이 오르지 않으면 그 회차에는 더 마시지 않는다", () => once({ bakkasHeal: 0 }));

@@ -658,6 +658,8 @@ export function world(options = {}, saved) {
       return "박카스 100개를 주었습니다\n";
     }
     if (cmd === "박카스 마셔") {
+      // bakkasReply: 마시지 못할 때의 응답. 병과 체력은 그대로다.
+      if (options.bakkasReply) return options.bakkasReply + "\n";
       if (!state.bakkas) return "그런 물건을 가지고 있지 않습니다.\n";
       state.bakkas--;
       state.hp += options.bakkasHeal ?? 500;
@@ -744,10 +746,10 @@ export function world(options = {}, saved) {
     }
     if (cmd === "멸겁화") {
       if (!state.fighting) return "누구를 공격하나요?\n";
-      if (options.starve && state.mp < 469)
+      if (options.starve && !options.starve.line && state.mp < 469)
         return "당신은 정신력이 모자라 이 기술을 사용할 수 없습니다.\n";
       state.mp -= 469;
-      if (!options.starve && state.mp < 469) state.mp = 3950;
+      if ((!options.starve || options.starve.line) && state.mp < 469) state.mp = 3950;
       return cast();
     }
     if (cmd === "시작점" || (cmd === "광장" && state.at === "시작점")) {
@@ -794,8 +796,9 @@ export function world(options = {}, saved) {
       state.lapSteps = (state.lapSteps ?? 0) + 1;
       // 배고파 현기증이 나면 정신력이 차지 않는다(2026-12-19 실서버).
       if (state.lapSteps === options.starve?.at) {
-        Object.assign(state, { fullness: 0, mp: 100, starving: true });
-        pang = "배가 너무 고파서 현기증이 납니다.\n";
+        // starve.line: 정신력은 그대로이고 이 문구와 포만감만 바뀐다(허기 1단계).
+        Object.assign(state, options.starve.line ? { fullness: options.starve.fullness } : { fullness: 0, mp: 100, starving: true });
+        pang = (options.starve.line ?? "배가 너무 고파서 현기증이 납니다.") + "\n";
       }
       if (state.lapSteps === options.hurtAt && !(options.hurtOnce && state.hurt)) {
         state.hp = 1200;
