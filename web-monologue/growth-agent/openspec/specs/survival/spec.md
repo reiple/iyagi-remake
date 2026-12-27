@@ -15,7 +15,7 @@
 60%와 80%, 마녀촌·폐허수도원·카타 1층은 50%와 70%다. 묘지와 벌레둥지의 최저 기준은 50%다.
 
 근거: `trial.mjs` `minHpOf`·`engageHpRatio`, `cata2-map.mjs` `minHpRatio`·`engageRatio`,
-`startLap`(3398), `stepNest`(3152). 시험: `witch.test.mjs` "체력이 70% 아래면 새 몹을 치지 않고
+`startLap`(3398), `stepNest`(3152), 묘지 혼잣말은 `src/script/single-lap.ts`. 시험: `witch.test.mjs` "체력이 70% 아래면 새 몹을 치지 않고
 지나가며, 체력 저하 기준 위면 회차는 잇는다", `graveyard.test.mjs` "체력이 절반보다 낮아지면 새로
 싸우지 않고 확인된 길로 돌아와 산촌을 재개한다". 실서버: 값의 적절성은 미확인.
 
