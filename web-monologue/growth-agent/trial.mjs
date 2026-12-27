@@ -361,6 +361,10 @@ export function witchView(no, hunt, memory, selected, stats, now = Date.now(), k
   const gaps = witchGaps(memory, stats, now, key);
   const held = book.holdAt + holdMs - now;
   const failed = book.failedAt + failHoldMs - now;
+  const noKills = key === "cata2" && !book.proof &&
+    book.result?.complete && book.result.home && book.result.kills === 0
+    ? " 처치 0마리로 주 사냥 증거가 남지 않았습니다."
+    : "";
   const [label, reason] =
     openAt(trial, key)
       ? ["진행 중", "마치면 확인된 길이나 오번으로 광장에 돌아옵니다."]
@@ -376,9 +380,9 @@ export function witchView(no, hunt, memory, selected, stats, now = Date.now(), k
             : no && book.no !== no
               ? ["대기", "다음에 광장에 있을 때 한 바퀴를 한 번 시험합니다."]
               : !hunt
-                ? ["시험 마침", `${no}번 시험을 마쳤습니다. 다시 하려면 ${env}_TRIAL 번호를 바꾸세요.`]
+                ? ["시험 마침", `${no}번 시험을 마쳤습니다. 다시 하려면 ${env}_TRIAL 번호를 바꾸세요.` + noKills]
                 : !book.proof
-                  ? ["시험 필요", "한 바퀴 완주와 광장 복귀를 확인할 때까지 가지 않습니다."]
+                  ? ["시험 필요", "한 바퀴 완주와 광장 복귀를 확인할 때까지 가지 않습니다." + noKills]
                   : book.stopped === hunt
                     ? [
                         "중지",

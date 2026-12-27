@@ -660,18 +660,21 @@ export function world(options = {}, saved) {
     if (cmd === "박카스 마셔") {
       // lateMob: 방 화면 뒤에 덤빈 몹. 첫 박카스 때 싸움이 시작된다. 싸우는 동안 reply가 있으면
       // 그 응답으로 거절하고, hit가 있으면 마시는 사이에 그만큼 맞는다.
+      let attack = "";
       if (options.lateMob && !state.lateMob) {
         state.lateMob = true;
         state.fighting = "흡혈박쥐";
+        attack = "당신을 보자, 흡혈박쥐가 갑자기 당신을 사정없이 공격한다!\n";
       }
-      if (state.fighting && options.lateMob?.reply) return options.lateMob.reply + "\n";
-      if (state.fighting) state.hp -= options.lateMob?.hit ?? 0;
+      const combat = state.fighting && (options.bakkasCombat ?? options.lateMob);
+      if (combat?.reply) return combat.reply + "\n";
+      if (combat) state.hp -= combat.hit ?? 0;
       // bakkasReply: 마시지 못할 때의 응답. 병과 체력은 그대로다.
       if (options.bakkasReply) return options.bakkasReply + "\n";
       if (!state.bakkas) return "그런 물건을 가지고 있지 않습니다.\n";
       state.bakkas--;
-      state.hp += options.bakkasHeal ?? 500;
-      return "박카스를 마십니다.\n";
+      state.hp += combat?.heal ?? options.bakkasHeal ?? 500;
+      return attack + "박카스를 마십니다.\n";
     }
     if (state.sapphires?.some((x) => cmd === x + " 착용")) {
       state.sapphires = state.sapphires.filter((x) => cmd !== x + " 착용");
@@ -754,10 +757,18 @@ export function world(options = {}, saved) {
     }
     if (cmd === "멸겁화") {
       if (!state.fighting) return "누구를 공격하나요?\n";
+      if (options.fightMp && state.witchHitDone && !state.fightMpRecovered) {
+        if (!state.fightMpAt) {
+          state.fightMpAt = Date.now();
+          state.mp = 1300;
+        }
+        return "당신은 정신력이 모자라 이 기술을 사용할 수 없습니다.\n";
+      }
       if (options.starve && !options.starve.line && state.mp < 469)
         return "당신은 정신력이 모자라 이 기술을 사용할 수 없습니다.\n";
       state.mp -= 469;
       if ((!options.starve || options.starve.line) && state.mp < 469) state.mp = 3950;
+      if (state.witchHitDone && state.need > 1) state.hp -= options.witchHit.hit ?? 0;
       return cast();
     }
     if (cmd === "시작점" || (cmd === "광장" && state.at === "시작점")) {
@@ -904,6 +915,8 @@ export function world(options = {}, saved) {
       }
       // 같은 응답이 되풀이돼도 출력 위치를 구분하도록 줄마다 번호를 붙인다.
       const reply = act(cmd);
+      if (cmd === "박카스 마셔" && state.fighting && options.bakkasCombat?.reply === reply.trim())
+        return reply;
       const noise = options.echo ? "" : `바람 소리 ${++replies}\n`;
       // 방 화면 안에는 사람과 몹, 물건 줄만 있다. 제목 없는 숲 방도 출구 줄로 화면을 알아본다.
       return (/^<<|출구는 /.test(reply) ? noise + reply : reply + noise) + prompt();
@@ -1121,7 +1134,13 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     const hunger = 400_000 / (scenario.hunger ?? 1);
     for (; now() - hungry >= hunger; hungry += hunger)
       state.fullness = Math.max(0, state.fullness - 1);
-    if (!state.starving) state.mp = Math.min(3950, state.mp + Math.round(ms / 100));
+    if (state.fightMpAt && !state.fightMpRecovered) {
+      if (now() - state.fightMpAt >= scenario.world.fightMp) {
+        state.fightMpRecovered = true;
+        state.mp = 3950;
+        add(`\n[${state.hp},${state.mp},${state.movement}] \n`);
+      }
+    } else if (!state.starving) state.mp = Math.min(3950, state.mp + Math.round(ms / 100));
     if (scenario.world?.heal && !state.hunting)
       state.hp = Math.min(2860, state.hp + Math.round(ms / 100));
     if (

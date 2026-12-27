@@ -311,4 +311,79 @@ test("처치 0마리 완주는 증거로 남기지 않는다", () => {
   assert.equal(r.memory.trial.result.complete, true, r.out);
   assert.equal(r.memory.trial.result.kills, 0, r.out);
   assert.equal(r.memory.cata2.proof, undefined);
+  assert.match(r.snapshot.cata2.reason, /처치 0마리/);
+});
+
+const longFight = (world = {}) => go({
+  minutes: 40,
+  world: { witchHit: { at, hp: 2145, casts: 8 }, ...world },
+});
+const combatCommands = ({ sent }) => {
+  const start = sent.indexOf("귀신 쳐");
+  return sent.slice(start, sent.indexOf("봐", start));
+};
+
+test("카타 2층 연속 교전에서는 체력 75%부터 멸겁화 응답 사이에 마신다", () => {
+  const r = longFight();
+  assert.deepEqual(combatCommands(r).slice(0, 4), ["귀신 쳐", "멸겁화", "박카스 마셔", "멸겁화"]);
+  assert.match(r.out, /박카스 · 체력 2145 → 2645/);
+});
+
+test("카타 2층에서 정신력 부족 응답을 한 번 받으면 회복을 확인한 뒤 공격한다", () => {
+  const r = longFight({ fightMp: 7400, witchHit: { at, hp: 2400, casts: 2 } });
+  assert.match(r.out, /멸겁화 3회 .*부족 응답 1회 · 회복 대기 [78]\d{3}ms/);
+});
+
+for (const reply of ["전투중엔 마실 수 없습니다!", "전투중에는 사용할 수 없습니다.", "지금 싸우고 이짜나요~!"]) {
+  test(`카타 2층 전투 중 거절 뒤에는 싸움이 끝날 때까지 기다린다 (${reply})`, () => {
+    const r = longFight({ bakkasCombat: { reply } });
+    const commands = combatCommands(r);
+    assert.equal(count2(commands, "박카스 마셔"), 2, commands.join(", "));
+    assert.equal(commands[2], "박카스 마셔");
+    assert.equal(commands.at(-1), "박카스 마셔");
+    assert.match(r.out, /박카스 전투 중 거절 · 체력 2145 → 2145/);
+    assert(r.out.includes(reply));
+    assert.match(r.out, /박카스 · 체력 2145 → 2645/);
+  });
+}
+
+test("카타 2층 전투 중 무회복이 세 번을 넘어도 싸움 뒤에 다시 마신다", () => {
+  const r = longFight({ bakkasCombat: { heal: 100, hit: 110 } });
+  const commands = combatCommands(r);
+  assert.equal(count2(commands, "박카스 마셔"), 8, commands.join(", "));
+  assert.match(r.out, /박카스 · 체력 2145 → 2135/);
+  assert.match(r.out, /박카스 · 체력 2075 → 2575/);
+  assert.doesNotMatch(r.out, /이번 회차는 그만 마심/);
+});
+
+test("카타 2층 전투 중 소진을 확인하면 회차에서 마시기를 끝낸다", () => {
+  const r = longFight({ bakkasReply: "박카스가 없습니다." });
+  assert.equal(count2(r.sent, "박카스 마셔"), 1);
+  assert.equal(combatCommands(r)[2], "박카스 마셔");
+  assert.match(r.out, /박카스 없음 · 체력 2145 → 2145 · 박카스가 없습니다\./);
+});
+
+test("카타 2층 전투에서 60% 미만이면 박카스보다 도망이 먼저다", () => {
+  const r = longFight({ witchHit: { at, hp: 2200, hit: 500, casts: 8 } });
+  assert.match(r.out, /체력 저하 · 1700 < 1716 · 지나온 방으로 도망/);
+  const cast = r.sent.indexOf("멸겁화");
+  assert.match(r.sent[cast + 1], / 도망$/);
+});
+
+test("카타 2층에서 한 병을 마시는 사이에 60% 아래로 떨어지면 바로 도망간다", () => {
+  const r = longFight({ bakkasCombat: { heal: 100, hit: 550 } });
+  const drink = r.sent.indexOf("박카스 마셔");
+  assert(drink > 0);
+  assert.match(r.sent[drink + 1], / 도망$/);
+  assert.match(r.out, /체력 저하 · 1695 < 1716 · 지나온 방으로 도망/);
+});
+
+test("카타 2층 이동을 막는 연속 전투에서도 공격 사이에 박카스를 마신다", () => {
+  const r = go({
+    minutes: 40,
+    world: { grabOnLeave: { [firstStop]: "레드리치" }, grabDrain: 2100 },
+  });
+  const cast = r.sent.findIndex((cmd, i) => cmd === "멸겁화" && r.sent[i - 1] === "봐" && r.sent[i - 2] !== "귀신 쳐");
+  assert(cast > 0, r.sent.join(", "));
+  assert.deepEqual(r.sent.slice(cast, cast + 3), ["멸겁화", "박카스 마셔", "멸겁화"]);
 });
