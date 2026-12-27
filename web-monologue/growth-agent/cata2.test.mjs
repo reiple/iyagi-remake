@@ -8,7 +8,7 @@ import { readView } from "./nest-lap.mjs";
 import { runAgent } from "./agent.fixture.mjs";
 import { witchDue, witchView, westMinMovement } from "./trial.mjs";
 import { direct } from "./chat.mjs";
-import { trainingPlace } from "./growth.mjs";
+import { hungerSign, trainingPlace } from "./growth.mjs";
 
 const read = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
 const source = read("../OLD-UTF8/" + cata2);
@@ -183,7 +183,7 @@ test("1차 시험의 몹 줄은 제 이름으로 읽는다(레드리치·블랙�
 });
 
 test("이동 중 전투에서 체력이 기준 아래면 끝까지 싸우지 않고 도망간 뒤 돌아온다", () => {
-  const r = go({ world: { grabOnLeave: { "지하 0,0": "리치" }, grabDrain: 1500 } });
+  const r = go({ world: { grabOnLeave: { "지하 0,0": "리치" }, grabDrain: 1500, bakkasPoor: true } });
   assert(r.sent.includes("남 도망"), r.out);
   const result = r.memory.trial.result;
   assert.match(result.reason, /체력 저하 · 1500 < 1716/, r.out);
@@ -193,7 +193,7 @@ test("이동 중 전투에서 체력이 기준 아래면 끝까지 싸우지 않
 test("출발 전에 음식이 모자라면 식당가에서 채우고, 못 사면 떠나지 않는다", () => {
   const r = go({ minutes: 30 });
   const before = r.sent.slice(0, r.sent.indexOf("서양이동"));
-  assert.equal(before.filter((cmd) => cmd === "불갈비 구입").length, 10, r.out);
+  assert.equal(before.filter((cmd) => cmd === "불갈비 구입").length, 25, r.out);
   const poor = go({ minutes: 20, world: { shopPoor: true } });
   assert(!poor.sent.includes("서양이동"), poor.out);
   assert.match(poor.out, /먹을 것 없음 · 식당가 보충 실패/);
@@ -223,4 +223,39 @@ test("십이지번을 잃었다는 기록이 있으면 착용함 기록만 믿�
   const r = go({ minutes: 20, world: { start: { ownBanner: false } } }, { memory, cata2: "2" });
   assert(!r.sent.includes("서양이동"), r.out);
   assert.match(r.out, /소지품에 십이지번 없음|십이지번 (보류|시도)/, r.out);
+});
+
+const hurt = (world, extra) => go({ world: { witchHurtAt: at, ...world } }, extra);
+const count2 = (sent, cmd) => sent.filter((x) => x === cmd).length;
+
+test("체력이 75% 이하면 박카스를 마시고 이어 간다", () => {
+  const r = hurt({ witchHurtHp: 1800 });
+  assert.equal(count2(r.sent, "박카스 100"), 1, r.out);
+  assert(r.sent.includes("박카스 마셔"), r.out);
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+});
+
+test("박카스를 마셔도 60% 아래면 기존대로 중단하고, 못 사도 사냥은 떠난다", () => {
+  const weak = hurt({ witchHurtHp: 300, bakkasHeal: 50 });
+  assert.equal(count2(weak.sent, "박카스 마셔"), 10, weak.out);
+  assert.match(weak.memory.trial.result.reason, /체력 저하/, weak.out);
+  assert.equal(weak.memory.trial.result.returned, "오번", weak.out);
+  const none = hurt({ witchHurtHp: 1000, bakkasPoor: true });
+  assert(none.sent.includes("서양이동"), none.out);
+  assert.match(none.out, /박카스 구입 실패/);
+  assert.match(none.memory.trial.result.reason, /체력 저하/, none.out);
+});
+
+test("사파이어는 가진 것만 착용한다", () => {
+  const r = go({ world: { start: { sapphires: ["사파이어핀", "사파이어반지"] } } });
+  const worn = r.sent.filter((cmd) => /^사파이어.* 착용$/.test(cmd));
+  assert.deepEqual(worn, ["사파이어핀 착용", "사파이어반지 착용"], r.out);
+  assert.equal(r.memory.trial.result.complete, true, r.out);
+});
+
+test("허기 1단계 문구를 알아보고, 카페에서 멈추면 걸어 돌아오는 자리를 안다", () => {
+  assert(hungerSign.test("당신은 조금씩 허기가 느껴집니다. ( 포만감 : 39 )"));
+  assert(!hungerSign.test("당신은 이제 뿌듯한 포만감을 느낍니다."));
+  const screen = (title, ways) => "<< " + title + " >>\n출구는 서 쪽\n갈수 있는 곳은 " + ways + " 이다\n[1,2,3]";
+  assert.equal(trainingPlace(screen("상가", "승강기 클래식카페")), "상가");
 });

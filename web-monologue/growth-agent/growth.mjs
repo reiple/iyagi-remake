@@ -565,6 +565,8 @@ export function trainingPlace(text, places) {
   if (room.exits.join() === "밖" && /^[^:\n]*입출금기/m.test(text)) return "은행";
   if (has("승강기", "은행")) return "3층 서쪽";
   if (has("식당가")) return "식당 앞";
+  if (has("클래식카페")) return "상가";
+  if (room.exits.join() === "밖" && /^\s*(?:<<\s*)?클래식카페\s*(?:>>)?\s*$/m.test(text)) return "클래식카페";
   if (has("한식집")) return "식당가";
   if (room.exits.join() === "밖" && /^\s*(?:<<\s*)?한\s*식\s*집\s*(?:>>)?\s*$/m.test(text)) return "한식집";
   const known = room.title
@@ -665,6 +667,8 @@ const fromDiner = [["밖", dinerStreet], ["북", dinerFront], ["서", square]];
 homeward["식당 앞"] = [["서", square, "광장"]];
 homeward.식당가 = [["북", dinerFront, "식당 앞"], ...homeward["식당 앞"]];
 homeward.한식집 = [["밖", dinerStreet, "식당가"], ...homeward.식당가];
+homeward.상가 = [["서", /갈수 있는 곳은 식당가/, "식당 앞"], ...homeward["식당 앞"]];
+homeward.클래식카페 = [["밖", /갈수 있는 곳은 승강기 클래식카페/, "상가"], ...homeward.상가];
 
 // 십이지번을 살 때 남겨 둘 소지품 무게와 부피. 십이지번의 무게는 확인하지 못했다.
 export const bannerRoom = 10000;
@@ -966,6 +970,28 @@ export async function withdrawAtBank(send, walk, need, coins, limit, observe = (
   return coins;
 }
 
+// 허기 문구. 1단계("조금씩 허기가")부터 먹을지 확인한다.
+export const hungerSign = /배가\s*너무\s*고파서|배가\s*고파\s*힘이|굶주린\s*나머지|허리가\s*휠|조금씩\s*허기가/;
+const cafeStreet = /갈수 있는 곳은 승강기 클래식카페/;
+// 방 이름 줄의 모양(<< >> 여부)에 기대지 않는다.
+const cafeRoom = /클래식\s*카페[\s\S]*갈수 있는 곳은 .*밖/;
+const eastOfSquare = /갈수 있는 곳은 식당가/;
+// 광장에서 클래식카페에 다녀와 박카스 100개(10,000동전)를 산다. 구입이 확인되지 않으면 광장에
+// 돌아온 뒤 그 오류를 돌려준다. 걷기 실패는 그대로 던진다.
+export async function buyBakkas(send, walk) {
+  await walk([["동", eastOfSquare], ["동", cafeStreet], ["클래식카페", cafeRoom]]);
+  let failed;
+  try {
+    await send("박카스 100", /박카스 100개를 주었습니다/);
+    const bag = await send("소지품", /물품의 무게/);
+    check(Number(/(\d+)개의 박카스/.exec(bag)?.[1]) >= 100, "박카스 구입 미확인");
+  } catch (error) {
+    failed = error;
+  }
+  await walk([["밖", cafeStreet], ["서", eastOfSquare], ["서", square]]);
+  return failed;
+}
+
 export async function prepareAtClinic(send, observe) {
   const bag = () => send("소지품", /물품의 무게/);
   const count = (inventory, name) =>
@@ -1010,20 +1036,8 @@ export async function prepareAtClinic(send, observe) {
   await eatAtSquare(send, walk, observe);
   inventory = await bag();
   if (!count(inventory, "박카스")) {
-    const east = /갈수 있는 곳은 식당가/;
-    const shops = /갈수 있는 곳은 승강기 클래식카페/;
-    await walk([
-      ["동", east],
-      ["동", shops],
-      ["클래식카페", /클래식카페\s*\n[\s\S]*갈수 있는 곳은 밖/],
-    ]);
-    await send("박카스 100", /박카스 100개를 주었습니다/);
-    check(count(await bag(), "박카스") >= 100, "박카스 구입 미확인");
-    await walk([
-      ["밖", shops],
-      ["서", east],
-      ["서", square],
-    ]);
+    const failed = await buyBakkas(send, walk);
+    if (failed) throw failed;
   }
   stats = await current();
   if (stats.hp.current < stats.hp.max * 0.8 || stats.movement.current < 100) {
@@ -1656,6 +1670,7 @@ async function main() {
     no: cata2No, hunt: cata2Hunt, delayMs: delayOf("CATA2_START_DELAY"),
     mobNames: cata2Map.mobList(process.env.CATA2_MOBS ?? ""),
     careful: true,
+    bakkas: true,
   };
   // 광장에서 서양이동으로 가는 사냥터. 앞의 것이 차례면 먼저다.
   const wests = [cata2Site, cata1Site, ruinSite, witchSite];
@@ -2259,7 +2274,6 @@ async function main() {
   // 정신력이 차지 않아 거대풍뎅이에게 "정신력이 모자라"만 되풀이했다. 먹을 것은 더블백에 있었다.
   // 그래서 이 문구가 보이거나 포만감이 낮으면 바로 먹고, 소지품에 없으면 더블백에서 꺼낸다.
   // 굶주림 단계의 문구는 산촌 혼잣말(USE_SKILL.H)의 대기문구와 2026-12-23 실서버에서 가져왔다.
-  const hungerSign = /배가\s*너무\s*고파서|배가\s*고파\s*힘이|굶주린\s*나머지|허리가\s*휠/;
   // 호롱불장수. 돌아다니는 NPC로, 옛 혼잣말(백금사냥_주술사 test.scs)에 "호롱불장수 : 어두운
   // 밤에도 다닐 수 있는 호롱불 안사시려우?"로 나온다. 소유자 지시(2026-12-19): 만나면 호롱불을
   // 산다. 사용자도 몹도 아니다(witchMap.passBy). 켜는 것은 아직 하지 않는다.
@@ -2366,14 +2380,18 @@ async function main() {
       save(state, memory);
     }
   }
-  const foods = ["불갈비", "닭고기", "개떡"];
+  // 원본 USE_SKILL.H의 밥먹기 목록과 개떡. 불갈비를 먼저 먹는다.
+  const foods = [
+    "불갈비", "닭고기", "개떡", "달걀후라이", "꼼장어", "통조림", "찬밥", "호박", "떡볶이", "튀김",
+    "순대", "라면", "통닭", "도시락", "짜장면", "짬뽕", "갈비탕", "탕수육", "불고기",
+  ];
   const fedEnough = 50;
   const feedGapMs = 60_000;
   const fullnessSign = /포만감\s*:\s*(\d+)/;
   // "1300개의 닭고기"와 "닭고기 1300개" 모두 센다. 더블백 속봐의 모양은 확인하지 못했다.
   const countOf = (text, food) =>
     Number(
-      new RegExp("(\\d+)\\s*개의\\s*" + food).exec(text)?.[1] ??
+      new RegExp("(\\d+)\\s*개의\\s*" + food + "(?![가-힣])").exec(text)?.[1] ??
         new RegExp(food + "\\s*(\\d+)\\s*개").exec(text)?.[1] ??
         0,
     );
@@ -2387,7 +2405,8 @@ async function main() {
     return send("소지품", /물품의 무게/);
   }
   // 서쪽 사냥터로 떠날 때 챙길 음식 수. 1차 2층 시험(140분)에서 소지품과 더블백이 바닥났다.
-  const foodStock = 10;
+  const foodStock = 25;
+  const sapphires = ["핀", "반지", "목걸이", "팔찌", "브로치", "버클"].map((part) => "사파이어" + part);
   const stockOf = (bag) => foods.reduce((n, food) => n + countOf(bag, food), 0);
   // 광장에서 한식집에 다녀와 불갈비를 foodStock개까지 채운다. 수가 늘지 않으면(돈 부족 등) 그만 산다.
   async function restock(gen, bag) {
@@ -2407,6 +2426,47 @@ async function main() {
     }
     await walk(fromDiner);
     return send("소지품", /물품의 무게/);
+  }
+  // 2층 완주용 박카스. 체력이 healRatio 이하일 때 싸움 밖에서 마신다.
+  const bakkasStock = 15;
+  const healRatio = 0.75;
+  const bakkasOf = (bag) => countOf(bag, "박카스");
+  // 사지 못해도 사냥은 막지 않는다.
+  async function stockBakkas(gen, bag) {
+    if (bakkasOf(bag) >= bakkasStock) return bag;
+    const send = (cmd, re, retry) => command(gen, cmd, re, retry, status, memory.agentStop);
+    const coins = countOf(bag, "동전");
+    const room = bagRoom(bag);
+    if (coins < 10000 || (room && (room.weight < bannerRoom || room.volume < bannerRoom))) {
+      status("경고 · 박카스 보충 건너뜀 · 동전 또는 소지품 여유 부족");
+      return bag;
+    }
+    status(`박카스 ${bakkasOf(bag)}개 · 클래식카페에서 보충`);
+    const failed = await buyBakkas(send, walker(send, observe));
+    if (failed) status("경고 · 박카스 구입 실패 · " + failed.message);
+    return send("소지품", /물품의 무게/);
+  }
+  async function drinkBakkas(send) {
+    const { trial } = memory;
+    // shortcut: 한 번에 최대 10병. 한 병의 회복량은 실측 전이다.
+    for (let n = 0; n < 10 && !trial.noBakkas && trial.walkHp <= trial.maxHp * healRatio; n++) {
+      const before = trial.walkHp;
+      let reply;
+      try {
+        reply = await send("박카스 마셔", anyPrompt);
+      } catch (error) {
+        if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+        return;
+      }
+      readVitals(reply);
+      if (/가지고 있지 않|그런 (물건|것)/.test(reply)) {
+        trial.noBakkas = true;
+        status("박카스 없음");
+        return;
+      }
+      status(`박카스 · 체력 ${before} → ${trial.walkHp}`);
+      if (!(trial.walkHp > before)) return;
+    }
   }
   // 먹고 나서 포만감을 trial.fullness에 남긴다. 먹을 것이 없으면 trial.noFood를 세운다.
   async function feed(send, trial = memory.trial) {
@@ -2643,6 +2703,7 @@ async function main() {
       status(spell + " 사용 불가 · 멸겁화로 대응");
       last = await brawl(send, stallLimitMs, lapStop);
     }
+    if (westOf(trial).bakkas && /싸움이 끝났습니다|공격하나요/.test(last)) await drinkBakkas(send);
     await escapeLowHp(send, last);
   }
   // 싸우다 체력이 최저 기준 아래로 떨어졌다. 공격만 멈추면 몹이 계속 때리므로(2026-12-19 전산학과
@@ -2678,6 +2739,16 @@ async function main() {
     const s = c.gameStatus?.latest;
     const measured =
       c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
+    const raw = trialSend(trial.gen);
+    const send = async (...args) => {
+      try {
+        return await raw(...args);
+      } finally {
+        await recordLapOutput();
+      }
+    };
+    if (west.bakkas && !atClinic(text) && !nestRoom?.attacked && trial.walkHp > 0 && trial.path?.rooms.length > west.west)
+      await drinkBakkas(send);
     const halt = atClinic(text)
       ? "치료소 이동 감지"
       : !(trial.hunt ? west.hunt : west.no)
@@ -2689,14 +2760,6 @@ async function main() {
             : trial.walkHp < trial.minHp
               ? `체력 저하 · ${trial.walkHp} < ${trial.minHp}`
               : null;
-    const raw = trialSend(trial.gen);
-    const send = async (...args) => {
-      try {
-        return await raw(...args);
-      } finally {
-        await recordLapOutput();
-      }
-    };
     if (halt) return turnBack(halt);
     const hungry = await keepFed(send, s, measured, westEatBelow);
     if (hungry) return turnBack(hungry);
@@ -2745,6 +2808,18 @@ async function main() {
         memory.banner = { at: Date.now(), state: "착용함", reply: clip };
         save(state, memory);
         status("십이지번 착용 · " + (clip || "응답 없음"));
+      }
+      if (n === west.west && west.book.sapphires?.length) {
+        for (const item of west.book.sapphires) {
+          try {
+            await send(item + " 착용", anyRoom);
+          } catch (error) {
+            if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+            status("경고 · " + item + " 착용 확인 실패");
+          }
+        }
+        delete west.book.sapphires;
+        save(state, memory);
       }
       // 숙요마장·하급악마가 보이는 방에서는 공격 명령을 보내지 않는다.
       if (nestRoom?.shunned.length && west.stops[n]) {
@@ -3231,6 +3306,9 @@ async function main() {
         status(name + " 보류 · 먹을 것 없음 · 식당가 보충 실패");
         return false;
       }
+      if (west.bakkas) bag = await stockBakkas(gen, bag);
+      // 원본 (300)/(340)의 악세사리모드: 가진 사파이어만 십이지번과 같은 곳에서 착용한다.
+      west.book.sapphires = sapphires.filter((item) => countOf(bag, item));
       const inBag = hasBanner(bag);
       const wearing =
         !inBag && (bannerSeen || bannerWorn() || (!memory.bannerLost && memory.banner?.state === "착용함"));

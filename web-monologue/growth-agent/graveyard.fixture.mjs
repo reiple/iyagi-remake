@@ -87,10 +87,12 @@ export function build({
     },
     "식당 앞": {
       title: "식당 앞",
-      exits: { 서: "광장" },
+      exits: { 서: "광장", 동: "상가" },
       extra: ["식당가"],
       go: { 식당가: "식당가" },
     },
+    상가: { title: "상가", exits: { 서: "식당 앞" }, extra: ["승강기", "클래식카페"], go: { 클래식카페: "클래식카페" } },
+    클래식카페: { title: "클래식카페", exits: {}, extra: ["밖"], go: { 밖: "상가" } },
     식당가: {
       title: "식당가",
       exits: { 북: "식당 앞" },
@@ -543,7 +545,7 @@ export function world(options = {}, saved) {
       if (options.wearStarve) state.starving = true;
     }
     if (cmd === "소지품")
-      return `${state.bag ? `${state.bag}개의 불갈비\n` : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${state.weapon.bag ? `${state.weapon.bag}개의 엑토스탭\n` : ""}${Object.entries(
+      return `${state.bakkas ? `${state.bakkas}개의 박카스\n` : ""}${(state.sapphires ?? []).map((x) => `1개의 ${x}\n`).join("")}${state.bag ? `${state.bag}개의 불갈비\n` : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${state.weapon.bag ? `${state.weapon.bag}개의 엑토스탭\n` : ""}${Object.entries(
         state.food ?? {},
       )
         .filter(([, n]) => n)
@@ -649,6 +651,21 @@ export function world(options = {}, saved) {
         /- 당신이 손을 내밀자[^\n]*\n[^\n]*\[9000\]/,
         `물의 기운이 ${state.fighting ?? "귀신"}를 적시듯이 찌릅니다. [9000]`,
       ).replace("당신은 심호흡을 합니다.\n", "");
+    }
+    if (cmd === "박카스 100" && state.at === "클래식카페") {
+      if (options.bakkasPoor) return "돈이 모자랍니다.\n";
+      state.bakkas = (state.bakkas ?? 0) + 100;
+      return "박카스 100개를 주었습니다\n";
+    }
+    if (cmd === "박카스 마셔") {
+      if (!state.bakkas) return "그런 물건을 가지고 있지 않습니다.\n";
+      state.bakkas--;
+      state.hp += options.bakkasHeal ?? 500;
+      return "박카스를 마십니다.\n";
+    }
+    if (state.sapphires?.some((x) => cmd === x + " 착용")) {
+      state.sapphires = state.sapphires.filter((x) => cmd !== x + " 착용");
+      return "착용합니다.\n";
     }
     if (cmd === "불갈비 구입" && state.at === "한식집") {
       if (!options.shopPoor) state.bag++;
