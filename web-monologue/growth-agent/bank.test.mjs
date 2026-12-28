@@ -80,6 +80,7 @@ async function visit({ costs = {}, stage = goal, ...options } = {}) {
     banks: sent.filter((x) => x === "은행").length,
     bank: bankCommands(sent),
     mark: seen.filter((e) => "training" in e).at(-1).training,
+    balances: seen.filter((e) => e.bank).map((e) => e.bank),
     room: world.room,
   };
 }
@@ -110,6 +111,7 @@ test("잔고가 0이면 한 번만 들르고 동전 대기를 남긴다", async 
   const r = await visit({});
   assert.deepEqual(r.bank, ["잔고"]);
   assert.equal(r.banks, 1);
+  assert.deepEqual(r.balances, [{ need: 1100, before: 0, after: 0 }]);
   assert.equal(r.short, true);
   assert.deepEqual(r.learned, []);
   assert.equal(r.mark, false);

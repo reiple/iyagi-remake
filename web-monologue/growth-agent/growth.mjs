@@ -296,18 +296,39 @@ async function output() {
   return { character, lap, text: text.replace(/\x1b\[[0-9;]*m|\r/g, "") };
 }
 
+// Local monitor echoes can split a server sentence between TCP chunks.
+const monitorEcho = /\n(?:> (?:점수|경험치)\n)+/g;
+// Any local command echo (including the agent's own commands) can split a server line between TCP chunks.
+const commandEcho = /\n(?:> [^\n]+\n)+/g;
+
 // Only accept output appended after the previous snapshot, even when the log rolls.
 export function delta(before, after) {
-  const anchor = before.slice(-2048);
-  const pos = after.indexOf(
-    anchor,
-    Math.max(0, after.length - anchor.length - 24000),
-  );
-  check(
-    anchor.length && pos >= 0 && after.indexOf(anchor, pos + 1) < 0,
-    "출력 연속성 불명",
-  );
-  return after.slice(pos + anchor.length);
+  const base = before.slice(-2048);
+  check(base.length, "출력 연속성 불명");
+  const first = after.indexOf(base);
+  check(first >= 0, "출력 연속성 불명");
+  let next = after.indexOf(base, first + 1);
+  if (next < 0) return after.slice(first + base.length);
+  // 이전 끝 2048자가 되풀이되면 보존된 이전 출력의 더 긴 구간으로 위치를 가린다.
+  let hits = [first];
+  for (; next >= 0; next = after.indexOf(base, next + 1)) hits.push(next);
+  for (let len = base.length; hits.length > 1 && len < before.length; ) {
+    const span = Math.min(before.length, len * 2);
+    hits = hits.filter((pos) => {
+      const end = pos + base.length;
+      if (end <= len) return true;
+      const take = Math.min(span, end);
+      const from = end - take;
+      const bFrom = before.length - take;
+      return (
+        after.charCodeAt(from) === before.charCodeAt(bFrom) &&
+        after.slice(from, end - len) === before.slice(bFrom, before.length - len)
+      );
+    });
+    len = span;
+  }
+  check(hits.length === 1, "출력 연속성 불명");
+  return after.slice(hits[0] + base.length);
 }
 
 export function roomKey(text) {
@@ -352,6 +373,17 @@ export class MissingReply extends Error {
 }
 // The server answered, but the command did not do what was asked.
 export class CommandFailed extends Error {}
+// 보내기 직전이나 응답을 기다리는 사이에 체력이 최저 기준 아래로 떨어졌다. 응답 누락과 달리 삼키지
+// 않고 도망을 맡은 쪽까지 올린다. unsent면 명령을 보내지 않았다.
+class LowHp extends Error {}
+// alarm(출력)이 참이 되면 남은 시간을 기다리지 않는다. gap은 출력을 확인하는 간격이다.
+async function waitUnless(ms, alarm, gap = 200) {
+  if (!alarm) return wait(ms);
+  for (const until = Date.now() + ms; Date.now() < until; ) {
+    await wait(Math.min(gap, until - Date.now()));
+    if (alarm((await output()).text)) throw new LowHp("대기 중 체력 저하");
+  }
+}
 const queries = new Set(["봐", "소지품", "수련도", "점수", "경험치", "나 봐", "엑토스탭 봐"]);
 
 // 실서버는 몇 초 안에 들어온 세 번째 점수에 답하지 않았다. 1분마다 조회하는 웹 모노로그의
@@ -359,7 +391,7 @@ const queries = new Set(["봐", "소지품", "수련도", "점수", "경험치",
 // 2026-12-17 기록에서 약 6초 안의 세 번째는 빠졌고 약 9초 간격이면 답이 왔다.
 const queryWindowMs = 10_000;
 const asked = { 점수: [], 경험치: [] };
-async function paceQuery(cmd) {
+async function paceQuery(cmd, alarm) {
   if (!asked[cmd]) return;
   const { character } = await output();
   const times = [
@@ -368,7 +400,7 @@ async function paceQuery(cmd) {
   ]
     .filter((at) => Date.now() - at < queryWindowMs)
     .sort((a, b) => b - a);
-  if (times.length >= 2) await wait(times[1] + queryWindowMs - Date.now());
+  if (times.length >= 2) await waitUnless(times[1] + queryWindowMs - Date.now(), alarm);
   asked[cmd] = [...asked[cmd].slice(-1), Date.now()];
 }
 
@@ -379,22 +411,29 @@ export async function command(
   canRetry = false,
   notify = log,
   scriptToken,
+  alarm,
 ) {
-  await paceQuery(cmd);
+  await paceQuery(cmd, alarm);
   try {
-    return await sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken);
+    return await sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken, alarm);
   } catch (error) {
     if (!(error instanceof MissingReply) || !queries.has(cmd)) throw error;
     notify(cmd + " 응답 없음 · 한 번 재조회");
     if (error.other) log(cmd, "응답 대신 받은 출력", JSON.stringify(error.other));
-    await paceQuery(cmd);
-    return sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken);
+    await paceQuery(cmd, alarm);
+    return sendOnce(gen, cmd, pattern, canRetry, "stopped", scriptToken, alarm);
   }
 }
 
-async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptToken) {
+async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptToken, alarm, limit = 6500) {
   const prev = await output();
   guard(prev.character, gen, state);
+  const heed = (text, unsent) => {
+    if (alarm?.(text)) throw Object.assign(new LowHp(cmd + " 중단 · 체력 저하"), { unsent });
+  };
+  heed(prev.text, true);
+  // 식사와 음용의 전투 중 거절은 부른 쪽이 응답을 보고 넘긴다. 도망은 앞 명령의 늦은 거절이 섞일 수 있다.
+  const refusable = cmd === "박카스 마셔" || canRetry === "meal" || cmd.endsWith(" 도망");
   await api(target + "send", {
     text: cmd,
     scriptToken,
@@ -402,7 +441,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     // 체질개선소의 능력치만 지름길로 보낸다. 오행술·십이지신술은 주술학원 수련장에서 한다.
     trainingShortcut: Object.keys(keys).some((k) => cmd === k + " 수련"),
   });
-  let deadline = Date.now() + 6500,
+  let deadline = Date.now() + limit,
     blocked = false,
     silent = false,
     answered = false,
@@ -418,18 +457,19 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
       !/\n> (?!점수\n|경험치\n)/.test(added.split(echo)[0]),
       cmd + " 입력 변경",
     );
-    if (!added.includes(echo)) continue;
-    // Local monitor echoes can split a server sentence between TCP chunks.
+    if (!added.includes(echo)) {
+      heed(now.text);
+      continue;
+    }
     const body = added
       .slice(added.indexOf(echo) + echo.length)
-      .replace(/\n> (?:점수|경험치)\n/g, "");
+      .replace(monitorEcho, "");
     answered = true;
     silent = /^\s*(?:\[\d+,\d+,\d+\])?\s*$/.test(body);
     other = body.trim().slice(0, 200);
     check(
       !/(?:^|\n)> (?!점수\n|경험치\n)/.test(body) &&
-        // "박카스 마셔"의 전투 중 거절은 drinkBakkas가 응답을 보고 넘긴다.
-        (cmd === "귀신 쳐" || cmd === "박카스 마셔" || !body.includes("싸우고 이짜")),
+        (cmd === "귀신 쳐" || refusable || !body.includes("싸우고 이짜")),
       cmd + " 중단",
     );
     refused(cmd, body);
@@ -437,7 +477,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
       throw Object.assign(new CommandFailed(cmd + " 중단"), {
         unknown: body.includes("모르는 명령"),
       });
-    if (body.includes("전투중엔")) {
+    if (!refusable && body.includes("전투중엔")) {
       check(
         canRetry &&
           /전투중엔 움직일\s*수 없습니다/.test(body) &&
@@ -455,6 +495,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
       )
         return { blocked: true };
     } else if (pattern.test(body)) return body;
+    heed(now.text);
   }
   // 늦은 응답을 기다릴 수 있게 보내기 전 출력을 함께 남긴다.
   const late = (error) => Object.assign(error, { before: prev.text });
@@ -480,17 +521,17 @@ function refused(cmd, body) {
 const lateWaitMs = 3 * 60_000;
 const roomCommand =
   /^(?:봐|동|서|남|북|나가는길|광장|땅속|위|서양이동|샛길|마녀촌|한국이동|숲|토굴|폐허수도원|돌문|아래)(?: 도망)?$/;
-async function lateReply(gen, cmd, pattern, canRetry, before, notify, scriptToken) {
+async function lateReply(gen, cmd, pattern, canRetry, before, notify, scriptToken, alarm) {
   const waiting = () => notify(cmd + " 응답 지연 · 다시 보내지 않고 결과 확인");
   waiting();
   const last = /물품의 무게[\s\S]*\[\d+,\d+,\d+\]/;
   try {
-    await sendOnce(gen, "소지품", last, false, "stopped", scriptToken);
+    await sendOnce(gen, "소지품", last, false, "stopped", scriptToken, alarm);
   } catch (error) {
     if (!(error instanceof MissingReply)) throw error;
     for (const until = Date.now() + lateWaitMs; ; ) {
       if (Date.now() > until) return null;
-      await wait(2000);
+      await waitUnless(2000, alarm);
       waiting();
       const now = await output();
       guard(now.character, gen, "stopped");
@@ -847,6 +888,7 @@ export async function fightOff(
   stop = () => false,
   spell = "멸겁화",
   onShort,
+  between,
 ) {
   const until = Date.now() + limit;
   let short = 0,
@@ -870,6 +912,11 @@ export async function fightOff(
       throw Object.assign(new CommandFailed(spell + " 응답 없음"), { unknown: true });
     if (reply) silent = -1;
     if (/공격하나요|싸움이 끝났습니다/.test(reply) || stop(reply)) return reply;
+    if (reply && between) {
+      const waited = await between(reply);
+      if (stop()) return reply;
+      if (waited) continue;
+    }
     short = /모자라/.test(reply) ? short + 1 : 0;
     if (short >= shortRun && onShort) {
       short = 0;
@@ -1282,7 +1329,9 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
   // 은행은 한 번 다녀올 때 한 번만 간다. 그래도 모자라면 coinShort가 남아 2시간 쉰다.
   if (need) {
     observe({ training: true });
+    const before = coins;
     coins = await withdrawAtBank(send, walk, need, coins, withdrawLimit, observe, Infinity);
+    observe({ bank: { need, before, after: coins } });
     observe({ rows: seen, xp, coins });
     banked = true;
     // 은행에 다녀와도 모자라면 이때 뒤 단계의 싼 능력치를 허용한다.
@@ -1960,6 +2009,7 @@ async function main() {
     training,
     absent,
     skipped,
+    bank,
   }) => {
     if (place) {
       memory.place = place === "광장" ? null : place;
@@ -1970,6 +2020,8 @@ async function main() {
     if (absent)
       status(absent + " 부재 · 잠시 뒤 재확인 " + n + "/" + teacherChecks);
     if (skipped) status("이번 수련 건너뜀 · " + skipped);
+    if (bank)
+      status(`수련 은행 확인 · 동전 ${bank.before} → ${bank.after} · 다음 수련 기준 ${bank.need}`);
     if (meal !== undefined) {
       data.fullness = meal;
       status("불갈비 식사 · 포만감 " + meal);
@@ -2034,18 +2086,61 @@ async function main() {
     phase = home ? "광장 복귀" : "확인 필요";
     status(trialSummary(trial));
   }
+  // 에이전트가 직접 도는 서쪽 회차에서 체력이 최저 기준 아래로 떨어졌는지 보는 한 곳이다. 보내기,
+  // 응답 대기, 쉬는 대기가 모두 이것으로 멈춘다. 싸우는 동안(fightWest)은 언제나 보고, 그 밖에는 체력이
+  // 기준 이상일 때만 본다(이미 낮으면 돌아가는 중이다).
+  let fighting = false;
+  // 사냥 중 최저 기준 아래를 한 번 읽으면(readVitals) 체력이 회복해도 그 회차는 끝이다. lapStop과
+  // 보내기(trialSend)가 본다.
+  const lowHp = () => memory.trial.walkHp < memory.trial.minHp;
+  const halted = () => !!memory.trial?.fled && memory.trial.stage === "hunt";
+  function lowAlarm() {
+    const { trial } = memory;
+    if (!trial?.witch) return;
+    if (!fighting && (trial.stage !== "hunt" || lowHp() || trial.fled)) return;
+    return (text) => {
+      readNew(text);
+      return lowHp() || halted();
+    };
+  }
+  // 도망 응답을 기다리다 더 맞으면 아직 싸우는 중이다. 처음 부를 때(보내기 직전)는 견줄 체력만 읽는다.
+  function hitAlarm() {
+    let peak = 0;
+    return (text) => {
+      readNew(text);
+      const hit = memory.trial.walkHp < peak;
+      peak = Math.max(peak, memory.trial.walkHp);
+      return hit;
+    };
+  }
+  // 싸움 밖의 쉬는 대기는 몇 분씩 이어져 1초마다만 본다.
+  const breathe = (ms) => waitUnless(ms, lowAlarm(), fighting ? 200 : 1000);
+  const escapeLookMs = 2000;
   const trialSend = (gen) => async (cmd, re, retry) => {
-    const fight = retry && "fight";
+    // "meal"은 전투 중 식사다. 거절 응답을 feed가 보고 넘긴다.
+    const fight = retry === "meal" ? retry : retry && "fight";
     const token = memory.agentStop;
-    if (!roomCommand.test(cmd)) return command(gen, cmd, re, fight, status, token);
+    // "escape"는 체력 저하로 벗어나는 명령(flee, escapeLowHp)이다. 응답이 늦어도 소지품을 물으며
+    // 기다리지 않고(lateReply) 부른 쪽이 봐로 확인한다.
+    const escape = retry === "escape";
+    if (escape && roomCommand.test(cmd))
+      return sendOnce(
+        gen, cmd, re, fight, "stopped", token,
+        cmd.endsWith(" 도망") ? hitAlarm() : undefined,
+        cmd === "봐" ? escapeLookMs : undefined,
+      );
+    // 끝내기로 정해진 회차에서는 방 확인 말고는 보내지 않는다.
+    if (halted() && !escape && cmd !== "봐") throw new LowHp(cmd + " 보류 · " + memory.trial.fled);
+    const alarm = lowAlarm();
+    if (!roomCommand.test(cmd)) return command(gen, cmd, re, fight, status, token, alarm);
     try {
-      return await sendOnce(gen, cmd, re, fight, "stopped", token);
+      return await sendOnce(gen, cmd, re, fight, "stopped", token, alarm);
     } catch (error) {
       if (error.before === undefined) throw error;
-      const reply = await lateReply(gen, cmd, re, fight, error.before, status, token);
+      const reply = await lateReply(gen, cmd, re, fight, error.before, status, token, alarm);
       if (reply) return reply;
       if (cmd !== "봐") throw error;
-      return sendOnce(gen, cmd, re, fight, "stopped", token);
+      return sendOnce(gen, cmd, re, fight, "stopped", token, alarm);
     }
   };
   function trialPath() {
@@ -2117,11 +2212,23 @@ async function main() {
     status("도망 실패 · 멸겁화로 끝까지 대응");
     return moveWithCheck(send, cmd, re, from, () => brawl(send));
   }
+  // 서쪽 회차를 끝낼 사유를 남긴다. 광장을 떠난 뒤 돌아가기 전까지만 남긴다.
+  function endLap(reason) {
+    const { trial } = memory;
+    if (!trial.witch || !trial.departReady || trial.stage !== "hunt") return;
+    trial.fled = reason;
+    save(state, memory);
+  }
+  // text의 상태 줄을 모두 본다. 가장 낮은 체력으로 중단을, 마지막 줄로 지금 상태를 정한다.
   function readVitals(text) {
     const { trial } = memory;
-    const last = [...text.matchAll(/\[(\d+),(\d+),(\d+)\]/g)].at(-1);
-    if (!last) return false;
-    const [hp, mp, movement] = last.slice(1).map(Number);
+    const vitals = [...text.replace(commandEcho, "").matchAll(/\[(\d+),(\d+),(\d+)\]/g)].map((x) =>
+      x.slice(1).map(Number),
+    );
+    if (!vitals.length) return false;
+    const [hp, mp, movement] = vitals.at(-1);
+    const least = Math.min(...vitals.map(([x]) => x));
+    if (least < trial.minHp && !trial.fled?.startsWith("체력 저하")) endLap(`체력 저하 · ${least} < ${trial.minHp}`);
     trial.walkHp = hp;
     trial.lowHp = Math.min(trial.lowHp, hp);
     trial.lowMp = Math.min(trial.lowMp, mp);
@@ -2140,7 +2247,7 @@ async function main() {
     const token = memory.agentStop;
     let { text: seen } = await output();
     const tools = {
-      pause: wait,
+      pause: breathe,
       tell: status,
       ask: async () => readVitals(await send("봐", prompt)),
       async read() {
@@ -2165,9 +2272,10 @@ async function main() {
       if (result === "attacked" && !fleeing) {
         trial.fights++;
         status("쉬는 중 전투 · 멸겁화로 대응");
-        await brawl(send, nestFightMs, lapStop);
+        const last = await fightWest(send, lapStop, "멸겁화", nestFightMs);
+        if (trial.witch && inward) await escapeLowHp(send, last);
         ({ text: seen } = await output());
-        if (trial.walkHp < trial.minHp) return;
+        if (trial.walkHp < trial.minHp || halted()) return;
         continue;
       }
       if (result === "limit") trial.restFailed = true;
@@ -2183,7 +2291,8 @@ async function main() {
     const keyOf = trial.witch ? witchMap.roomKeyOf : roomKey;
     if (trial.witch && re === prompt) re = witchMap.arrival;
     // 폐허수도원·카타 1층에서 가스트 같은 공격 금지 대상에게 붙잡히면 치지 않고 가려던 쪽으로 도망간다.
-    const flee = Symbol("flee");
+    const leave = Symbol("leave");
+    const low = () => !!trial.witch && (lowHp() || halted());
     const shunnedHere = async () =>
       !!trial.witch && !!westOf(trial).careful &&
       westOf(trial).shunned(await send("봐", witchMap.arrival)).length > 0;
@@ -2205,7 +2314,7 @@ async function main() {
           teleport ? witchMap.moved : re,
           from,
           async (dir, n) => {
-            if (await shunnedHere()) throw flee;
+            if (low() || (await shunnedHere())) throw leave;
             trial.fights++;
             status(dir + " 이동 중 전투 · 멸겁화로 대응 " + n);
             // 사용자로 센 방을 떠나다 덤벼든 것은 그 방의 몹이다.
@@ -2215,16 +2324,17 @@ async function main() {
               trial.crowdedAt = null;
               status("사용자로 본 대상이 먼저 덤빈 몹 · 사용자 겹침에서 뺌");
             }
-            const low = () => !!trial.witch && trial.walkHp < trial.minHp;
-            const last = await brawl(send, stallLimitMs, low);
-            if (low() && !/싸움이 끝났습니다|공격하나요/.test(last)) throw flee;
+            const last = await fightWest(send, low);
+            if (low() && !fightEnded.test(last)) throw leave;
+            if (halted()) throw new StayedPut(trial.fled);
           },
           keyOf,
         ).catch(async (error) => {
-          if (error !== flee) throw error;
+          if (error !== leave) throw error;
           status(cmd + "쪽으로 도망 · 공격 금지 대상은 치지 않고 체력이 낮으면 싸우지 않음");
-          const fled = await slipAway(send, cmd, witchMap.arrival);
+          const fled = await flee(send, cmd, from);
           if (!fled) throw new StayedPut(cmd + "쪽으로 도망 실패");
+          if (halted()) trial.away = true;
           return fled;
         });
     if (teleport && !keyOf(reply)) {
@@ -2239,6 +2349,7 @@ async function main() {
     readVitals(reply);
     roomReplied = reply;
     const position = keyOf(reply);
+    if (trial.cata2 && position) Object.assign(trial, { bakkasFight: false, bakkasRefused: false, combatDrinks: 0 });
     if (position) observe({ position });
     return position;
   };
@@ -2247,29 +2358,49 @@ async function main() {
   // 모르는 이동은 trial.path에 저장한다.
   let roomReplied = "",
     watchedLap,
-    nestRoom;
+    nestRoom,
+    readTail = { trial: null, text: "" };
   const inside = nestMap.end - nestMap.gate;
-  // 새로 온 출력에서 처치와 피해, 체력과 이동력을 쌓는다.
-  async function recordLapOutput() {
+  // 새로 온 출력에서 처치와 피해, 체력과 이동력을 쌓는다. 지난번에 읽은 곳 다음부터 한 번씩만 읽어,
+  // 출력이 길거나 다른 명령(웹 모노로그의 점수·경험치와 자체 명령)이 끼어도 놓치지 않는다.
+  function readNew(text) {
     const { trial } = memory;
-    const { text } = await output();
-    const body = text.slice(0, text.lastIndexOf("\n") + 1);
-    const kills = trial.kills;
+    const before = readTail.trial === trial ? readTail.text : (trial.tail ?? "");
+    let fresh = text,
+      lost = false;
     try {
-      const added = delta(trial.tail, body);
-      track(trial, added);
-      if (hungerSign.test(added) || (trial.witch && firstHunger.test(added))) {
-        trial.hungry = true;
-        trial.hungerSeen = (trial.hungerSeen ?? 0) + 1;
-      }
-      if (lampSeller.test(added)) trial.lampSeen = true;
+      fresh = delta(before, text);
     } catch {
-      trial.missed = true;
+      lost = true;
     }
-    trial.tail = body.slice(-2048);
+    // 상태 줄은 줄바꿈 없이 끝나기도 한다. 덜 온 줄은 다음에 읽는다.
+    let added = /^[\s\S]*(?:\n|\[\d+,\d+,\d+\])/.exec(fresh.replace(commandEcho, ""))?.[0] ?? "";
+    // 읽은 데까지의 원문 길이. 그 안에서 걷어낸 명령 표시를 도로 더한다.
+    let read = added.length;
+    for (const { 0: echo, index } of fresh.matchAll(commandEcho)) if (index < read) read += echo.length;
+    const seen = text.slice(0, text.length - fresh.length + read);
+    readTail = { trial, text: seen.slice(-128_000) };
+    trial.tail = seen.slice(-2048);
+    if (lost) {
+      trial.missed = true;
+      // 사냥 중이면 못 본 사이에 낮아졌을 수 있다. 광장에서는 지난 회차의 줄일 수 있어 지금 상태만 본다.
+      if (trial.path?.rooms.length > 1 && !trial.fled) endLap("출력 연속성 불명 · 놓친 체력 확인 불가");
+      added = added.match(/\[\d+,\d+,\d+\]/g)?.at(-1) ?? "";
+    }
+    const kills = trial.kills;
+    track(trial, added);
+    readVitals(added);
+    if (hungerSign.test(added) || (trial.witch && firstHunger.test(added))) {
+      trial.hungry = true;
+      trial.hungerSeen = (trial.hungerSeen ?? 0) + 1;
+    }
+    if (lampSeller.test(added)) trial.lampSeen = true;
     if (trial.kills > kills) trial.progressAt = Date.now();
-    readVitals(text.slice(-2048));
-    trial.dead = atClinic(text);
+  }
+  async function recordLapOutput() {
+    const { text } = await output();
+    readNew(text);
+    memory.trial.dead = atClinic(text);
   }
   const stalled = (trial) => Date.now() - trial.progressAt > stallLimitMs;
   // 배고픔. 2026-12-19 실서버의 벌레둥지 22/28에서 "배가 너무 고파서 현기증이 납니다."가 나온 뒤
@@ -2429,10 +2560,11 @@ async function main() {
     await walk(fromDiner);
     return send("소지품", /물품의 무게/);
   }
-  // 2층 완주용 박카스. 체력이 healRatio 이하일 때 싸움 밖에서 마신다.
+  // 2층 완주용 박카스.
   const bakkasStock = 15;
   const healRatio = 0.75;
   const bakkasMisses = 3;
+  const bakkasPerFight = 15;
   const bakkasOf = (bag) => countOf(bag, "박카스");
   // 실서버 원문을 로그에서 확인할 수 있게 응답 끝을 남긴다.
   const clipOf = (text) => text.replace(/\[\d+,\d+,\d+\]/g, "").replace(/\s+/g, " ").trim().slice(-120);
@@ -2451,42 +2583,48 @@ async function main() {
     if (failed) status("경고 · 박카스 구입 실패 · " + failed.message);
     return send("소지품", /물품의 무게/);
   }
-  // from 이하에서 마시기 시작해, 새 싸움을 거는 체력(engageRatio)이 될 때까지 마신다. 체력이
-  // 오르지 않으면 이번 시도를 끝내고, 연달아 bakkasMisses번이면 이번 회차는 그만 마신다.
-  // 한 번의 시도 안에서는 체력이 올라야만 이어지므로 반복은 끝난다.
-  async function drinkBakkas(send, from = healRatio) {
+  // 싸움 밖에서는 체력이 오르는 동안 80%까지 채운다. 교전 중에는 공격 사이에 한 병만 마신다.
+  const bakkasRefused = /전투[ \t]*중|싸우고 이짜/;
+  const bakkasEmpty = /가지고 있지 않|가진 것이 없|그런 (물건|것)|없습니다/;
+  const bakkasReply = new RegExp(`${anyPrompt.source}|(?:${bakkasRefused.source}|${bakkasEmpty.source})[^\\n]*\\n`);
+  async function drinkBakkas(send, from = healRatio, fighting = false) {
     const { trial } = memory;
-    if (trial.walkHp > trial.maxHp * from) return;
+    if (trial.dead || trial.walkHp > trial.maxHp * from ||
+      (fighting
+        ? trial.walkHp < trial.minHp || trial.bakkasRefused || trial.combatDrinks >= bakkasPerFight
+        : trial.bakkasFight)) return;
     const target = Math.ceil(trial.maxHp * (westOf(trial).engageRatio ?? engageHpRatio));
     while (!trial.noBakkas && trial.walkHp < target) {
       const before = trial.walkHp;
+      const attempt = trial.bakkasAttempts = (trial.bakkasAttempts ?? 0) + 1;
       let reply;
+      if (fighting) trial.combatDrinks = (trial.combatDrinks ?? 0) + 1;
       try {
-        reply = await send("박카스 마셔", anyPrompt);
+        reply = await send("박카스 마셔", bakkasReply);
       } catch (error) {
-        // "전투중엔 …"은 sendOnce가 "이동 결과 불명"으로 던진다. 체력 중단에 닿도록 여기서 끝낸다.
-        if (error.message === "박카스 마셔 이동 결과 불명") {
-          status("박카스 전투 중 거절 · " + clipOf((await output()).text));
-          return;
-        }
+        status(`박카스 응답 미확인 · 체력 ${before} → ${trial.walkHp} · ${error.message} · 시도 ${attempt}`);
         if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+        if (fighting) trial.bakkasRefused = true;
         return;
       }
-      readVitals(reply);
+      const hp = `체력 ${before} → ${trial.walkHp}`;
+      if (attackedBy(reply)) trial.bakkasFight = true;
       // 거절 문구에도 "없습니다"가 있어("전투중에는 사용할 수 없습니다.") 소진보다 먼저 본다.
-      if (/전투\s*중|싸우고 이짜/.test(reply)) {
-        status("박카스 전투 중 거절 · " + clipOf(reply));
+      if (bakkasRefused.test(reply)) {
+        trial.bakkasFight = true;
+        trial.bakkasRefused = true;
+        status(`박카스 전투 중 거절 · ${hp} · ${clipOf(reply.split("\n").find((line) => bakkasRefused.test(line)))} · 시도 ${attempt}`);
         return;
       }
-      if (/가지고 있지 않|가진 것이 없|그런 (물건|것)|없습니다/.test(reply)) {
+      if (bakkasEmpty.test(reply)) {
         trial.noBakkas = true;
-        status("박카스 없음 · " + clipOf(reply));
+        status(`박카스 없음 · ${hp} · ${clipOf(reply.split("\n").find((line) => bakkasEmpty.test(line)))} · 시도 ${attempt}`);
         return;
       }
-      status(`박카스 · 체력 ${before} → ${trial.walkHp}`);
+      status(`박카스 · ${hp} · 시도 ${attempt}`);
+      if (fighting || trial.bakkasFight || trial.dead) return;
       if (trial.walkHp > before) trial.bakkasMiss = 0;
       else {
-        // 싸우는 중에 맞은 피해가 회복보다 클 수 있어 한 번으로는 막지 않는다.
         trial.bakkasMiss = (trial.bakkasMiss ?? 0) + 1;
         if (trial.bakkasMiss >= bakkasMisses) {
           trial.noBakkas = true;
@@ -2503,7 +2641,7 @@ async function main() {
     trial.hungry = false;
     // 실서버는 7초 안의 세 번째 점수에 답하지 않아 점수 사이를 띄운다.
     const fullness = async (gap) => {
-      if (gap) await wait(4000);
+      if (gap) await breathe(4000);
       return Number(fullnessSign.exec(await send("점수", fullnessSign))?.[1]);
     };
     try {
@@ -2519,6 +2657,7 @@ async function main() {
           return status("먹을 것 없음 · 소지품과 더블백 모두 확인");
         }
       }
+      memory.food = food;
       let left = countOf(bag, food);
       for (let round = 0; round < 4 && now < fedEnough && left > 0; round++) {
         for (let n = 0; n < 3 && left > 0; n++, left--) {
@@ -2532,6 +2671,27 @@ async function main() {
     } catch (error) {
       if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
       status("식사 확인 실패 · " + error.message);
+    }
+  }
+  // 전투 중 식사. 점수와 가방 조회는 60% 확인을 늦추므로 마지막으로 확인한 음식 명령만 하나씩
+  // 보낸다. 허기는 남겨 두어 정확한 포만감 확인과 가방 꺼내기를 싸움 뒤 feed가 하게 한다.
+  const fightMeals = 3;
+  const eaten = /먹습니다|먹었습니다|못\s*먹겠다/;
+  const sated = /뿌듯|못\s*먹겠다/;
+  async function fightMeal(send, stop) {
+    for (let n = 0; n < fightMeals && memory.food && !stop(); n++) {
+      let reply;
+      try {
+        reply = await send(memory.food + " 먹어", anyPrompt, "meal");
+      } catch (error) {
+        if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
+        return status("전투 중 식사 중단 · " + error.message);
+      }
+      // 거절이나 모르는 응답이면 더 보내지 않는다.
+      if (bakkasRefused.test(reply) || !eaten.test(reply))
+        return status("전투 중 식사 중단 · " + clipOf(reply));
+      memory.trial.meals = (memory.trial.meals ?? 0) + 1;
+      if (sated.test(reply)) return;
     }
   }
   // 산촌은 혼잣말이 돌아 회차 안의 식사(keepFed)가 없다. 혼잣말(USE_SKILL.H의 밥먹기)은 허기
@@ -2639,7 +2799,7 @@ async function main() {
   async function waitMp() {
     const { trial } = memory;
     trial.mpWaitMs = (trial.mpWaitMs ?? 0) + 15_000;
-    await wait(15_000);
+    await breathe(15_000);
   }
   // 정신력이 모자라 기술이 연달아 거절되면 먹고 기다린다.
   async function shortOfMp(send) {
@@ -2651,18 +2811,91 @@ async function main() {
   }
   // 사냥 중의 전투. 정신력이 모자라면 shortOfMp로 넘긴다.
   const brawl = (send, limit = stallLimitMs, stop = () => false, spell = "멸겁화") =>
-    fightOff(send, wait, limit, stop, spell, memory.trial && (() => shortOfMp(send)));
+    fightOff(send, breathe, limit, stop, spell, memory.trial && (() => shortOfMp(send)));
+  const fightEnded = /공격하나요|싸움이 끝났습니다/;
+  // 실서버는 정신력이 차도 상태 줄을 보내지 않아 대개 끝까지 기다린 뒤 다시 쳐 본다.
+  const combatMpWaitMs = 5000;
+  // 체력이 최저 기준 아래로 떨어지면 응답을 기다리던 중이어도 끝내고 빈 응답을 돌려준다. 싸움이
+  // 끝난 것은 응답 원문(fightEnded)으로만 알 수 있다.
+  async function fightWest(...args) {
+    fighting = true;
+    try {
+      return await fightUntilLow(...args);
+    } catch (error) {
+      if (!(error instanceof LowHp)) throw error;
+      return "";
+    } finally {
+      fighting = false;
+    }
+  }
+  async function fightUntilLow(send, stop, spell = "멸겁화", limit = stallLimitMs) {
+    const { trial } = memory;
+    const inCata2 = trial.cata2 && trial.stage !== "return" && trial.path.rooms.length > cata2Site.gate;
+    if (!inCata2) {
+      const last = await brawl(send, limit, stop, spell);
+      if (trial.cata2 && fightEnded.test(last)) Object.assign(trial, { bakkasFight: false, bakkasRefused: false, combatDrinks: 0 });
+      return last;
+    }
+    let triedMeal = false;
+    let casts = 0, unanswered = 0, short = 0, lastAt, longestGap = 0, lowestMp = trial.mp;
+    const startMp = trial.mp;
+    const waitBefore = trial.mpWaitMs ?? 0;
+    const cast = async (cmd, pattern) => {
+      const now = Date.now();
+      if (lastAt !== undefined) longestGap = Math.max(longestGap, now - lastAt);
+      lastAt = now;
+      casts++;
+      try {
+        const reply = await send(cmd, pattern);
+        if (/정신력이\s*모자라/.test(reply)) short++;
+        return reply;
+      } catch (error) {
+        if (error.unsent) casts--;
+        else unanswered++;
+        throw error;
+      } finally {
+        lowestMp = Math.min(lowestMp, trial.mp);
+      }
+    };
+    try {
+      // 정신력 부족은 아래에서 모두 다루므로 shortOfMp(60% 확인 없는 식사와 대기)는 넘기지 않는다.
+      const last = await fightOff(cast, breathe, limit, stop, spell, undefined, async (reply) => {
+        const mp = trial.mp;
+        await drinkBakkas(send, healRatio, true);
+        // 배고프면 자연 회복이 절반이라 정신력 부족을 기다리지 않고 먹는다.
+        if (trial.hungry && !triedMeal && !stop()) {
+          triedMeal = true;
+          await fightMeal(send, stop);
+        }
+        if (!/정신력이\s*모자라/.test(reply) || stop() || trial.mp > mp) return false;
+        // 원본 카타 2층은 회복 아이템을 지정하지 않고 자연 회복을 기다린다.
+        const began = Date.now();
+        while (!stop() && trial.mp <= mp && Date.now() - began < combatMpWaitMs) {
+          await wait(Math.min(350, combatMpWaitMs - (Date.now() - began)));
+          await recordLapOutput();
+          lowestMp = Math.min(lowestMp, trial.mp);
+        }
+        trial.mpWaitMs = (trial.mpWaitMs ?? 0) + Date.now() - began;
+        return true;
+      });
+      if (fightEnded.test(last)) Object.assign(trial, { bakkasFight: false, bakkasRefused: false, combatDrinks: 0 });
+      return last;
+    } finally {
+      status(`카타 2층 ${trial.room ?? "가는 길"} · 멸겁화 ${casts}회 · 최장 전송 간격 ${longestGap}ms · 응답 미확인 ${unanswered}회 · 정신력 ${startMp} → ${trial.mp}, 최저 ${lowestMp} · 부족 응답 ${short}회 · 회복 대기 ${(trial.mpWaitMs ?? 0) - waitBefore}ms`);
+    }
+  }
   // 치료소로 옮겨졌거나 체력이 낮거나 오래 못 잡으면 멈춘다. 대상이 이미 없어 주문이 허공에
   // 나갔으면 방을 다시 본다.
   function lapStop(reply = "") {
     const { trial } = memory;
-    readVitals(reply);
+    if (!trial.cata2) readVitals(reply);
     if (trial.stage === "hunt")
       status(
         `${siteOf(trial).name} ${trial.room ?? "가는 길"} · 처치 ${trial.kills}마리 · 비켜 간 방 ${trial.dodged}곳 · 최저 체력 ${trial.lowHp}`,
       );
     return (
       trial.dead ||
+      halted() ||
       trial.walkHp < trial.minHp ||
       stalled(trial) ||
       /따뜻하게\s*해|당신을\s*궁금하/.test(reply)
@@ -2678,6 +2911,8 @@ async function main() {
     trial.endedAt = Date.now();
     trial.tries = 0;
     trial.walk = siteOf(trial).Homeward.locate(rooms, pending, trial.mismatch ?? null);
+    // 도망을 다시 보냈으면 기록한 방이 틀렸을 수 있어 걷지 않고 오번으로 돌아온다.
+    if (trial.refled) trial.walk.lost = trial.fled;
     trial.stage = "return";
     save(state, memory);
     status(
@@ -2724,50 +2959,107 @@ async function main() {
     if (spell !== "멸겁화") trial.assists++;
     let last;
     try {
-      last = await brawl(send, stallLimitMs, lapStop, spell);
+      last = await fightWest(send, lapStop, spell);
     } catch (error) {
       if (!error.unknown || spell === "멸겁화") throw error;
       trial.noAssist = true;
       status(spell + " 사용 불가 · 멸겁화로 대응");
-      last = await brawl(send, stallLimitMs, lapStop);
+      last = await fightWest(send, lapStop);
     }
-    if (westOf(trial).bakkas && /싸움이 끝났습니다|공격하나요/.test(last)) await drinkBakkas(send);
+    if (fightEnded.test(last) && nestRoom) nestRoom.attacked = false;
+    if (westOf(trial).bakkas && trial.walkHp >= trial.minHp && !halted() && fightEnded.test(last))
+      await drinkBakkas(send);
     await escapeLowHp(send, last);
+  }
+  // slipAway와 같되 도망 응답을 놓치거나 기다리다 더 맞으면 봐로 방을 확인하고, 벗어나지 못했을 때만
+  // 다시 도망간다. 도망갔다는 문구, from과 다른 방, 싸우는 중이 아니라는 답이면 벗어난 것이다. 뒤늦게 온
+  // 앞 봐의 화면을 도망 응답으로 읽지 않게, 한 번 놓친 뒤에는 방 화면만으로 도착을 믿지 않는다. 놓친
+  // 도망은 쉬는 사이에도 늦게 실행될 수 있어, 다시 보내기 직전까지 온 출력(late)을 본다.
+  function flee(send, dir, from) {
+    const { trial } = memory;
+    let lost = false,
+      before;
+    const left = (text) =>
+      /당신은 [동서남북]쪽으로 도망/.test(text) ||
+      (!!from && witchMap.arrival.test(text) && witchMap.roomKeyOf(text) !== from);
+    const late = async () => left(delta(before, (await output()).text));
+    const ask = (cmd, re) =>
+      send(cmd, re, "escape").catch((error) => {
+        if (!(error instanceof MissingReply || error instanceof CommandFailed || error instanceof LowHp)) throw error;
+      });
+    const attempt = async (cmd, re) => {
+      let gone = lost && (await late());
+      if (!gone) {
+        if (cmd.endsWith(" 도망")) {
+          // 앞의 도망도 실행되면 두 칸을 간다. 벗어나지 못한 채 또 보내면 위치를 믿지 않고 회차를 끝낸다.
+          if (trial.fleeing) {
+            trial.refled = true;
+            if (!trial.fled) endLap("도망을 다시 보냄 · 현재 방 미확인");
+          }
+          trial.fleeing = true;
+        }
+        before = (await output()).text;
+        const reply = await ask(cmd, re);
+        lost ||= reply === undefined;
+        if (!lost || (reply && witchMap.arrival.test(reply) && left(reply))) return reply;
+        gone = !!reply?.includes("무서워서 도망");
+      }
+      for (const until = Date.now() + lateWaitMs; ; ) {
+        if (trial.dead) throw new StayedPut("도망 중 치료소 이동");
+        if (Date.now() > until) throw new MissingReply("봐");
+        gone ||= await late();
+        const look = await ask("봐", witchMap.arrival);
+        if (!look) continue;
+        if (gone || left(look)) return look;
+        // 봐가 답한 뒤에 벗어났으면 앞 방의 화면이므로 다시 본다.
+        if (await late()) continue;
+        // 어디서 도망가는지 몰랐으면 지금 본 방에서 벗어나는지 본다.
+        from ??= witchMap.roomKeyOf(look);
+        return;
+      }
+    };
+    return slipAway(attempt, dir, witchMap.arrival).then((reply) => {
+      if (reply) trial.fleeing = false;
+      return reply;
+    });
   }
   // 싸우다 체력이 최저 기준 아래로 떨어졌다. 공격만 멈추면 몹이 계속 때리므로(2026-12-19 전산학과
   // 2회차 874/2,860) 지나온 방으로 도망가고, 도망가지 못하면 싸움을 끝낸다. 그 뒤 회차를 멈추고
   // 걸어서나 오번으로 돌아온다.
-  async function escapeLowHp(send, last) {
+  // last가 비었으면 응답을 놓친 것이지 싸움이 끝난 것이 아니다.
+  async function escapeLowHp(send, last = "") {
     const { trial } = memory;
-    if (!(trial.walkHp < trial.minHp) || !last || /싸움이 끝났습니다|공격하나요/.test(last)) return;
+    if (trial.dead || trial.away || !halted() || fightEnded.test(last)) return;
     const rooms = trial.path?.rooms ?? [];
-    const back = rooms.length > 1 && reverse[rooms.at(-1).dir];
-    if (back && ["동", "서", "남", "북"].includes(back)) {
-      status(`체력 저하 · ${trial.walkHp} < ${trial.minHp} · 지나온 방으로 도망`);
-      const reply = await slipAway(send, back, witchMap.arrival);
-      if (reply) {
-        readVitals(reply);
-        rooms.pop();
-        trial.path.pending = null;
-        watchedLap = undefined;
-        save(state, memory);
-        return;
+    const pending = trial.path?.pending?.dir;
+    // 이동 응답을 기다리다 떨어졌으면 옮겼는지 모른다. 가려던 쪽, 그 출구가 없으면 온 쪽으로 간다.
+    const ways = pending ? [pending, reverse[pending]] : [rooms.length > 1 && reverse[rooms.at(-1).dir]];
+    for (const way of ways.filter((dir) => ["동", "서", "남", "북"].includes(dir))) {
+      status(`${trial.fled} · ${pending ? way + "쪽으로" : "지나온 방으로"} 도망`);
+      let reply;
+      try {
+        reply = await flee(send, way, pending ? null : rooms.at(-1).key);
+      } catch (error) {
+        if (!(error instanceof StayedPut)) throw error;
       }
+      if (trial.dead) return;
+      if (!reply) continue;
+      readVitals(reply);
+      if (!pending) rooms.pop();
+      trial.away = true;
+      watchedLap = undefined;
+      save(state, memory);
+      return;
     }
-    status(`체력 저하 · ${trial.walkHp} < ${trial.minHp} · 도망가지 못해 싸움을 끝냄`);
-    await brawl(send);
+    status(`${trial.fled} · 도망가지 못해 싸움을 끝냄`);
+    await brawl((cmd, re) => send(cmd, re, "escape"));
+    trial.away = true;
   }
   // 마녀촌 한 바퀴. 벌레둥지처럼 에이전트가 방마다 기록과 대조하며 직접 이동하고, 원본처럼
   // 묶음을 다 옮긴 방(118방)에서만 몹을 찾는다. 다른 방에서는 먼저 덤빈 몹만 상대한다.
   // 다음 방으로 바로 이어 가도 되면 true다.
   async function stepWitch(c, text) {
-    const { trial } = memory;
-    const west = westOf(trial);
-    const path = trialPath();
-    const s = c.gameStatus?.latest;
-    const measured =
-      c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
-    const raw = trialSend(trial.gen);
+    const raw = trialSend(memory.trial.gen);
     const send = async (...args) => {
       try {
         return await raw(...args);
@@ -2775,8 +3067,27 @@ async function main() {
         await recordLapOutput();
       }
     };
-    if (west.bakkas && !atClinic(text) && !nestRoom?.attacked && trial.walkHp > 0 && trial.path?.rooms.length > west.west)
+    try {
+      return await stepWitchRoom(c, text, send);
+    } catch (error) {
+      if (!(error instanceof LowHp)) throw error;
+      // 싸움 밖의 명령이나 대기 중에 맞아 떨어졌다.
+      await escapeLowHp(send);
+      return true;
+    }
+  }
+  async function stepWitchRoom(c, text, send) {
+    const { trial } = memory;
+    const west = westOf(trial);
+    const path = trialPath();
+    const s = c.gameStatus?.latest;
+    const measured =
+      c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
+    if (west.bakkas && !trial.fled && !atClinic(text) && !nestRoom?.attacked && trial.walkHp > 0 && trial.path?.rooms.length > west.west)
       await drinkBakkas(send);
+    // 먼저 덤빈 몹이 있는 채로 낮으면 돌아가기 전에 싸움에서 벗어난다.
+    if (!atClinic(text) && trial.fled && !trial.away && (nestRoom?.attacked || trial.bakkasFight)) throw new LowHp("싸우는 중 체력 저하");
+    if (trial.fled && !atClinic(text)) return turnBack(trial.fled);
     const halt = atClinic(text)
       ? "치료소 이동 감지"
       : !(trial.hunt ? west.hunt : west.no)
@@ -2939,6 +3250,7 @@ async function main() {
       nestRoom = witchRoom(roomReplied);
       return witchMoved(path, n);
     } catch (error) {
+      if (error instanceof LowHp) throw error;
       // 이동력이 없어 움직이지 않았다(거절 응답). 그 자리에서 쉬고 같은 이동을 다시 한다.
       if (error.tired && !path.pending)
         try {
@@ -2948,12 +3260,14 @@ async function main() {
           await catchBreath(send, westMinMovement(trial.maxMovement));
           return true;
         } catch (rest) {
+          if (rest instanceof LowHp) throw rest;
           return turnBack(rest.message);
         }
       // 이동 응답을 확인하지 못했다. 현재 방을 다시 보고 지나온 방이면 다시, 다음 방이면 이어 간다.
       if (path.pending?.kind === "go" && !(error instanceof StayedPut) && trial.tries < 3) {
         trial.tries++;
         const moved = await relocateWitch(send, path, error).catch((lost) => {
+          if (lost instanceof LowHp) throw lost;
           status("위치 복구 실패 · " + lost.message);
           return null;
         });
@@ -2961,7 +3275,7 @@ async function main() {
         if (moved === "moved") return witchMoved(path, path.rooms.length - 2);
       }
       if (path.pending || error instanceof StayedPut || ++trial.tries > 3)
-        return turnBack(error.message);
+        return turnBack((!trial.dead && trial.fled) || error.message);
       watchedLap = undefined;
       save(state, memory);
       status("잠시 뒤 현재 방부터 다시 확인 · " + error.message);
@@ -2971,6 +3285,8 @@ async function main() {
   function witchMoved(path, n) {
     const { trial } = memory;
     const west = westOf(trial);
+    // 어느 방인지 믿을 수 없으므로 지도에 남기지 않고 돌아간다.
+    if (trial.refled) return turnBack(trial.fled);
     trial.progressAt = Date.now();
     trial.tries = 0;
     if (n + 1 === west.gate) trial.enteredAt = Date.now();
@@ -2991,7 +3307,7 @@ async function main() {
     const n = path.rooms.length - 1;
     const { dir } = path.pending;
     status(error.message + " · 현재 방을 다시 보고 위치 복구");
-    await wait(3000);
+    await breathe(3000);
     const look = await send("봐", witchMap.arrival);
     const key = witchMap.roomKeyOf(look);
     if (!key) return null;
@@ -3046,7 +3362,10 @@ async function main() {
     for (const until = Date.now() + recallRestMs; ; room = await send("봐", anyRoom)) {
       if (attackedBy(room)) {
         status("먼저 덤빈 몹 · 멸겁화로 대응");
-        await brawl(send);
+        if (memory.trial?.cata2 && memory.trial.stage === "hunt") {
+          await witchFight(send);
+          if (lapStop()) return room;
+        } else await brawl(send);
         continue;
       }
       if (memory.trial?.hungry) await feed(send);
@@ -3337,6 +3656,8 @@ async function main() {
         status(name + " 보류 · 먹을 것 없음 · 식당가 보충 실패");
         return false;
       }
+      // 전투 중에는 가방을 조회하지 않으므로 여기서 확인한 음식을 기억한다.
+      memory.food = foods.find((name) => countOf(bag, name));
       if (west.bakkas) bag = await stockBakkas(gen, bag);
       // 원본 (300)/(340)의 악세사리모드: 가진 사파이어만 십이지번과 같은 곳에서 착용한다.
       west.book.sapphires = sapphires.filter((item) => countOf(bag, item));
@@ -3446,6 +3767,8 @@ async function main() {
     if (driven) trial.path ??= { rooms: [{ dir: "", key: here }], pending: null };
     const token = memory.agentStop;
     const { text } = await output();
+    const seen = text.slice(0, text.lastIndexOf("\n") + 1);
+    readTail = { trial, text: seen.slice(-128_000) };
     Object.assign(trial, {
       stage: "hunt",
       // 벌레둥지와 마녀촌은 혼잣말을 실행하지 않으므로 지금 지정된 혼잣말을 그대로 둔다.
@@ -3455,7 +3778,7 @@ async function main() {
       huntAt: Date.now(),
       activityAt: Date.now(),
       progressAt: Date.now(),
-      tail: text.slice(0, text.lastIndexOf("\n") + 1).slice(-2048),
+      tail: seen.slice(-2048),
     });
     save(state, memory);
     phase = hunt ? "사냥 중" : name;
@@ -3553,15 +3876,17 @@ async function main() {
       return owned ? stepWitch(c, text) : endTrial("수동 조작 감지");
     if (trial.stage === "hunt") {
       const body = text.slice(0, text.lastIndexOf("\n") + 1);
+      const before = readTail.trial === trial ? readTail.text : (trial.tail ?? "");
       let added = "",
         recent;
       try {
-        recent = added = delta(trial.tail, body);
+        recent = added = delta(before, body);
       } catch {
         trial.missed = true;
         // 새로 온 부분을 가릴 수 없어도 출력이 바뀌었으면 전투가 이어지는지는 본다.
         recent = trial.tail === body.slice(-2048) ? "" : body.slice(-2048);
       }
+      readTail = { trial, text: body.slice(-128_000) };
       trial.tail = body.slice(-2048);
       track(trial, added);
       trial.room = roomProgress(text, site.script) ?? trial.room;

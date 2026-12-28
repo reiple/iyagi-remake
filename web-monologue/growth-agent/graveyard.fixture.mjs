@@ -43,6 +43,7 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   visitors: { 방: 줄 } 그 방에 다른 사용자나 물건 등이 보인다. follow: 들어가는 둥지 방마다 있다.
 //   joins: 둥지의 이 방에서 공격을 시작하면 다른 사용자가 들어와 같은 몹을 친다. joinsLine이면
 //     그 줄이 보인다.
+//   fleeAmbush: 도망가서 닿은 방이 이 중 하나면 몹이 먼저 덤빈다.
 //   ambush: 둥지의 이 방들에서는 몹이 먼저 덤빈다. empty: 둥지에 몹이 없다.
 //   regen: 이동력이 11초마다 차는 양. stepCost: 둥지 안에서 한 칸에 드는 이동력(에이전트 시험은 50).
 //   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. hurtOnce면 한 번만 낮아진다. heal이면 사냥을 멈춘 동안 회복한다.
@@ -67,6 +68,17 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   배고픔: starve { at } 둥지 안 이 이동에서 포만감 0, 정신력 100이 되고 먹기 전까지 정신력이
 //     차지 않으며 멸겁화는 "정신력이 모자라"로 거절된다. doubleBag { 음식: 개수 } 더블백에 든 음식.
 //     foodSize: 닭고기·개떡 하나의 포만감(기본 10).
+//   오래 버티는 싸움(witchHit)이나 붙잡힌 싸움(grabOnLeave)이 시작된 뒤의 피해와 응답. cmd는 명령의 끝부분, nth는 그 뒤 몇 번째 전송인지다(기본 1).
+//     fightHits [{ cmd, nth, ms, hit, query }]: 그 전송 ms 뒤에 싸우는 중이면 hit만큼 맞고 상태 줄이 온다.
+//     query면 바로 뒤에 웹 모노로그의 점수·경험치 조회가 이어진다.
+//     bakkasHit { ms, hit }: 첫 박카스를 마시고 ms 뒤에 몹이 덤벼 hit만큼 맞는다.
+//     squareLine: 사냥을 떠나기 전 광장의 모든 응답 앞에 이 줄이 온다.
+//     squareTrim: 서쪽 회차가 광장을 떠나기 직전, 보관한 출력이 끝의 이 글자 수만 남는다.
+//     inject [{ cmd, nth, ms, text, hp, keep }]: 그 전송 ms 뒤에 text가 그대로 온다. hp면 체력이 그 값이 되고,
+//     keep이면 그 전에 보관한 출력이 끝의 이 글자 수만 남는다.
+//       타이머로 예약하며 실제로 맞은 시각과 체력을 결과의 damage에 남긴다. 체력이 다하면 치료소로 간다.
+//     fightReply [{ cmd, nth, ms, executed }]: 그 전송의 응답이 ms 뒤에 온다. ms가 없으면 오지 않고,
+//       executed가 false면 실행도 되지 않는다.
 export function build({
   brokenRoad,
   strangeEnd,
@@ -660,18 +672,21 @@ export function world(options = {}, saved) {
     if (cmd === "박카스 마셔") {
       // lateMob: 방 화면 뒤에 덤빈 몹. 첫 박카스 때 싸움이 시작된다. 싸우는 동안 reply가 있으면
       // 그 응답으로 거절하고, hit가 있으면 마시는 사이에 그만큼 맞는다.
+      let attack = "";
       if (options.lateMob && !state.lateMob) {
         state.lateMob = true;
         state.fighting = "흡혈박쥐";
+        attack = "당신을 보자, 흡혈박쥐가 갑자기 당신을 사정없이 공격한다!\n";
       }
-      if (state.fighting && options.lateMob?.reply) return options.lateMob.reply + "\n";
-      if (state.fighting) state.hp -= options.lateMob?.hit ?? 0;
+      const combat = state.fighting && (options.bakkasCombat ?? options.lateMob);
+      if (combat?.reply) return combat.reply + "\n";
+      if (combat) state.hp -= combat.hit ?? 0;
       // bakkasReply: 마시지 못할 때의 응답. 병과 체력은 그대로다.
       if (options.bakkasReply) return options.bakkasReply + "\n";
       if (!state.bakkas) return "그런 물건을 가지고 있지 않습니다.\n";
       state.bakkas--;
-      state.hp += options.bakkasHeal ?? 500;
-      return "박카스를 마십니다.\n";
+      state.hp += combat?.heal ?? options.bakkasHeal ?? 500;
+      return attack + "박카스를 마십니다.\n";
     }
     if (state.sapphires?.some((x) => cmd === x + " 착용")) {
       state.sapphires = state.sapphires.filter((x) => cmd !== x + " 착용");
@@ -681,11 +696,19 @@ export function world(options = {}, saved) {
       if (!options.shopPoor) state.bag++;
       return "";
     }
+    // mealCombat: 싸우는 중의 식사. reply가 있으면 거절하고, hit가 있으면 먹는 사이에 그만큼 맞는다.
+    if (cmd === "불갈비 먹어" && state.fighting && options.mealCombat) {
+      if (options.mealCombat.silent) return "";
+      if (options.mealCombat.reply) return options.mealCombat.reply + "\n";
+      state.hp -= options.mealCombat.hit ?? 0;
+    }
     if (cmd === "불갈비 먹어" && state.bag) {
       state.bag--;
       state.fullness = Math.min(100, state.fullness + (options.mealSize ?? 40));
-      return "";
+      // 2026-12-27 실서버 원문.
+      return "당신은 불갈비를 먹습니다.\n당신은 남은 갈비뼈까지 뜯습니다.. 뿌듯~ !\n";
     }
+    if (cmd === "불갈비 먹어" && state.fightHungry) return "그런 음식이 없습니다.\n";
     if (cmd === "잔고" && state.at === "은행") return "현금 : 0원\n CD (5억원짜리) : 0구좌\n[1,2,3]\n";
     if (cmd === "접수" && state.at === "접수계") {
       state.coins += state.spirit;
@@ -754,10 +777,26 @@ export function world(options = {}, saved) {
     }
     if (cmd === "멸겁화") {
       if (!state.fighting) return "누구를 공격하나요?\n";
+      if (options.fightMp && state.witchHitDone && !state.fightMpRecovered) {
+        if (!state.fightMpAt) {
+          state.fightMpAt = Date.now();
+          state.mp = 1300;
+        }
+        return "당신은 정신력이 모자라 이 기술을 사용할 수 없습니다.\n";
+      }
       if (options.starve && !options.starve.line && state.mp < 469)
         return "당신은 정신력이 모자라 이 기술을 사용할 수 없습니다.\n";
       state.mp -= 469;
       if ((!options.starve || options.starve.line) && state.mp < 469) state.mp = 3950;
+      if (state.witchHitDone && state.need > 1) state.hp -= options.witchHit.hit ?? 0;
+      // fightHunger: 오래 버티는 싸움의 첫 멸겁화에서 허기 문구가 나오고 포만감이 30이 된다.
+      if (options.fightHunger && state.witchHitDone && !state.fightHungry) {
+        state.fightHungry = true;
+        state.fullness = 30;
+        // fightBagEmpty: 싸우는 사이에 소지품의 음식이 떨어져 더블백에만 남는다.
+        if (options.fightBagEmpty) Object.assign(state, { bag: 0, food: {} });
+        return cast() + "당신은 배가 고파 힘이 나지 않습니다.\n";
+      }
       return cast();
     }
     if (cmd === "시작점" || (cmd === "광장" && state.at === "시작점")) {
@@ -827,12 +866,17 @@ export function world(options = {}, saved) {
         delete state.torch;
         state.lit = false;
       }
-      if (state.witchSteps === options.witchHurtAt) state.hp = options.witchHurtHp ?? 1200;
+      if (state.witchSteps === options.witchHurtAt) {
+        state.hp = options.witchHurtHp ?? 1200;
+        // witchHurtLine: 그 방에 닿기 전에 이 줄이 먼저 온다(이동 중에 맞음).
+        if (options.witchHurtLine) pang = options.witchHurtLine + "\n";
+      }
     }
     const ambush =
       (options.ambush?.includes(next) && mobHere()) ||
+      (!!fled && !!options.fleeAmbush?.includes(next)) ||
       (next === witchRooms[options.forestBite] && !state.cleared.includes(next));
-    if (ambush) state.fighting = mobHere() ? nestMob() : "흡혈박쥐";
+    if (ambush) state.fighting = mobHere() && !fled ? nestMob() : "흡혈박쥐";
     if (state.hunting) {
       state.steps++;
       if (state.steps === options.hurtAt && !(options.hurtOnce && state.hurt)) {
@@ -904,6 +948,13 @@ export function world(options = {}, saved) {
       }
       // 같은 응답이 되풀이돼도 출력 위치를 구분하도록 줄마다 번호를 붙인다.
       const reply = act(cmd);
+      if (options.mealCombat?.silent && /먹어$/.test(cmd) && state.fighting) return "";
+      // fightNoScore: 싸우는 중의 점수에 응답이 없다.
+      if (options.fightNoScore && cmd === "점수" && state.fighting) return "";
+      // bakkasCombat.silent: 싸우는 중의 음용에 아무 응답이 없다.
+      if (cmd === "박카스 마셔" && state.fighting && options.bakkasCombat?.silent) return "";
+      if (cmd === "박카스 마셔" && state.fighting && options.bakkasCombat?.reply === reply.trim())
+        return reply;
       const noise = options.echo ? "" : `바람 소리 ${++replies}\n`;
       // 방 화면 안에는 사람과 몹, 물건 줄만 있다. 제목 없는 숲 방도 출구 줄로 화면을 알아본다.
       return (/^<<|출구는 /.test(reply) ? noise + reply : reply + noise) + prompt();
@@ -972,6 +1023,7 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
       room: state.at,
       runs,
       timeline,
+      damage,
       saved: {
         game: state,
         file,
@@ -1054,6 +1106,34 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
   }
   // 보낸 명령과 시각. 전송 간격을 확인할 때 쓴다.
   const timeline = [];
+  // 싸움 중 피해가 실제로 들어온 시각과 남은 체력.
+  const damage = [];
+  const fightSends = [];
+  const nthSend = ({ cmd, nth = 1 }) =>
+    fightSends.at(-1).endsWith(cmd) && fightSends.filter((x) => x.endsWith(cmd)).length === nth;
+  function fightSend(cmd) {
+    const opening = cmd === "귀신 쳐" && state.witchSteps >= scenario.world?.witchHit?.at;
+    if (!state.witchHitDone && !state.grabbed && !opening) return;
+    fightSends.push(cmd);
+    for (const { ms, hit = 700, query } of (scenario.world?.fightHits ?? []).filter(nthSend))
+      setTimeout(() => {
+        if (!state.fighting) return;
+        state.hp -= hit;
+        damage.push([now(), state.hp]);
+        // 체력이 다하면 치료소에서 깨어난다.
+        if (state.hp <= 0) Object.assign(state, { hp: 1, at: "치료소", fighting: null });
+        add(`\n리치의 공격!\n${state.at === "치료소" ? game.key("치료소") : ""}[${state.hp},${state.mp},${state.movement}] \n`);
+        if (query) monitor();
+      }, ms);
+    for (const { ms, text: chunk, hp, keep } of (scenario.world?.inject ?? []).filter(nthSend))
+      setTimeout(() => {
+        if (keep) text = text.slice(-keep);
+        if (hp) state.hp = hp;
+        add(chunk);
+        damage.push([now(), state.hp]);
+      }, ms);
+    return (scenario.world?.fightReply ?? []).find(nthSend);
+  }
   let visit = 0,
     missed = false,
     muted = 0,
@@ -1121,7 +1201,14 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     const hunger = 400_000 / (scenario.hunger ?? 1);
     for (; now() - hungry >= hunger; hungry += hunger)
       state.fullness = Math.max(0, state.fullness - 1);
-    if (!state.starving) state.mp = Math.min(3950, state.mp + Math.round(ms / 100));
+    if (state.fightMpAt && !state.fightMpRecovered) {
+      if (now() - state.fightMpAt >= scenario.world.fightMp) {
+        state.fightMpRecovered = true;
+        state.mp = 3950;
+        // fightMpQuiet: 실서버처럼 회복 때 상태 줄을 따로 보내지 않는다.
+        if (!scenario.world.fightMpQuiet) add(`\n[${state.hp},${state.mp},${state.movement}] \n`);
+      }
+    } else if (!state.starving) state.mp = Math.min(3950, state.mp + Math.round(ms / 100));
     if (scenario.world?.heal && !state.hunting)
       state.hp = Math.min(2860, state.hp + Math.round(ms / 100));
     if (
@@ -1205,6 +1292,14 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     const action = url.split("/").at(-1);
     if (body?.scriptToken && body.scriptToken !== token)
       return new Response("{}", { status: 409 });
+    const { squareTrim } = scenario.world ?? {};
+    if (action === "output" && squareTrim && state.at === "광장" && !state.trimmed) {
+      const { trial } = JSON.parse(fs.readFileSync(process.env.STATUS_DIR + "/growth.json", "utf8"));
+      if (trial?.departReady && trial.stage === "hunt") {
+        state.trimmed = true;
+        text = text.slice(-squareTrim);
+      }
+    }
     if (action === "output")
       return Response.json({
         character: character(),
@@ -1253,7 +1348,33 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
       add(scenario.chatter ?? "");
       return Response.json({ ok: true });
     }
-    const reply = game.reply(body.text);
+    const fault = fightSend(body.text);
+    if (fault) {
+      // 늦은 응답은 그때의 체력으로 온다. 그사이 싸움에서 벗어났으면 오지 않는다.
+      if (fault.ms !== undefined)
+        setTimeout(() => {
+          if (!state.fighting) return;
+          add(game.reply(body.text));
+          state.sent.pop();
+        }, fault.ms);
+      else if (fault.executed !== false) {
+        game.reply(body.text);
+        state.sent.pop();
+      }
+      state.sent.push(body.text);
+      return Response.json({ ok: true });
+    }
+    let reply = game.reply(body.text);
+    const { squareLine, bakkasHit } = scenario.world ?? {};
+    if (squareLine && state.at === "광장" && !state.witchSteps) reply = squareLine + "\n" + reply;
+    if (bakkasHit && body.text === "박카스 마셔" && !state.bakkasHit) {
+      state.bakkasHit = true;
+      setTimeout(() => {
+        state.hp -= bakkasHit.hit;
+        state.fighting = "흡혈박쥐";
+        add(`\n당신을 보자, 흡혈박쥐가 갑자기 당신을 사정없이 공격한다!\n[${state.hp},${state.mp},${state.movement}] \n`);
+      }, bakkasHit.ms);
+    }
     // 명령은 실행됐지만 loseVisit번째 수련 방문에서 응답이 한 번 사라진 상황.
     if (body.text === "접수계") visit++;
     if (body.text === scenario.loseCommand && visit === scenario.loseVisit && !missed)
