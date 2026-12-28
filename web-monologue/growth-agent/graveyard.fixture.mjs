@@ -73,6 +73,9 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //     query면 바로 뒤에 웹 모노로그의 점수·경험치 조회가 이어진다.
 //     bakkasHit { ms, hit }: 첫 박카스를 마시고 ms 뒤에 몹이 덤벼 hit만큼 맞는다.
 //     squareLine: 사냥을 떠나기 전 광장의 모든 응답 앞에 이 줄이 온다.
+//     squareTrim: 서쪽 회차가 광장을 떠나기 직전, 보관한 출력이 끝의 이 글자 수만 남는다.
+//     inject [{ cmd, nth, ms, text, hp, keep }]: 그 전송 ms 뒤에 text가 그대로 온다. hp면 체력이 그 값이 되고,
+//     keep이면 그 전에 보관한 출력이 끝의 이 글자 수만 남는다.
 //       타이머로 예약하며 실제로 맞은 시각과 체력을 결과의 damage에 남긴다. 체력이 다하면 치료소로 간다.
 //     fightReply [{ cmd, nth, ms, executed }]: 그 전송의 응답이 ms 뒤에 온다. ms가 없으면 오지 않고,
 //       executed가 false면 실행도 되지 않는다.
@@ -1122,6 +1125,13 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
         add(`\n리치의 공격!\n${state.at === "치료소" ? game.key("치료소") : ""}[${state.hp},${state.mp},${state.movement}] \n`);
         if (query) monitor();
       }, ms);
+    for (const { ms, text: chunk, hp, keep } of (scenario.world?.inject ?? []).filter(nthSend))
+      setTimeout(() => {
+        if (keep) text = text.slice(-keep);
+        if (hp) state.hp = hp;
+        add(chunk);
+        damage.push([now(), state.hp]);
+      }, ms);
     return (scenario.world?.fightReply ?? []).find(nthSend);
   }
   let visit = 0,
@@ -1282,6 +1292,14 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     const action = url.split("/").at(-1);
     if (body?.scriptToken && body.scriptToken !== token)
       return new Response("{}", { status: 409 });
+    const { squareTrim } = scenario.world ?? {};
+    if (action === "output" && squareTrim && state.at === "광장" && !state.trimmed) {
+      const { trial } = JSON.parse(fs.readFileSync(process.env.STATUS_DIR + "/growth.json", "utf8"));
+      if (trial?.departReady && trial.stage === "hunt") {
+        state.trimmed = true;
+        text = text.slice(-squareTrim);
+      }
+    }
     if (action === "output")
       return Response.json({
         character: character(),

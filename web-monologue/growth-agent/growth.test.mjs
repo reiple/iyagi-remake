@@ -77,6 +77,9 @@ test("only fresh lap events survive log rotation", () => {
   const old = event + "x".repeat(2500) + "end";
   assert(!checkpoint(delta(old, old)));
   assert(checkpoint(delta(old, old.slice(100) + event)));
+  // 웹 모노로그는 128,000자를 보관한다.
+  const long = "가".repeat(120_000) + event;
+  assert.equal(delta(old, old + long), long);
   assert.throws(() => delta(old, "reset"));
 });
 const latest = {

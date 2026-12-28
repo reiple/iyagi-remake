@@ -296,13 +296,18 @@ async function output() {
   return { character, lap, text: text.replace(/\x1b\[[0-9;]*m|\r/g, "") };
 }
 
+// Local monitor echoes can split a server sentence between TCP chunks.
+const monitorEcho = /\n(?:> (?:점수|경험치)\n)+/g;
+
 // Only accept output appended after the previous snapshot, even when the log rolls.
 export function delta(before, after) {
   const anchor = before.slice(-2048);
-  const pos = after.indexOf(
+  const near = after.indexOf(
     anchor,
     Math.max(0, after.length - anchor.length - 24000),
   );
+  // 새 출력이 그보다 길면 웹 모노로그가 보관한 출력 전체에서 찾는다.
+  const pos = near < 0 ? after.indexOf(anchor) : near;
   check(
     anchor.length && pos >= 0 && after.indexOf(anchor, pos + 1) < 0,
     "출력 연속성 불명",
@@ -440,10 +445,9 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
       heed(now.text);
       continue;
     }
-    // Local monitor echoes can split a server sentence between TCP chunks.
     const body = added
       .slice(added.indexOf(echo) + echo.length)
-      .replace(/\n> (?:점수|경험치)\n/g, "");
+      .replace(monitorEcho, "");
     answered = true;
     silent = /^\s*(?:\[\d+,\d+,\d+\])?\s*$/.test(body);
     other = body.trim().slice(0, 200);
@@ -2342,23 +2346,33 @@ async function main() {
   // 출력이 길거나 다른 명령(웹 모노로그의 점수·경험치)이 끼어도 놓치지 않는다.
   function readNew(text) {
     const { trial } = memory;
-    // 상태 줄은 줄바꿈 없이 끝나기도 한다. 덜 온 줄은 다음에 읽는다.
-    const body = /^[\s\S]*(?:\n|\[\d+,\d+,\d+\])/.exec(text)?.[0] ?? "";
-    const kills = trial.kills;
+    let fresh = text,
+      lost = false;
     try {
-      const added = delta(trial.tail, body);
-      track(trial, added);
-      readVitals(added);
-      if (hungerSign.test(added) || (trial.witch && firstHunger.test(added))) {
-        trial.hungry = true;
-        trial.hungerSeen = (trial.hungerSeen ?? 0) + 1;
-      }
-      if (lampSeller.test(added)) trial.lampSeen = true;
+      fresh = delta(trial.tail, text);
     } catch {
-      trial.missed = true;
-      readVitals(body.slice(-2048));
+      lost = true;
     }
-    trial.tail = body.slice(-2048);
+    // 상태 줄은 줄바꿈 없이 끝나기도 한다. 덜 온 줄은 다음에 읽는다.
+    let added = /^[\s\S]*(?:\n|\[\d+,\d+,\d+\])/.exec(fresh.replace(monitorEcho, ""))?.[0] ?? "";
+    // 읽은 데까지의 원문 길이. 그 안에서 걷어낸 조회 표시를 도로 더한다.
+    let read = added.length;
+    for (const { 0: echo, index } of fresh.matchAll(monitorEcho)) if (index < read) read += echo.length;
+    trial.tail = text.slice(0, text.length - fresh.length + read).slice(-2048);
+    if (lost) {
+      trial.missed = true;
+      // 사냥 중이면 못 본 사이에 낮아졌을 수 있다. 광장에서는 지난 회차의 줄일 수 있어 지금 상태만 본다.
+      if (trial.path?.rooms.length > 1 && !trial.fled) endLap("출력 연속성 불명 · 놓친 체력 확인 불가");
+      added = added.match(/\[\d+,\d+,\d+\]/g)?.at(-1) ?? "";
+    }
+    const kills = trial.kills;
+    track(trial, added);
+    readVitals(added);
+    if (hungerSign.test(added) || (trial.witch && firstHunger.test(added))) {
+      trial.hungry = true;
+      trial.hungerSeen = (trial.hungerSeen ?? 0) + 1;
+    }
+    if (lampSeller.test(added)) trial.lampSeen = true;
     if (trial.kills > kills) trial.progressAt = Date.now();
   }
   async function recordLapOutput() {

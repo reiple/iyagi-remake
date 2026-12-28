@@ -104,6 +104,63 @@ test("싸우다 기준 아래로 맞은 줄 뒤에 회복과 점수 조회가 �
   leftForGood(r);
 });
 
+// 공격 응답을 받고 다음 공격을 기다리는 동안(200ms마다 읽음) 온 출력. 첫 줄은 370ms에 온다.
+const lull = (chunks, minutes = 6) =>
+  go("cata2", {
+    witchHit: { at: stop + 1, hp: 2400, casts: 30 },
+    inject: chunks.map(([ms, text, extra]) => ({ cmd: "멸겁화", ms: 370 + ms, text, ...extra })),
+  }, { minutes });
+// 마지막 조각이 온 뒤 더 치지 않고 바로 도망가 오번으로 돌아온다.
+function leftAtOnce(r, last, reason) {
+  const done = r.damage[last][0];
+  assert.match(r.timeline.find(([time]) => time >= done)[1], / 도망$/, r.timeline.filter(([time]) => time >= done).slice(0, 5).join(" | "));
+  assert.match(r.memory.trial.result?.reason ?? "", reason, r.out);
+  assert.equal(r.memory.trial.result.returned, "오번", r.out);
+  leftForGood(r);
+}
+const low1500 = /^체력 저하 · 1500 < 1716$/;
+const after = (heal) => (heal ? "\n[2400,3950,640]\n" : "\n");
+for (const query of ["점수", "경험치"])
+  for (const [reads, echoAt, restAt] of [["한 번에", 1, 2], ["두 번에, 표시가 먼저", 1, 250], ["두 번에, 표시가 나중에", 249, 250]])
+    for (const heal of [true, false])
+      test(`상태 줄이 ${query} 표시로 갈라져 ${reads} 읽혀도 회차를 끝낸다 (${heal ? "곧 회복" : "회복 안 함"})`, () => {
+        const hp = heal ? 2400 : 1500;
+        const r = lull([[0, "\n리치의 공격!\n[1500,3950", { hp }], [echoAt, `\n> ${query}\n`], [restAt, ",640]" + after(heal)]]);
+        leftAtOnce(r, 2, low1500);
+      });
+
+test("조회 표시를 걷어내도 다음 줄을 건너뛰거나 두 번 읽지 않는다", () => {
+  const next = lull([[0, "\n[2400,3950,640]\n\n> 점수\n"], [250, "[1500,3950,640]\n[2400,3950,640]\n"]]);
+  leftAtOnce(next, 1, low1500);
+  const both = lull([[0, "\n리치의 공격!\n[1500,3950"], [1, "\n> 점수\n> 경험치\n"], [2, ",640]" + after(true)]]);
+  leftAtOnce(both, 2, low1500);
+  const line = "\n당신은 리치의 기를 흡수합니다.\n";
+  const kills = (first) => lull([[0, first], [250, ",640]\n"]], 4).memory.trial.kills;
+  const once = kills(line + "[2400,3950");
+  assert.equal(once, kills("\n[2400,3950") + 1);
+  assert.equal(kills(line + "\n> 점수\n[2400,3950\n> 경험치\n"), once);
+  // 걷어낸 만큼 뒤로 물러나면 짧은 줄을 다음 읽기에서 또 센다.
+  assert.equal(kills("\n> 점수\n\n> 경험치\n\n> 점수\n당신은 기를 흡수합니다.\n[2400,3950"), once);
+});
+
+for (const heal of [true, false])
+  test(`새 출력이 24,500자여도 앞의 저하를 읽고 회차를 끝낸다 (${heal ? "곧 회복" : "회복 안 함"})`, () => {
+    const r = lull([[0, "\n[1500,3950,640]\n" + "가".repeat(24_500) + after(heal), { hp: heal ? 2400 : 1500 }]]);
+    leftAtOnce(r, 0, low1500);
+  });
+
+test("사냥 중 어디까지 읽었는지 알 수 없으면 체력이 충분해 보여도 회차를 끝낸다", () => {
+  const r = lull([[0, "\n[2400,3950,640]\n", { keep: 600 }]]);
+  leftAtOnce(r, 0, /^출력 연속성 불명/);
+});
+
+test("광장에서 어디까지 읽었는지 알 수 없으면 지난 낮은 줄로 새 회차를 끝내지 않는다", () => {
+  const r = go("cata2", { squareLine: "[1000,3950,640]", squareTrim: 1800 }, { cut: { cmd: "귀신 쳐", steps: 0 } });
+  assert.equal(r.memory.trial.missed, true, r.out);
+  assert.equal(r.memory.trial.fled, undefined, r.out);
+  assert.equal(r.memory.trial.stage, "hunt", r.out);
+});
+
 test("체력 저하로 끝난 회차와 돌아온 뒤의 낮은 체력은 다음 회차를 막지 않는다", () => {
   const low = go("cata2", { ...grabbed("카타 0,0", "가디너"), fleeFail: 1, fightHits: [{ cmd: " 도망", ms: 100, hit: 1145 }] });
   assert(low.memory.trial.fled, low.out);
@@ -167,7 +224,7 @@ for (const [ms, tries] of [[1200, 1], [1800, 1], [2100, 2], [2500, 2], [4000, 2]
     const sent = way.map((x) => x.join(" ")).join(" | ");
     assert.equal(flees(r).length, tries, sent);
     if (tries > 1) {
-      assert.equal(way.filter(([, cmd]) => /^(?:귀신 쳐|박카스 마셔|[동서남북])$/.test(cmd)).length, 0, sent);
+      assert.equal(way.filter(([, cmd]) => /^(?:귀신 쳐|멸겁화|삼매신수|박카스 마셔|[동서남북])$/.test(cmd)).length, 0, sent);
       assert.equal(trial.reason, again, r.out);
       assert.equal(trial.walk.lost, again, r.out);
     } else {
