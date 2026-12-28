@@ -404,7 +404,7 @@ export async function command(
   }
 }
 
-async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptToken, alarm) {
+async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptToken, alarm, limit = 6500) {
   const prev = await output();
   guard(prev.character, gen, state);
   const heed = (text, unsent) => {
@@ -420,7 +420,7 @@ async function sendOnce(gen, cmd, pattern, canRetry, state = "stopped", scriptTo
     // 체질개선소의 능력치만 지름길로 보낸다. 오행술·십이지신술은 주술학원 수련장에서 한다.
     trainingShortcut: Object.keys(keys).some((k) => cmd === k + " 수련"),
   });
-  let deadline = Date.now() + 6500,
+  let deadline = Date.now() + limit,
     blocked = false,
     silent = false,
     answered = false,
@@ -2070,29 +2070,54 @@ async function main() {
   // 응답 대기, 쉬는 대기가 모두 이것으로 멈춘다. 싸우는 동안(fightWest)은 언제나 보고, 그 밖에는 체력이
   // 기준 이상일 때만 본다(싸움 밖에서 체력이 떨어지면 맞은 것이다. 이미 낮으면 마시거나 돌아가는 중이다).
   let fighting = false;
+  // 체력 저하가 정해지면(giveUp) 체력이 회복해도 그 회차는 끝이다. lapStop과 보내기(trialSend)가 본다.
   const lowHp = () => memory.trial.walkHp < memory.trial.minHp;
-  function lowAlarm(cmd = "") {
+  const halted = () => !!memory.trial?.fled && memory.trial.stage === "hunt";
+  function lowAlarm() {
     const { trial } = memory;
-    if (!trial?.witch || cmd.endsWith(" 도망")) return;
-    if (!fighting && (trial.stage !== "hunt" || lowHp())) return;
+    if (!trial?.witch) return;
+    if (!fighting && (trial.stage !== "hunt" || lowHp() || trial.fled)) return;
     return (text) => {
       readVitals(text.slice(-2048));
-      return lowHp();
+      if (!lowHp()) return false;
+      if (trial.stage === "hunt") giveUp();
+      return true;
+    };
+  }
+  // 도망 응답을 기다리다 더 맞으면 아직 싸우는 중이다. 처음 부를 때(보내기 직전)는 견줄 체력만 읽는다.
+  function hitAlarm() {
+    let peak = 0;
+    return (text) => {
+      readVitals(text.slice(-2048));
+      const hit = memory.trial.walkHp < peak;
+      peak = Math.max(peak, memory.trial.walkHp);
+      return hit;
     };
   }
   // 싸움 밖의 쉬는 대기는 몇 분씩 이어져 1초마다만 본다.
   const breathe = (ms) => waitUnless(ms, lowAlarm(), fighting ? 200 : 1000);
-  // 체력 저하로 도망간 회차는 회복해도 잇지 않는다.
   function giveUp() {
     const { trial } = memory;
     trial.fled ??= `체력 저하 · ${trial.walkHp} < ${trial.minHp}`;
     save(state, memory);
   }
+  const escapeLookMs = 2000;
   const trialSend = (gen) => async (cmd, re, retry) => {
     // "meal"은 전투 중 식사다. 거절 응답을 feed가 보고 넘긴다.
     const fight = retry === "meal" ? retry : retry && "fight";
     const token = memory.agentStop;
-    const alarm = lowAlarm(cmd);
+    // "escape"는 체력 저하로 벗어나는 명령(flee, escapeLowHp)이다. 응답이 늦어도 소지품을 물으며
+    // 기다리지 않고(lateReply) 부른 쪽이 봐로 확인한다.
+    const escape = retry === "escape";
+    if (escape && roomCommand.test(cmd))
+      return sendOnce(
+        gen, cmd, re, fight, "stopped", token,
+        cmd.endsWith(" 도망") ? hitAlarm() : undefined,
+        cmd === "봐" ? escapeLookMs : undefined,
+      );
+    // 도망이 정해진 회차에서는 방 확인 말고는 보내지 않는다.
+    if (halted() && !escape && cmd !== "봐") throw new LowHp(cmd + " 보류 · 체력 저하로 끝내는 회차");
+    const alarm = lowAlarm();
     if (!roomCommand.test(cmd)) return command(gen, cmd, re, fight, status, token, alarm);
     try {
       return await sendOnce(gen, cmd, re, fight, "stopped", token, alarm);
@@ -2224,7 +2249,7 @@ async function main() {
         const last = await fightWest(send, lapStop, "멸겁화", nestFightMs);
         if (trial.witch && inward) await escapeLowHp(send, last);
         ({ text: seen } = await output());
-        if (trial.walkHp < trial.minHp) return;
+        if (trial.walkHp < trial.minHp || halted()) return;
         continue;
       }
       if (result === "limit") trial.restFailed = true;
@@ -2241,7 +2266,7 @@ async function main() {
     if (trial.witch && re === prompt) re = witchMap.arrival;
     // 폐허수도원·카타 1층에서 가스트 같은 공격 금지 대상에게 붙잡히면 치지 않고 가려던 쪽으로 도망간다.
     const leave = Symbol("leave");
-    const low = () => !!trial.witch && lowHp();
+    const low = () => !!trial.witch && (lowHp() || halted());
     const shunnedHere = async () =>
       !!trial.witch && !!westOf(trial).careful &&
       westOf(trial).shunned(await send("봐", witchMap.arrival)).length > 0;
@@ -2283,6 +2308,7 @@ async function main() {
           if (trial.stage === "hunt" && low()) giveUp();
           const fled = await flee(send, cmd, from);
           if (!fled) throw new StayedPut(cmd + "쪽으로 도망 실패");
+          if (halted()) trial.away = true;
           return fled;
         });
     if (teleport && !keyOf(reply)) {
@@ -2823,6 +2849,7 @@ async function main() {
       );
     return (
       trial.dead ||
+      halted() ||
       trial.walkHp < trial.minHp ||
       stalled(trial) ||
       /따뜻하게\s*해|당신을\s*궁금하/.test(reply)
@@ -2895,21 +2922,32 @@ async function main() {
       await drinkBakkas(send);
     await escapeLowHp(send, last);
   }
-  // slipAway와 같되 도망 응답을 놓치면 방을 다시 본다. from과 다른 방이거나 싸우는 중이 아니라고
-  // 하면 이미 벗어난 것이다. 아니면 다시 도망간다.
+  // slipAway와 같되 도망 응답을 놓치거나 기다리다 더 맞으면 봐로 방을 확인하고, 벗어나지 못했을 때만
+  // 다시 도망간다. 도망갔다는 문구, from과 다른 방, 싸우는 중이 아니라는 답이면 벗어난 것이다. 뒤늦게 온
+  // 앞 봐의 화면을 도망 응답으로 읽지 않게, 한 번 놓친 뒤에는 방 화면만으로 도착을 믿지 않는다.
   function flee(send, dir, from) {
     let lost = false;
-    const attempt = async (...args) => {
-      const reply = await send(...args).catch((error) => {
-        if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
-        lost = true;
+    const left = (text) =>
+      typeof text === "string" &&
+      witchMap.arrival.test(text) &&
+      (/쪽으로 도망/.test(text) || (!!from && witchMap.roomKeyOf(text) !== from));
+    const ask = (cmd, re) =>
+      send(cmd, re, "escape").catch((error) => {
+        if (!(error instanceof MissingReply || error instanceof CommandFailed || error instanceof LowHp)) throw error;
       });
-      const calm = typeof reply === "string" && reply.includes("무서워서 도망");
-      if (!lost || (reply !== undefined && !calm)) return reply;
-      const look = await send("봐", witchMap.arrival).catch((error) => {
-        if (!(error instanceof MissingReply || error instanceof CommandFailed)) throw error;
-      });
-      if (look && (calm || (from && witchMap.roomKeyOf(look) !== from))) return look;
+    const attempt = async (cmd, re) => {
+      const reply = await ask(cmd, re);
+      lost ||= reply === undefined;
+      if (!lost || left(reply)) return reply;
+      let look;
+      for (const until = Date.now() + lateWaitMs; !look; ) {
+        if (memory.trial.dead) throw new StayedPut("도망 중 치료소 이동");
+        if (Date.now() > until) throw new MissingReply("봐");
+        look = await ask("봐", witchMap.arrival);
+      }
+      if (left(look) || (typeof reply === "string" && reply.includes("무서워서 도망"))) return look;
+      // 어디서 도망가는지 몰랐으면 지금 본 방에서 벗어나는지 본다.
+      from ??= witchMap.roomKeyOf(look);
     };
     return slipAway(attempt, dir, witchMap.arrival);
   }
@@ -2919,7 +2957,7 @@ async function main() {
   // last가 비었으면 응답을 놓친 것이지 싸움이 끝난 것이 아니다.
   async function escapeLowHp(send, last = "") {
     const { trial } = memory;
-    if (trial.dead || !lowHp() || fightEnded.test(last)) return;
+    if (trial.dead || trial.away || !(halted() || lowHp()) || fightEnded.test(last)) return;
     giveUp();
     const rooms = trial.path?.rooms ?? [];
     const pending = trial.path?.pending?.dir;
@@ -2933,15 +2971,18 @@ async function main() {
       } catch (error) {
         if (!(error instanceof StayedPut)) throw error;
       }
+      if (trial.dead) return;
       if (!reply) continue;
       readVitals(reply);
       if (!pending) rooms.pop();
+      trial.away = true;
       watchedLap = undefined;
       save(state, memory);
       return;
     }
     status(`체력 저하 · ${trial.walkHp} < ${trial.minHp} · 도망가지 못해 싸움을 끝냄`);
-    await brawl(send);
+    await brawl((cmd, re) => send(cmd, re, "escape"));
+    trial.away = true;
   }
   // 마녀촌 한 바퀴. 벌레둥지처럼 에이전트가 방마다 기록과 대조하며 직접 이동하고, 원본처럼
   // 묶음을 다 옮긴 방(118방)에서만 몹을 찾는다. 다른 방에서는 먼저 덤빈 몹만 상대한다.

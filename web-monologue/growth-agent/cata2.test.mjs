@@ -494,6 +494,92 @@ for (const executed of [true, false])
     assert.equal(run.after.slice(0, run.after.indexOf("경험치")).filter((cmd) => / 도망$/.test(cmd)).length, executed ? 1 : 2, run.sent);
   });
 
+// 첫 도망부터 오번까지 보낸 명령 전체. 더 치거나 마시지 않고, 한 번 벗어난 방에 다시 들어가지 않는다.
+function leftForGood(r) {
+  const from = r.timeline.findIndex(([, cmd]) => / 도망$/.test(cmd));
+  assert(from >= 0, r.out);
+  const way = r.timeline.slice(from, r.timeline.findIndex(([, cmd], i) => i > from && cmd === "전산학과 오번") + 1);
+  const sent = way.map(([time, cmd, room]) => time - way[0][0] + " " + cmd + " " + room).join(" | ");
+  assert(way.length, r.out);
+  assert.deepEqual(way.filter(([, cmd]) => /^(?:멸겁화|삼매신수|귀신 쳐|박카스 마셔)$/.test(cmd)), [], sent);
+  const rooms = way.map(([, , room]) => room).filter((room, i, all) => room !== all[i - 1]);
+  assert.equal(rooms.length, 2, "한 칸만 옮겨야 함 " + sent);
+  return { way, sent };
+}
+for (const [kind, name, min, step] of [["witch", "마녀촌", 1430, 30], ["ruin", "폐허수도원", 1430, 30], ["cata1", "카타 1층", 1430, 30], ["cata2", "카타 2층", 1716, at]])
+  for (const fleeFail of [0, 1])
+    test(`${name}에서 도망 직후 체력이 회복해도 더 싸우거나 마시거나 되돌아가지 않는다 (${fleeFail ? "첫 도망 실패" : "도망 성공"})`, () => {
+      const r = go(
+        { minutes: 40, world: { heal: true, fleeFail, witchHit: { at: step, hp: min + 10, casts: 30 }, fightHits: [{ cmd: "귀신 쳐", ms: 100, hit: 11 }] } },
+        { cata2: "0", [kind]: "1" },
+      );
+      const { way, sent } = leftForGood(r);
+      assert.equal(way.filter(([, cmd]) => / 도망$/.test(cmd)).length, 1 + fleeFail, sent);
+      assert.match(r.memory.trial.result.reason, new RegExp(`^체력 저하 · \\d+ < ${min}$`), r.out);
+      assert.equal(r.memory.trial.result.returned, "오번", r.out);
+    });
+
+// 도망 응답이 없을 때 새 피해 상태 줄부터 다음 도망까지. 출력 확인 350ms, 봐 응답 350ms, 도망 사이 1초이고,
+// 봐 응답을 한 번 놓칠 때마다 2.1초가 더해진다.
+const flight = { cmd: " 도망", executed: false };
+const [noBag, noLook] = [{ cmd: "소지품" }, { cmd: "봐" }];
+const more = [100, 4500, 9000, 13500, 18000].map((ms, i) => ({ cmd: spell, ms, hit: i ? 300 : 700 }));
+for (const [name, fightReply, limit] of [
+  ["도망", [flight], 1700],
+  ["도망과 소지품", [flight, noBag], 1700],
+  ["도망과 봐", [flight, noLook], 3800],
+  ["도망과 소지품과 봐", [flight, noBag, { ...noBag, nth: 2 }, noLook], 3800],
+  ["도망과 소지품과 봐 두 번", [flight, noBag, { ...noBag, nth: 2 }, noLook, { ...noLook, nth: 2 }], 5900],
+  ["도망 두 번과 봐", [flight, { ...flight, nth: 2 }, noLook], 3800],
+])
+  test(`카타 2층에서 ${name} 응답이 유실된 채 더 맞으면 위치를 보고 곧 다시 도망간다`, () => {
+    const r = longFight({ witchHit: { at, hp: 2400, casts: 60 }, fightReply, fightHits: more });
+    fled(r);
+    const { way, sent } = leftForGood(r);
+    const tries = way.filter(([, cmd]) => / 도망$/.test(cmd)).map(([time]) => time);
+    assert.equal(tries.length, fightReply.filter(({ cmd }) => cmd === flight.cmd).length + 1, sent);
+    for (const [i, time] of tries.slice(1).entries()) {
+      const hit = r.damage.find(([when]) => when > tries[i])[0];
+      assert(time - hit <= limit, time - hit + "ms " + sent);
+      // 다시 도망가기 전에는 언제나 봐로 위치를 확인한다.
+      assert(way.some(([when, cmd]) => cmd === "봐" && when > tries[i] && when < time), sent);
+    }
+  });
+
+for (const [name, fightReply] of [
+  ["봐가 먼저 답함", [{ cmd: " 도망", ms: 7150 }]],
+  ["봐 확인보다 먼저 실행됨", [{ cmd: " 도망", ms: 5000 }, noLook]],
+  ["실행됐지만 응답 유실", [{ cmd: " 도망" }]],
+])
+  test(`카타 2층에서 도망이 늦게 실행되거나 응답만 없어도 한 칸만 옮긴다 (${name})`, () => {
+    const r = longFight({ witchHit: { at, hp: 2400, casts: 60 }, fightReply, fightHits: more });
+    leftForGood(r);
+    assert.equal(r.memory.trial.result.returned, "오번", r.out);
+  });
+
+test("카타 2층에서 도망 응답을 기다리다 죽으면 방 확인을 되풀이하지 않고 치료소에서 돌아온다", () => {
+  const r = longFight({
+    witchHit: { at, hp: 2400, casts: 60 }, fightReply: [flight],
+    fightHits: [{ cmd: spell, ms: 100 }, { cmd: spell, ms: 3000, hit: 5000 }],
+  });
+  const died = r.damage[1][0];
+  const looks = r.timeline.filter(([time, cmd]) => time > died && time < died + 60_000 && cmd === "봐").length;
+  assert(looks <= 6, looks + " " + r.sent.slice(-40).join(","));
+  assert.equal(r.memory.trial.result.reason, "치료소 이동 감지", r.out);
+  assert.equal(r.memory.trial.result.returned, "치료소", r.out);
+});
+
+test("공격 금지 대상에게서 도망간 회차도 뒤에 체력이 낮아지면 도망가 끝낸다", () => {
+  const r = go(
+    { minutes: 60, world: { grabOnLeave: { "카타 0,0": "가디너" }, visitors: { "카타 0,0": "가디너가 서 있다." }, fightHits: [{ cmd: "귀신 쳐", ms: 100, hit: 1500 }] } },
+    { cata2: "0", cata1: "1" },
+  );
+  const flees = r.timeline.filter(([, cmd]) => / 도망$/.test(cmd));
+  assert.equal(flees.length, 2, flees.join(" | ") + r.out);
+  assert(flees[1][0] >= r.damage[0][0] && flees[1][0] - r.damage[0][0] <= 350, r.out);
+  assert.match(r.memory.trial.result.reason, /^체력 저하 · \d+ < 1430$/, r.out);
+});
+
 test("카타 2층에서 먼저 덤빈 몹이 있는 방에 60% 아래로 닿으면 싸우지 않고 도망가 회차를 끝낸다", () => {
   const r = hurt({ witchHurtHp: 1700, ambush: [firstStop] });
   const flee = r.sent.findIndex((cmd) => / 도망$/.test(cmd));

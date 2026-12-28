@@ -69,7 +69,7 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //     foodSize: 닭고기·개떡 하나의 포만감(기본 10).
 //   오래 버티는 싸움(witchHit)이나 붙잡힌 싸움(grabOnLeave)이 시작된 뒤의 피해와 응답. cmd는 명령의 끝부분, nth는 그 뒤 몇 번째 전송인지다(기본 1).
 //     fightHits [{ cmd, nth, ms, hit }]: 그 전송 ms 뒤에 싸우는 중이면 hit만큼 맞고 상태 줄이 온다.
-//       타이머로 예약하며 실제로 맞은 시각과 체력을 결과의 damage에 남긴다.
+//       타이머로 예약하며 실제로 맞은 시각과 체력을 결과의 damage에 남긴다. 체력이 다하면 치료소로 간다.
 //     fightReply [{ cmd, nth, ms, executed }]: 그 전송의 응답이 ms 뒤에 온다. ms가 없으면 오지 않고,
 //       executed가 false면 실행도 되지 않는다.
 export function build({
@@ -1108,7 +1108,9 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
         if (!state.fighting) return;
         state.hp -= hit;
         damage.push([now(), state.hp]);
-        add(`\n리치의 공격!\n[${state.hp},${state.mp},${state.movement}] \n`);
+        // 체력이 다하면 치료소에서 깨어난다.
+        if (state.hp <= 0) Object.assign(state, { hp: 1, at: "치료소", fighting: null });
+        add(`\n리치의 공격!\n${state.at === "치료소" ? game.key("치료소") : ""}[${state.hp},${state.mp},${state.movement}] \n`);
       }, ms);
     return (scenario.world?.fightReply ?? []).find(nthSend);
   }
