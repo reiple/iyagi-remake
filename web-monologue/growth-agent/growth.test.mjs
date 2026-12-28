@@ -80,6 +80,15 @@ test("only fresh lap events survive log rotation", () => {
   // 웹 모노로그는 128,000자를 보관한다.
   const long = "가".repeat(120_000) + event;
   assert.equal(delta(old, old + long), long);
+  // 이전 끝 2048자가 되풀이돼도 보존된 앞쪽 출력으로 위치를 가린다.
+  const round = "당신이 손을 내밀자 이글거리는 화염이 적을 태웁니다.\n[2400,3481,640] \n".repeat(3);
+  const repeated = "이전 방 기록\n" + round.repeat(18);
+  assert.equal(delta(repeated, repeated + round), round);
+  assert.equal(delta(repeated, (repeated + round).slice(4)), round);
+  // 보존된 앞쪽까지 모두 되풀이되어 진짜로 가릴 수 없으면 오류다.
+  const plain = round.repeat(18);
+  assert.throws(() => delta(plain, plain + round));
+  assert.throws(() => delta(repeated.slice(-2048), repeated + round));
   assert.throws(() => delta(old, "reset"));
 });
 const latest = {

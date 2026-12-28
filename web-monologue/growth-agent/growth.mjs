@@ -298,21 +298,37 @@ async function output() {
 
 // Local monitor echoes can split a server sentence between TCP chunks.
 const monitorEcho = /\n(?:> (?:점수|경험치)\n)+/g;
+// Any local command echo (including the agent's own commands) can split a server line between TCP chunks.
+const commandEcho = /\n(?:> [^\n]+\n)+/g;
 
 // Only accept output appended after the previous snapshot, even when the log rolls.
 export function delta(before, after) {
-  const anchor = before.slice(-2048);
-  const near = after.indexOf(
-    anchor,
-    Math.max(0, after.length - anchor.length - 24000),
-  );
-  // 새 출력이 그보다 길면 웹 모노로그가 보관한 출력 전체에서 찾는다.
-  const pos = near < 0 ? after.indexOf(anchor) : near;
-  check(
-    anchor.length && pos >= 0 && after.indexOf(anchor, pos + 1) < 0,
-    "출력 연속성 불명",
-  );
-  return after.slice(pos + anchor.length);
+  const base = before.slice(-2048);
+  check(base.length, "출력 연속성 불명");
+  const first = after.indexOf(base);
+  check(first >= 0, "출력 연속성 불명");
+  let next = after.indexOf(base, first + 1);
+  if (next < 0) return after.slice(first + base.length);
+  // 이전 끝 2048자가 되풀이되면 보존된 이전 출력의 더 긴 구간으로 위치를 가린다.
+  let hits = [first];
+  for (; next >= 0; next = after.indexOf(base, next + 1)) hits.push(next);
+  for (let len = base.length; hits.length > 1 && len < before.length; ) {
+    const span = Math.min(before.length, len * 2);
+    hits = hits.filter((pos) => {
+      const end = pos + base.length;
+      if (end <= len) return true;
+      const take = Math.min(span, end);
+      const from = end - take;
+      const bFrom = before.length - take;
+      return (
+        after.charCodeAt(from) === before.charCodeAt(bFrom) &&
+        after.slice(from, end - len) === before.slice(bFrom, before.length - len)
+      );
+    });
+    len = span;
+  }
+  check(hits.length === 1, "출력 연속성 불명");
+  return after.slice(hits[0] + base.length);
 }
 
 export function roomKey(text) {
@@ -2206,7 +2222,9 @@ async function main() {
   // text의 상태 줄을 모두 본다. 가장 낮은 체력으로 중단을, 마지막 줄로 지금 상태를 정한다.
   function readVitals(text) {
     const { trial } = memory;
-    const vitals = [...text.matchAll(/\[(\d+),(\d+),(\d+)\]/g)].map((x) => x.slice(1).map(Number));
+    const vitals = [...text.replace(commandEcho, "").matchAll(/\[(\d+),(\d+),(\d+)\]/g)].map((x) =>
+      x.slice(1).map(Number),
+    );
     if (!vitals.length) return false;
     const [hp, mp, movement] = vitals.at(-1);
     const least = Math.min(...vitals.map(([x]) => x));
@@ -2340,25 +2358,29 @@ async function main() {
   // 모르는 이동은 trial.path에 저장한다.
   let roomReplied = "",
     watchedLap,
-    nestRoom;
+    nestRoom,
+    readTail = { trial: null, text: "" };
   const inside = nestMap.end - nestMap.gate;
   // 새로 온 출력에서 처치와 피해, 체력과 이동력을 쌓는다. 지난번에 읽은 곳 다음부터 한 번씩만 읽어,
-  // 출력이 길거나 다른 명령(웹 모노로그의 점수·경험치)이 끼어도 놓치지 않는다.
+  // 출력이 길거나 다른 명령(웹 모노로그의 점수·경험치와 자체 명령)이 끼어도 놓치지 않는다.
   function readNew(text) {
     const { trial } = memory;
+    const before = readTail.trial === trial ? readTail.text : (trial.tail ?? "");
     let fresh = text,
       lost = false;
     try {
-      fresh = delta(trial.tail, text);
+      fresh = delta(before, text);
     } catch {
       lost = true;
     }
     // 상태 줄은 줄바꿈 없이 끝나기도 한다. 덜 온 줄은 다음에 읽는다.
-    let added = /^[\s\S]*(?:\n|\[\d+,\d+,\d+\])/.exec(fresh.replace(monitorEcho, ""))?.[0] ?? "";
-    // 읽은 데까지의 원문 길이. 그 안에서 걷어낸 조회 표시를 도로 더한다.
+    let added = /^[\s\S]*(?:\n|\[\d+,\d+,\d+\])/.exec(fresh.replace(commandEcho, ""))?.[0] ?? "";
+    // 읽은 데까지의 원문 길이. 그 안에서 걷어낸 명령 표시를 도로 더한다.
     let read = added.length;
-    for (const { 0: echo, index } of fresh.matchAll(monitorEcho)) if (index < read) read += echo.length;
-    trial.tail = text.slice(0, text.length - fresh.length + read).slice(-2048);
+    for (const { 0: echo, index } of fresh.matchAll(commandEcho)) if (index < read) read += echo.length;
+    const seen = text.slice(0, text.length - fresh.length + read);
+    readTail = { trial, text: seen.slice(-128_000) };
+    trial.tail = seen.slice(-2048);
     if (lost) {
       trial.missed = true;
       // 사냥 중이면 못 본 사이에 낮아졌을 수 있다. 광장에서는 지난 회차의 줄일 수 있어 지금 상태만 본다.
@@ -3745,6 +3767,8 @@ async function main() {
     if (driven) trial.path ??= { rooms: [{ dir: "", key: here }], pending: null };
     const token = memory.agentStop;
     const { text } = await output();
+    const seen = text.slice(0, text.lastIndexOf("\n") + 1);
+    readTail = { trial, text: seen.slice(-128_000) };
     Object.assign(trial, {
       stage: "hunt",
       // 벌레둥지와 마녀촌은 혼잣말을 실행하지 않으므로 지금 지정된 혼잣말을 그대로 둔다.
@@ -3754,7 +3778,7 @@ async function main() {
       huntAt: Date.now(),
       activityAt: Date.now(),
       progressAt: Date.now(),
-      tail: text.slice(0, text.lastIndexOf("\n") + 1).slice(-2048),
+      tail: seen.slice(-2048),
     });
     save(state, memory);
     phase = hunt ? "사냥 중" : name;
@@ -3852,15 +3876,17 @@ async function main() {
       return owned ? stepWitch(c, text) : endTrial("수동 조작 감지");
     if (trial.stage === "hunt") {
       const body = text.slice(0, text.lastIndexOf("\n") + 1);
+      const before = readTail.trial === trial ? readTail.text : (trial.tail ?? "");
       let added = "",
         recent;
       try {
-        recent = added = delta(trial.tail, body);
+        recent = added = delta(before, body);
       } catch {
         trial.missed = true;
         // 새로 온 부분을 가릴 수 없어도 출력이 바뀌었으면 전투가 이어지는지는 본다.
         recent = trial.tail === body.slice(-2048) ? "" : body.slice(-2048);
       }
+      readTail = { trial, text: body.slice(-128_000) };
       trial.tail = body.slice(-2048);
       track(trial, added);
       trial.room = roomProgress(text, site.script) ?? trial.room;

@@ -154,6 +154,39 @@ test("사냥 중 어디까지 읽었는지 알 수 없으면 체력이 충분해
   leftAtOnce(r, 0, /^출력 연속성 불명/);
 });
 
+for (const monitor of [false, true])
+  test(`같은 전투 출력이 18회 되풀이돼도 유실이 없으면 회차를 완주한다 (주기 조회 ${monitor ? "켬" : "끔"})`, () => {
+    const r = go("cata2", { echo: true, witchHit: { at: stop + 1, hp: 2400, casts: 18 } }, { minutes: 90, monitor });
+    assert.equal(r.memory.trial.fled, undefined, r.out);
+    assert.equal(r.memory.trial.missed, undefined, r.out);
+    assert.equal(r.memory.trial.result?.complete, true, r.out);
+    assert.equal(r.memory.trial.kills, 77, r.out);
+    assert.equal(r.memory.trial.result?.returned, "오번", r.out);
+  });
+
+const low1715 = /^체력 저하 · 1715 < 1716$/;
+for (const [label, rest, extra] of [
+  ["즉시 회복", ",640]\n[1717,3950,640]\n", { hp: 1717, fightReply: [{ cmd: "멸겁화", nth: 2, ms: 10 }] }],
+  ["응답 지연", ",640]\n", { fightReply: [{ cmd: "멸겁화", nth: 2, ms: 3800 }] }],
+  ["무응답", ",640]\n", { fightReply: [{ cmd: "멸겁화", nth: 2 }] }],
+])
+  test(`자체 명령 표시로 갈라진 상태 줄도 바로 읽고 회차를 끝낸다 (${label})`, () => {
+    const { fightReply, hp } = extra;
+    const r = go("cata2", {
+      witchHit: { at: stop + 1, hp: 2400, casts: 30 },
+      ...(fightReply && { fightReply }),
+      inject: [
+        { cmd: "멸겁화", nth: 1, ms: 1340, text: "\n리치의 공격!\n[1715,3950", hp: 1715 },
+        { cmd: "멸겁화", nth: 2, ms: 1, text: rest, ...(hp && { hp }) },
+      ],
+    }, { minutes: 6 });
+    leftAtOnce(r, 1, low1715);
+    const done = r.damage[1][0];
+    const fledAt = r.timeline.find(([time, cmd]) => time >= done && / 도망$/.test(cmd))[0];
+    assert(fledAt - done <= 500, `도망 지연 ${fledAt - done}ms: ` + r.timeline.filter(([time]) => time >= done).slice(0, 5).join(" | "));
+    assert.equal(count(r, /^박카스 마셔$/), 0, r.sent.join(","));
+  });
+
 test("광장에서 어디까지 읽었는지 알 수 없으면 지난 낮은 줄로 새 회차를 끝내지 않는다", () => {
   const r = go("cata2", { squareLine: "[1000,3950,640]", squareTrim: 1800 }, { cut: { cmd: "귀신 쳐", steps: 0 } });
   assert.equal(r.memory.trial.missed, true, r.out);
