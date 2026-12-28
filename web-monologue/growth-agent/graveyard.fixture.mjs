@@ -43,6 +43,7 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //   visitors: { 방: 줄 } 그 방에 다른 사용자나 물건 등이 보인다. follow: 들어가는 둥지 방마다 있다.
 //   joins: 둥지의 이 방에서 공격을 시작하면 다른 사용자가 들어와 같은 몹을 친다. joinsLine이면
 //     그 줄이 보인다.
+//   fleeAmbush: 도망가서 닿은 방이 이 중 하나면 몹이 먼저 덤빈다.
 //   ambush: 둥지의 이 방들에서는 몹이 먼저 덤빈다. empty: 둥지에 몹이 없다.
 //   regen: 이동력이 11초마다 차는 양. stepCost: 둥지 안에서 한 칸에 드는 이동력(에이전트 시험은 50).
 //   hurtAt: 회차의 이 이동 뒤부터 체력이 낮다. hurtOnce면 한 번만 낮아진다. heal이면 사냥을 멈춘 동안 회복한다.
@@ -859,12 +860,17 @@ export function world(options = {}, saved) {
         delete state.torch;
         state.lit = false;
       }
-      if (state.witchSteps === options.witchHurtAt) state.hp = options.witchHurtHp ?? 1200;
+      if (state.witchSteps === options.witchHurtAt) {
+        state.hp = options.witchHurtHp ?? 1200;
+        // witchHurtLine: 그 방에 닿기 전에 이 줄이 먼저 온다(이동 중에 맞음).
+        if (options.witchHurtLine) pang = options.witchHurtLine + "\n";
+      }
     }
     const ambush =
       (options.ambush?.includes(next) && mobHere()) ||
+      (!!fled && !!options.fleeAmbush?.includes(next)) ||
       (next === witchRooms[options.forestBite] && !state.cleared.includes(next));
-    if (ambush) state.fighting = mobHere() ? nestMob() : "흡혈박쥐";
+    if (ambush) state.fighting = mobHere() && !fled ? nestMob() : "흡혈박쥐";
     if (state.hunting) {
       state.steps++;
       if (state.steps === options.hurtAt && !(options.hurtOnce && state.hurt)) {

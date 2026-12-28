@@ -2070,7 +2070,8 @@ async function main() {
   // 응답 대기, 쉬는 대기가 모두 이것으로 멈춘다. 싸우는 동안(fightWest)은 언제나 보고, 그 밖에는 체력이
   // 기준 이상일 때만 본다(싸움 밖에서 체력이 떨어지면 맞은 것이다. 이미 낮으면 마시거나 돌아가는 중이다).
   let fighting = false;
-  // 체력 저하가 정해지면(giveUp) 체력이 회복해도 그 회차는 끝이다. lapStop과 보내기(trialSend)가 본다.
+  // 사냥 중 최저 기준 아래를 한 번 읽으면(readVitals) 체력이 회복해도 그 회차는 끝이다. lapStop과
+  // 보내기(trialSend)가 본다.
   const lowHp = () => memory.trial.walkHp < memory.trial.minHp;
   const halted = () => !!memory.trial?.fled && memory.trial.stage === "hunt";
   function lowAlarm() {
@@ -2079,9 +2080,7 @@ async function main() {
     if (!fighting && (trial.stage !== "hunt" || lowHp() || trial.fled)) return;
     return (text) => {
       readVitals(text.slice(-2048));
-      if (!lowHp()) return false;
-      if (trial.stage === "hunt") giveUp();
-      return true;
+      return lowHp() || halted();
     };
   }
   // 도망 응답을 기다리다 더 맞으면 아직 싸우는 중이다. 처음 부를 때(보내기 직전)는 견줄 체력만 읽는다.
@@ -2096,16 +2095,14 @@ async function main() {
   }
   // 싸움 밖의 쉬는 대기는 몇 분씩 이어져 1초마다만 본다.
   const breathe = (ms) => waitUnless(ms, lowAlarm(), fighting ? 200 : 1000);
-  function giveUp() {
-    const { trial } = memory;
-    trial.fled ??= `체력 저하 · ${trial.walkHp} < ${trial.minHp}`;
-    save(state, memory);
-  }
   const escapeLookMs = 2000;
   const trialSend = (gen) => async (cmd, re, retry) => {
     // "meal"은 전투 중 식사다. 거절 응답을 feed가 보고 넘긴다.
     const fight = retry === "meal" ? retry : retry && "fight";
     const token = memory.agentStop;
+    // 이번 이동에서 보낸 명령 수. 평온한 도착인지 가릴 때 쓴다(readVitals).
+    const pending = memory.trial?.path?.pending;
+    if (pending) pending.sent = (pending.sent ?? 0) + 1;
     // "escape"는 체력 저하로 벗어나는 명령(flee, escapeLowHp)이다. 응답이 늦어도 소지품을 물으며
     // 기다리지 않고(lateReply) 부른 쪽이 봐로 확인한다.
     const escape = retry === "escape";
@@ -2200,9 +2197,28 @@ async function main() {
   }
   function readVitals(text) {
     const { trial } = memory;
-    const last = [...text.matchAll(/\[(\d+),(\d+),(\d+)\]/g)].at(-1);
-    if (!last) return false;
-    const [hp, mp, movement] = last.slice(1).map(Number);
+    // 마지막 명령과 그 뒤의 출력. 그 뒤에 온 상태 줄은 모두 이번에 새로 온 것이다.
+    const [, cmd, body] = /\n> ([^\n]*)\n((?:(?!\n> )[\s\S])*)$/.exec(text) ?? [, "", text];
+    const vitals = [...body.matchAll(/\[(\d+),(\d+),(\d+)\]/g)].map((x) => x.slice(1).map(Number));
+    if (!vitals.length) return false;
+    const [hp, mp, movement] = vitals.at(-1);
+    // 서쪽 회차의 체력은 모두 여기서 읽는다. 사냥하러 떠난 뒤 기준 아래를 읽으면 무엇을 하던 중이든 바로
+    // 중단 사유를 남긴다. 예외는 하나다. 카타 2층에서 이동 명령 하나로 별일 없이 도착했으면 먼저 박카스를
+    // 마시므로 다 마실 때까지 미룬다(calm). 그사이 맞거나 덤비거나 다른 명령이 끼면 미루지 않는다.
+    if (trial.witch && trial.departReady && trial.stage === "hunt" && !trial.fled) {
+      const least = Math.min(...vitals.map(([x]) => x));
+      const low = least < trial.minHp;
+      const calm =
+        !!trial.cata2 && !fighting && vitals.length === 1 && !/공격/.test(body) && !bakkasRefused.test(body) &&
+        (cmd === "박카스 마셔"
+          ? !!trial.calm && hp >= trial.walkHp
+          : trial.path?.pending?.sent === 1 && cmd === trial.path.pending.dir && witchMap.arrival.test(body));
+      if ((low || trial.calm) && !calm) {
+        trial.fled = `체력 저하 · ${low ? least : trial.walkHp} < ${trial.minHp}`;
+        save(state, memory);
+      }
+      trial.calm = low && calm;
+    }
     trial.walkHp = hp;
     trial.lowHp = Math.min(trial.lowHp, hp);
     trial.lowMp = Math.min(trial.lowMp, mp);
@@ -2300,12 +2316,12 @@ async function main() {
             }
             const last = await fightWest(send, low);
             if (low() && !fightEnded.test(last)) throw leave;
+            if (halted()) throw new StayedPut(trial.fled);
           },
           keyOf,
         ).catch(async (error) => {
           if (error !== leave) throw error;
           status(cmd + "쪽으로 도망 · 공격 금지 대상은 치지 않고 체력이 낮으면 싸우지 않음");
-          if (trial.stage === "hunt" && low()) giveUp();
           const fled = await flee(send, cmd, from);
           if (!fled) throw new StayedPut(cmd + "쪽으로 도망 실패");
           if (halted()) trial.away = true;
@@ -2320,7 +2336,8 @@ async function main() {
     }
     if (trial.witch && !keyOf(reply) && witchMap.dark.test(reply))
       reply = await seeInDark(send, reply, keyOf);
-    readVitals(reply);
+    // 사냥 중인 서쪽 회차는 send가 명령과 함께 이미 읽었다(recordLapOutput).
+    if (!trial.witch || trial.stage !== "hunt") readVitals(reply);
     roomReplied = reply;
     const position = keyOf(reply);
     if (trial.cata2 && position) Object.assign(trial, { bakkasFight: false, bakkasRefused: false, combatDrinks: 0 });
@@ -2343,6 +2360,9 @@ async function main() {
     try {
       const added = delta(trial.tail, body);
       track(trial, added);
+      // 앞 응답을 읽은 뒤 이 명령을 보내기 전에 온 상태 줄(쉬는 사이의 피해). 첫 줄은 이미 읽은 것이다.
+      const sent = added.lastIndexOf("\n> ");
+      if (sent > 0) readVitals(added.slice(added.indexOf("\n"), sent));
       if (hungerSign.test(added) || (trial.witch && firstHunger.test(added))) {
         trial.hungry = true;
         trial.hungerSeen = (trial.hungerSeen ?? 0) + 1;
@@ -2918,36 +2938,48 @@ async function main() {
       status(spell + " 사용 불가 · 멸겁화로 대응");
       last = await fightWest(send, lapStop);
     }
-    if (westOf(trial).bakkas && trial.walkHp >= trial.minHp && fightEnded.test(last))
+    if (fightEnded.test(last) && nestRoom) nestRoom.attacked = false;
+    if (westOf(trial).bakkas && trial.walkHp >= trial.minHp && !halted() && fightEnded.test(last))
       await drinkBakkas(send);
     await escapeLowHp(send, last);
   }
   // slipAway와 같되 도망 응답을 놓치거나 기다리다 더 맞으면 봐로 방을 확인하고, 벗어나지 못했을 때만
   // 다시 도망간다. 도망갔다는 문구, from과 다른 방, 싸우는 중이 아니라는 답이면 벗어난 것이다. 뒤늦게 온
-  // 앞 봐의 화면을 도망 응답으로 읽지 않게, 한 번 놓친 뒤에는 방 화면만으로 도착을 믿지 않는다.
+  // 앞 봐의 화면을 도망 응답으로 읽지 않게, 한 번 놓친 뒤에는 방 화면만으로 도착을 믿지 않는다. 놓친
+  // 도망은 쉬는 사이에도 늦게 실행될 수 있어, 다시 보내기 직전까지 온 출력(late)을 본다.
   function flee(send, dir, from) {
-    let lost = false;
+    let lost = false,
+      before;
     const left = (text) =>
-      typeof text === "string" &&
-      witchMap.arrival.test(text) &&
-      (/쪽으로 도망/.test(text) || (!!from && witchMap.roomKeyOf(text) !== from));
+      /당신은 [동서남북]쪽으로 도망/.test(text) ||
+      (!!from && witchMap.arrival.test(text) && witchMap.roomKeyOf(text) !== from);
+    const late = async () => left(delta(before, (await output()).text));
     const ask = (cmd, re) =>
       send(cmd, re, "escape").catch((error) => {
         if (!(error instanceof MissingReply || error instanceof CommandFailed || error instanceof LowHp)) throw error;
       });
     const attempt = async (cmd, re) => {
-      const reply = await ask(cmd, re);
-      lost ||= reply === undefined;
-      if (!lost || left(reply)) return reply;
-      let look;
-      for (const until = Date.now() + lateWaitMs; !look; ) {
+      let gone = lost && (await late());
+      if (!gone) {
+        before = (await output()).text;
+        const reply = await ask(cmd, re);
+        lost ||= reply === undefined;
+        if (!lost || (reply && witchMap.arrival.test(reply) && left(reply))) return reply;
+        gone = !!reply?.includes("무서워서 도망");
+      }
+      for (const until = Date.now() + lateWaitMs; ; ) {
         if (memory.trial.dead) throw new StayedPut("도망 중 치료소 이동");
         if (Date.now() > until) throw new MissingReply("봐");
-        look = await ask("봐", witchMap.arrival);
+        gone ||= await late();
+        const look = await ask("봐", witchMap.arrival);
+        if (!look) continue;
+        if (gone || left(look)) return look;
+        // 봐가 답한 뒤에 벗어났으면 앞 방의 화면이므로 다시 본다.
+        if (await late()) continue;
+        // 어디서 도망가는지 몰랐으면 지금 본 방에서 벗어나는지 본다.
+        from ??= witchMap.roomKeyOf(look);
+        return;
       }
-      if (left(look) || (typeof reply === "string" && reply.includes("무서워서 도망"))) return look;
-      // 어디서 도망가는지 몰랐으면 지금 본 방에서 벗어나는지 본다.
-      from ??= witchMap.roomKeyOf(look);
     };
     return slipAway(attempt, dir, witchMap.arrival);
   }
@@ -2957,14 +2989,13 @@ async function main() {
   // last가 비었으면 응답을 놓친 것이지 싸움이 끝난 것이 아니다.
   async function escapeLowHp(send, last = "") {
     const { trial } = memory;
-    if (trial.dead || trial.away || !(halted() || lowHp()) || fightEnded.test(last)) return;
-    giveUp();
+    if (trial.dead || trial.away || !halted() || fightEnded.test(last)) return;
     const rooms = trial.path?.rooms ?? [];
     const pending = trial.path?.pending?.dir;
     // 이동 응답을 기다리다 떨어졌으면 옮겼는지 모른다. 가려던 쪽, 그 출구가 없으면 온 쪽으로 간다.
     const ways = pending ? [pending, reverse[pending]] : [rooms.length > 1 && reverse[rooms.at(-1).dir]];
     for (const way of ways.filter((dir) => ["동", "서", "남", "북"].includes(dir))) {
-      status(`체력 저하 · ${trial.walkHp} < ${trial.minHp} · ${pending ? way + "쪽으로" : "지나온 방으로"} 도망`);
+      status(`${trial.fled} · ${pending ? way + "쪽으로" : "지나온 방으로"} 도망`);
       let reply;
       try {
         reply = await flee(send, way, pending ? null : rooms.at(-1).key);
@@ -2980,7 +3011,7 @@ async function main() {
       save(state, memory);
       return;
     }
-    status(`체력 저하 · ${trial.walkHp} < ${trial.minHp} · 도망가지 못해 싸움을 끝냄`);
+    status(`${trial.fled} · 도망가지 못해 싸움을 끝냄`);
     await brawl((cmd, re) => send(cmd, re, "escape"));
     trial.away = true;
   }
@@ -3012,11 +3043,13 @@ async function main() {
     const s = c.gameStatus?.latest;
     const measured =
       c.gameStatus?.state === "ok" && Date.now() - Date.parse(s?.observedAt) < 120000;
-    if (trial.fled && !atClinic(text)) return turnBack(trial.fled);
-    if (west.bakkas && !atClinic(text) && !nestRoom?.attacked && trial.walkHp > 0 && trial.path?.rooms.length > west.west)
+    if (west.bakkas && !trial.fled && !atClinic(text) && !nestRoom?.attacked && trial.walkHp > 0 && trial.path?.rooms.length > west.west)
       await drinkBakkas(send);
+    // 마신 뒤에도(못 마셨어도) 낮으면 미루던 것을 끝낸다. 명령 없이 상태 줄만 읽히면 예외가 아니다.
+    if (trial.calm) readVitals(`[${trial.walkHp},${trial.mp},${trial.movement}]`);
     // 먼저 덤빈 몹이 있는 채로 낮으면 돌아가기 전에 싸움에서 벗어난다.
-    if (!atClinic(text) && lowHp() && (nestRoom?.attacked || trial.bakkasFight)) throw new LowHp("싸우는 중 체력 저하");
+    if (!atClinic(text) && trial.fled && !trial.away && (nestRoom?.attacked || trial.bakkasFight)) throw new LowHp("싸우는 중 체력 저하");
+    if (trial.fled && !atClinic(text)) return turnBack(trial.fled);
     const halt = atClinic(text)
       ? "치료소 이동 감지"
       : !(trial.hunt ? west.hunt : west.no)
@@ -3204,7 +3237,7 @@ async function main() {
         if (moved === "moved") return witchMoved(path, path.rooms.length - 2);
       }
       if (path.pending || error instanceof StayedPut || ++trial.tries > 3)
-        return turnBack(error.message);
+        return turnBack((!trial.dead && trial.fled) || error.message);
       watchedLap = undefined;
       save(state, memory);
       status("잠시 뒤 현재 방부터 다시 확인 · " + error.message);

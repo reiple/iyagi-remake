@@ -5,7 +5,7 @@ import { cata1, cata2, ruin, zones } from "./routes.mjs";
 import * as map from "./cata2-map.mjs";
 import * as cata1Map from "./cata1-map.mjs";
 import { readView } from "./nest-lap.mjs";
-import { runAgent } from "./agent.fixture.mjs";
+import { leftForGood, runAgent } from "./agent.fixture.mjs";
 import { witchDue, witchView, westMinMovement } from "./trial.mjs";
 import { direct } from "./chat.mjs";
 import { firstHunger, hungerSign, trainingPlace } from "./growth.mjs";
@@ -494,18 +494,6 @@ for (const executed of [true, false])
     assert.equal(run.after.slice(0, run.after.indexOf("경험치")).filter((cmd) => / 도망$/.test(cmd)).length, executed ? 1 : 2, run.sent);
   });
 
-// 첫 도망부터 오번까지 보낸 명령 전체. 더 치거나 마시지 않고, 한 번 벗어난 방에 다시 들어가지 않는다.
-function leftForGood(r) {
-  const from = r.timeline.findIndex(([, cmd]) => / 도망$/.test(cmd));
-  assert(from >= 0, r.out);
-  const way = r.timeline.slice(from, r.timeline.findIndex(([, cmd], i) => i > from && cmd === "전산학과 오번") + 1);
-  const sent = way.map(([time, cmd, room]) => time - way[0][0] + " " + cmd + " " + room).join(" | ");
-  assert(way.length, r.out);
-  assert.deepEqual(way.filter(([, cmd]) => /^(?:멸겁화|삼매신수|귀신 쳐|박카스 마셔)$/.test(cmd)), [], sent);
-  const rooms = way.map(([, , room]) => room).filter((room, i, all) => room !== all[i - 1]);
-  assert.equal(rooms.length, 2, "한 칸만 옮겨야 함 " + sent);
-  return { way, sent };
-}
 for (const [kind, name, min, step] of [["witch", "마녀촌", 1430, 30], ["ruin", "폐허수도원", 1430, 30], ["cata1", "카타 1층", 1430, 30], ["cata2", "카타 2층", 1716, at]])
   for (const fleeFail of [0, 1])
     test(`${name}에서 도망 직후 체력이 회복해도 더 싸우거나 마시거나 되돌아가지 않는다 (${fleeFail ? "첫 도망 실패" : "도망 성공"})`, () => {

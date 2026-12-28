@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -106,4 +107,17 @@ export function runAgent(
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// 첫 도망부터 오번까지 보낸 명령 전체. 더 치거나 마시지 않고, 한 번 벗어난 방에 다시 들어가지 않는다.
+export function leftForGood(r) {
+  const from = r.timeline.findIndex(([, cmd]) => / 도망$/.test(cmd));
+  assert(from >= 0, r.out);
+  const way = r.timeline.slice(from, r.timeline.findIndex(([, cmd], i) => i > from && cmd === "전산학과 오번") + 1);
+  const sent = way.map(([time, cmd, room]) => time - way[0][0] + " " + cmd + " " + room).join(" | ");
+  assert(way.length, r.out);
+  assert.deepEqual(way.filter(([, cmd]) => /^(?:멸겁화|삼매신수|귀신 쳐|박카스 마셔)$/.test(cmd)), [], sent);
+  const rooms = way.map(([, , room]) => room).filter((room, i, all) => room !== all[i - 1]);
+  assert.equal(rooms.length, 2, "한 칸만 옮겨야 함 " + sent);
+  return { way, sent };
 }
