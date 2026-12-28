@@ -69,7 +69,10 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //     차지 않으며 멸겁화는 "정신력이 모자라"로 거절된다. doubleBag { 음식: 개수 } 더블백에 든 음식.
 //     foodSize: 닭고기·개떡 하나의 포만감(기본 10).
 //   오래 버티는 싸움(witchHit)이나 붙잡힌 싸움(grabOnLeave)이 시작된 뒤의 피해와 응답. cmd는 명령의 끝부분, nth는 그 뒤 몇 번째 전송인지다(기본 1).
-//     fightHits [{ cmd, nth, ms, hit }]: 그 전송 ms 뒤에 싸우는 중이면 hit만큼 맞고 상태 줄이 온다.
+//     fightHits [{ cmd, nth, ms, hit, query }]: 그 전송 ms 뒤에 싸우는 중이면 hit만큼 맞고 상태 줄이 온다.
+//     query면 바로 뒤에 웹 모노로그의 점수·경험치 조회가 이어진다.
+//     bakkasHit { ms, hit }: 첫 박카스를 마시고 ms 뒤에 몹이 덤벼 hit만큼 맞는다.
+//     squareLine: 사냥을 떠나기 전 광장의 모든 응답 앞에 이 줄이 온다.
 //       타이머로 예약하며 실제로 맞은 시각과 체력을 결과의 damage에 남긴다. 체력이 다하면 치료소로 간다.
 //     fightReply [{ cmd, nth, ms, executed }]: 그 전송의 응답이 ms 뒤에 온다. ms가 없으면 오지 않고,
 //       executed가 false면 실행도 되지 않는다.
@@ -1109,7 +1112,7 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     const opening = cmd === "귀신 쳐" && state.witchSteps >= scenario.world?.witchHit?.at;
     if (!state.witchHitDone && !state.grabbed && !opening) return;
     fightSends.push(cmd);
-    for (const { ms, hit = 700 } of (scenario.world?.fightHits ?? []).filter(nthSend))
+    for (const { ms, hit = 700, query } of (scenario.world?.fightHits ?? []).filter(nthSend))
       setTimeout(() => {
         if (!state.fighting) return;
         state.hp -= hit;
@@ -1117,6 +1120,7 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
         // 체력이 다하면 치료소에서 깨어난다.
         if (state.hp <= 0) Object.assign(state, { hp: 1, at: "치료소", fighting: null });
         add(`\n리치의 공격!\n${state.at === "치료소" ? game.key("치료소") : ""}[${state.hp},${state.mp},${state.movement}] \n`);
+        if (query) monitor();
       }, ms);
     return (scenario.world?.fightReply ?? []).find(nthSend);
   }
@@ -1342,7 +1346,17 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
       state.sent.push(body.text);
       return Response.json({ ok: true });
     }
-    const reply = game.reply(body.text);
+    let reply = game.reply(body.text);
+    const { squareLine, bakkasHit } = scenario.world ?? {};
+    if (squareLine && state.at === "광장" && !state.witchSteps) reply = squareLine + "\n" + reply;
+    if (bakkasHit && body.text === "박카스 마셔" && !state.bakkasHit) {
+      state.bakkasHit = true;
+      setTimeout(() => {
+        state.hp -= bakkasHit.hit;
+        state.fighting = "흡혈박쥐";
+        add(`\n당신을 보자, 흡혈박쥐가 갑자기 당신을 사정없이 공격한다!\n[${state.hp},${state.mp},${state.movement}] \n`);
+      }, bakkasHit.ms);
+    }
     // 명령은 실행됐지만 loseVisit번째 수련 방문에서 응답이 한 번 사라진 상황.
     if (body.text === "접수계") visit++;
     if (body.text === scenario.loseCommand && visit === scenario.loseVisit && !missed)

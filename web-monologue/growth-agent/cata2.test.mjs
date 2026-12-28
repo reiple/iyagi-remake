@@ -235,9 +235,9 @@ test("체력이 75% 이하면 박카스를 마시고 이어 간다", () => {
   assert.equal(r.memory.trial.result.complete, true, r.out);
 });
 
-test("박카스를 마셔도 60% 아래면 기존대로 중단하고, 못 사도 사냥은 떠난다", () => {
+test("60% 아래면 마시지 않고 끝내고, 박카스를 못 사도 사냥은 떠난다", () => {
   const weak = hurt({ witchHurtHp: 300, bakkasHeal: 50, start: { bakkas: 20 } });
-  assert.equal(count2(weak.sent, "박카스 마셔"), 21, weak.out);
+  assert.equal(count2(weak.sent, "박카스 마셔"), 0, weak.out);
   assert.match(weak.memory.trial.result.reason, /체력 저하/, weak.out);
   assert.equal(weak.memory.trial.result.returned, "오번", weak.out);
   const none = hurt({ witchHurtHp: 1000, bakkasPoor: true });
@@ -260,12 +260,14 @@ test("허기 1단계 문구를 알아보고, 카페에서 멈추면 걸어 돌�
   assert.equal(trainingPlace(screen("상가", "승강기 클래식카페")), "상가");
 });
 
-test("전투 중이라 박카스를 거절해도 60% 중단과 오번에 닿는다", () => {
+test("전투 중이라 박카스를 거절하면 이어서 또 마시지 않고, 60% 아래면 마시지 않고 오번에 닿는다", () => {
+  const refused = hurt({ witchHurtHp: 1800, bakkasReply: "전투중엔 마실 수 없습니다!" });
+  assert(!refused.sent.some((cmd, i) => cmd === "박카스 마셔" && refused.sent[i + 1] === cmd), refused.sent.join(","));
+  assert.match(refused.out, /박카스 전투 중 거절/);
   const r = hurt({ witchHurtHp: 1000, bakkasReply: "전투중엔 마실 수 없습니다!" });
-  assert(count2(r.sent, "박카스 마셔") <= 2, String(count2(r.sent, "박카스 마셔")));
+  assert.equal(count2(r.sent, "박카스 마셔"), 0, r.out);
   assert.match(r.memory.trial.result?.reason ?? "", /체력 저하/, r.out);
   assert.equal(r.memory.trial.result.returned, "오번", r.out);
-  assert.match(r.out, /박카스 전투 중 거절/);
 });
 
 test("75~80%에서도 칠 방에서는 마시고, 80%가 될 때까지 마셔 몹을 치운다", () => {
