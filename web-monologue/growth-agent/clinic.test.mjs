@@ -16,7 +16,13 @@ test("가장 최근 방이 치료소일 때만 복구", () => {
   assert.ok(!atClinic(clinic + "\n" + square));
 });
 
-test("영기 접수 후에도 부족하면 CD 매각과 출금을 확인한 뒤 식사와 구매", async () => {
+test("덜 찬 흡령부는 영기만 접수하고 부족하면 CD 매각과 출금 뒤 식사와 구매", () =>
+  recoverWithBank(false));
+
+test("치료소에서 나와 영기 없이 꽉찬 흡령부를 교환하고 부족하면 은행에 간다", () =>
+  recoverWithBank(true));
+
+async function recoverWithBank(fullPaper) {
   const bag = (items) => items + "\n물품의 무게";
   const reception = "갈수 있는 곳은 접수계";
   const lift = "갈수 있는 곳은 3층 지하1층 4층";
@@ -31,11 +37,14 @@ test("영기 접수 후에도 부족하면 CD 매각과 출금을 확인한 뒤 
     ["점수", stats(0)],
     ["밖", "갈수 있는 곳은 치료소"],
     ["동", square],
-    ["소지품", bag("영 기 : 1")],
+    [
+      "소지품",
+      bag(fullPaper ? " 흡령부 ( 영  기 : 0 )\n 꽉찬 흡령부" : " 흡령부 ( 영  기 : 1 )"),
+    ],
     ["남", reception],
     ["접수계", "갈수 있는 곳은 밖"],
-    ["접수", "동전으로 보상"],
-    ["소지품", bag("10개의 동전")],
+    fullPaper ? ["흡령부교환", "교환 뒤의 모의 응답\n" + prompt] : ["접수", "동전으로 보상"],
+    ["소지품", bag(" 흡령부 ( 영  기 : 0 )\n 10개의 동전")],
     ["밖", reception],
     ["북", square],
     ["승강기", lift],
@@ -75,6 +84,7 @@ test("영기 접수 후에도 부족하면 CD 매각과 출금을 확인한 뒤 
     ["점수", stats(100)],
     ["점수", stats(100)],
   ];
+  const exchanges = [];
   const result = await prepareAtClinic(
     async (cmd, pattern) => {
       const [expected, reply] = steps.shift();
@@ -82,8 +92,11 @@ test("영기 접수 후에도 부족하면 CD 매각과 출금을 확인한 뒤 
       assert.match(reply, pattern);
       return reply;
     },
-    () => {},
+    ({ soul }) => {
+      if (soul) exchanges.push([soul.papers, soul.coins]);
+    },
   );
   assert.equal(result.fullness, 100);
   assert.equal(steps.length, 0);
-});
+  assert.deepEqual(exchanges, fullPaper ? [[[1, 0], [0, 10]]] : []);
+}

@@ -240,6 +240,119 @@ const now = { xp: 63_000_000, coins: 1_700_000, spirit: 0 };
 const neverSummit = (r) =>
   assert(!r.runs.some(([name]) => name === summit), r.out);
 
+test("묘지 회차 뒤 동전 대기 중이어도 영기 접수, 흡령부교환, 수련 순서로 진행한다", () => {
+  const r = hunting(
+    {
+      minutes: 12,
+      world: {
+        needTraining: 1,
+        paperCoins: 2_000_000,
+        start: { ...now, coins: 20_000, spirit: 10, fullPaperLine: " 4개의 꽉찬 흡령부\n" },
+      },
+    },
+    { memory: { ...proven(), coinShortAt: Date.now(), coins: 20_000 } },
+  );
+  const [trip] = between(r);
+  assert.deepEqual(trip.filter((cmd) => /^(접수|흡령부교환|지능 수련|은행)$/.test(cmd)), [
+    "접수",
+    "흡령부교환",
+    "지능 수련",
+  ], r.out);
+  assert.match(r.out, /흡령부교환 · 꽉찬 흡령부 4 → 0 · 동전 20010 → 2020010.*교환 뒤의 모의 응답/);
+});
+
+const paperWorld = {
+  stats: { 지능: 219 },
+  realCost: true,
+  start: { ...now, coins: 20_000, fullPaperLine: " 꽉 찬 흡령부\n" },
+};
+const coinWaitMemory = () => ({ ...proven(), coinShortAt: Date.now(), coins: 20_000 });
+
+for (const inventoryLength of [1950, 3250]) {
+  test(`산촌 회차 끝 소지품이 ${inventoryLength}자여도 꽉 찬 흡령부를 교환한다`, () => {
+    const r = runAgent(
+      { minutes: 2, world: { ...paperWorld, paperCoins: 2_000_000, inventoryLength } },
+      { trial: "0", memory: coinWaitMemory() },
+    );
+    assert.doesNotMatch(r.out, /회차 확인 실패/);
+    assert.equal(count(r.sent, "흡령부교환"), 1, r.out);
+    assert(r.sent.includes("지능 수련"), r.out);
+  });
+}
+
+test("동전 대기 중 포만감 30이면 긴 소지품에 꽉 찬 흡령부가 없어도 식사하러 복귀한다", () => {
+  const r = runAgent(
+    {
+      minutes: 2,
+      world: {
+        ...paperWorld,
+        inventoryLength: 3250,
+        start: { ...paperWorld.start, fullness: 30, fullPaperLine: undefined },
+      },
+    },
+    { trial: "0", memory: coinWaitMemory() },
+  );
+  assert.doesNotMatch(r.out, /회차 확인 실패/);
+  assert(r.sent.includes("식당가"), r.out);
+  assert(r.sent.includes("불갈비 먹어"), r.out);
+  assert.equal(count(r.sent, "흡령부교환"), 0, r.out);
+});
+
+test("산촌 회차 뒤 영기 없이도 교환하고 거절, 미인식 응답, 무응답 뒤 사냥을 잇는다", () => {
+  for (const paperReply of ["교환할 수 없습니다.\n", "모르는 명령입니다. 모의 응답\n", ""]) {
+    const r = runAgent(
+      { minutes: 20, world: { ...paperWorld, paperReply } },
+      { trial: "0", memory: coinWaitMemory() },
+    );
+    assert.equal(count(r.sent, "접수"), 0, r.out);
+    assert.equal(count(r.sent, "흡령부교환"), 1, r.out);
+    assert.equal(count(r.sent, "체질개선소"), 1, r.out);
+    assert(r.sent.indexOf("은행") > r.sent.indexOf("체질개선소"), r.out);
+    assert.match(r.out, /사냥 재개/);
+    assert.match(r.out, /흡령부교환 · 꽉찬 흡령부 1 → 1 · 동전 20000 → 20000/);
+    assert(r.out.includes(paperReply.trim() || "흡령부교환 응답 없음"), r.out);
+    if (!paperReply) assert.match(r.saved.text, /\n> 흡령부교환\n\n> 소지품\n/);
+    assert(r.memory.soulFailedAt > 0, r.out);
+  }
+});
+
+test("교환에 성공하면 동전 대기 중 다음 회차에서 새로 얻은 흡령부도 교환한다", () => {
+  // 지난 실패는 남아 있어도 첫 복귀는 평소 수련을 위해 간다.
+  const memory = { ...coinWaitMemory(), coinShortAt: undefined, soulFailedAt: Date.now() };
+  const r = runAgent(
+    { minutes: 12, paperAtSummitLap: 2, world: { ...paperWorld, paperCoins: 1000 } },
+    { trial: "0", memory },
+  );
+  assert.deepEqual(
+    r.out.match(/흡령부교환 · 꽉찬 흡령부 1 → 0 · 동전 \d+ → \d+/g),
+    [
+      "흡령부교환 · 꽉찬 흡령부 1 → 0 · 동전 20000 → 21000",
+      "흡령부교환 · 꽉찬 흡령부 1 → 0 · 동전 21000 → 22000",
+    ],
+    r.out,
+  );
+  assert(r.memory.coinShortAt > 0, r.out);
+});
+
+test("교환에 실패하면 에이전트를 다시 시작한 뒤에도 동전 대기 중에는 교환하러 가지 않는다", () => {
+  const world = { ...paperWorld, paperReply: "교환할 수 없습니다.\n" };
+  const first = runAgent(
+    { minutes: 2, world },
+    { trial: "0", memory: coinWaitMemory() },
+  );
+  assert.equal(count(first.sent, "흡령부교환"), 1, first.out);
+  assert.equal(first.saved.game.fullPaperLine, paperWorld.start.fullPaperLine);
+  assert(first.memory.soulFailedAt > 0 && first.memory.coinShortAt > 0, first.out);
+  const again = runAgent(
+    { minutes: 12, world, saved: first.saved, resumeAt: first.memory.coinShortAt + 120_000 },
+    { trial: "0", memory: first.memory },
+  );
+  assert.match(again.out, /산촌 2회차 50\/50/);
+  assert.equal(again.snapshot.coinWait, true, again.out);
+  assert.equal(count(again.sent.slice(first.sent.length), "접수계"), 0, again.out);
+  assert.equal(again.memory.soulFailedAt, first.memory.soulFailedAt, again.out);
+});
+
 test("수련은 광장에서 시작해 정해진 길만 지나 광장에서 끝난다", () => {
   const r = hunting({ minutes: 8, world: { needTraining: 1, start: now } });
   const [trip] = between(r);

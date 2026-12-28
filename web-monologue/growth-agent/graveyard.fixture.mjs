@@ -556,13 +556,21 @@ export function world(options = {}, saved) {
       state.mp = options.wearDrain;
       if (options.wearStarve) state.starving = true;
     }
-    if (cmd === "소지품")
-      return `${state.bakkas ? `${state.bakkas}개의 박카스\n` : ""}${(state.sapphires ?? []).map((x) => `1개의 ${x}\n`).join("")}${state.bag ? `${state.bag}개의 불갈비\n` : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${state.weapon.bag ? `${state.weapon.bag}개의 엑토스탭\n` : ""}${Object.entries(
+    if (cmd === "소지품") {
+      const inventory = `${state.bakkas ? `${state.bakkas}개의 박카스\n` : ""}${(state.sapphires ?? []).map((x) => `1개의 ${x}\n`).join("")}${state.bag ? `${state.bag}개의 불갈비\n` : ""}${state.lamp ? "1개의 호롱불\n" : ""}${state.torch !== undefined ? "1개의 관솔불\n" : ""}${state.ownBanner && !state.banner ? "1개의 십이지번\n" : ""}${state.weapon.bag ? `${state.weapon.bag}개의 엑토스탭\n` : ""}${Object.entries(
         state.food ?? {},
       )
         .filter(([, n]) => n)
         .map(([name, n]) => `${n}개의 ${name}\n`)
-        .join("")}영 기 : ${state.spirit}\n${state.coins}개의 동전\n물품의 무게 : 10\n`;
+        .join("")} 흡령부 ( 영  기 : ${state.spirit} )\n${state.fullPaperLine ?? ""} ${state.coins}개의 동전\n`;
+      const weight = "물품의 무게 : 10\n";
+      const extra = options.inventoryLength - inventory.length - weight.length;
+      const item = " 1개의 잡화\n";
+      const padding = extra > 0
+        ? item.repeat(Math.floor((extra - 1) / item.length)).padEnd(extra - 1) + "\n"
+        : "";
+      return inventory + padding + weight;
+    }
     // 더블백. 속봐의 모양은 실서버에서 확인하지 못해 소지품처럼 지었다.
     if (cmd === "더블백 속봐")
       return options.doubleBag
@@ -714,6 +722,12 @@ export function world(options = {}, saved) {
       state.coins += state.spirit;
       state.spirit = 0;
       return "동전으로 보상\n";
+    }
+    if (cmd === "흡령부교환" && state.at === "접수계") {
+      if (options.paperReply !== undefined) return options.paperReply;
+      delete state.fullPaperLine;
+      state.coins += options.paperCoins;
+      return "교환 뒤의 모의 응답\n";
     }
     // master: 주술학원 수련도가 실서버(2026-12-19 영문학과)처럼 기술을 "마스터"로 보인다.
     if (cmd === "수련도" && people[state.at] === "준후" && options.master)
@@ -948,6 +962,7 @@ export function world(options = {}, saved) {
       }
       // 같은 응답이 되풀이돼도 출력 위치를 구분하도록 줄마다 번호를 붙인다.
       const reply = act(cmd);
+      if (cmd === "흡령부교환" && options.paperReply === "") return "";
       if (options.mealCombat?.silent && /먹어$/.test(cmd) && state.fighting) return "";
       // fightNoScore: 싸우는 중의 점수에 응답이 없다.
       if (options.fightNoScore && cmd === "점수" && state.fighting) return "";
@@ -974,7 +989,7 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
   // 에이전트 시험에서는 실서버처럼 둥지 안 한 칸에 이동력 50이 든다.
   const game = world({ stepCost: 50, ...scenario.world }, saved?.game);
   const { state } = game;
-  const began = Date.now();
+  const began = scenario.resumeAt ?? Date.now();
   let skipped = 0;
   const now = () => began + skipped;
   Date.now = now;
@@ -1238,6 +1253,7 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
       nextMinute = now() + 60_000;
     }
     if (scriptState === "running" && file === summit && now() >= nextSummit) {
+      if (summitLap === scenario.paperAtSummitLap) state.fullPaperLine = " 꽉 찬 흡령부\n";
       text +=
         `\n당신 : ${summitLap}회차 50/50 [9]마리 총[9]마리 잡음. ` +
         `\n당신 : 스킬사냥 v1.1 ${summitLap}회차 완료 ${++summitLap}회차 시작 \n`;
