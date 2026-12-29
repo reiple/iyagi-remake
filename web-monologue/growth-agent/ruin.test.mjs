@@ -90,7 +90,7 @@ test("시험: 토굴을 지나 132방을 돌고 오번으로 돌아와 memory.ru
 
 test("RUIN_HUNT를 켜면 WITCH 설정이 켜져 있어도 폐허수도원만 돌고, 다시 켜도 같다", () => {
   const r = go(
-    { minutes: 150 },
+    { minutes: 150, disk: true },
     { ruin: "1", ruinHunt: "1", witch: "1", witchHunt: "1", memory: proven().memory },
   );
   assert.equal(r.snapshot.witch.on, false, r.out);
