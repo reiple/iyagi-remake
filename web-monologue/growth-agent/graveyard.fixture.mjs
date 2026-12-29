@@ -985,6 +985,14 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
   process.stdout._handle?.setBlocking(true);
   const { LapTrail, roomKey } = await import("../../src/script/single-lap.ts");
   const scenario = JSON.parse(fs.readFileSync(process.env.GRAVEYARD_SCENARIO_FILE, "utf8"));
+  const growthFile = process.env.STATUS_DIR + "/growth.json";
+  const snapshotFile = process.env.STATUS_DIR + "/agent.json";
+  // 저장된 회차로 재시작하거나 중간에 끊는 시나리오는 실제 파일을 쓴다.
+  const disk = scenario.disk || scenario.saved || scenario.stopAt !== undefined;
+  const { readFileSync: read, writeFileSync: write, renameSync: rename } = fs;
+  const files = [growthFile, snapshotFile];
+  const stateWrites = new Map();
+  const statePaths = new Set(files.flatMap((file) => [file, file + ".tmp"]));
   const { saved } = scenario;
   // 에이전트 시험에서는 실서버처럼 둥지 안 한 칸에 이동력 50이 든다.
   const game = world({ stepCost: 50, ...scenario.world }, saved?.game);
@@ -1028,11 +1036,19 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     scriptState = "stopped";
     token = "manual-0";
   } else if (!saved) state.at = game.summitRoad.at(-1);
+  // 웹 모노로그가 내보내는 세션 출력과 같은 길이의 꼬리만 보관한다.
+  const outputLimit = 128_000;
+  text = text.slice(-outputLimit);
+  const appendText = (chunk) => {
+    text = (text + chunk).slice(-outputLimit);
+  };
   const add = (chunk) => {
-    text += chunk;
+    appendText(chunk);
     lap?.feed(chunk);
   };
   const finish = () => {
+    for (const file of files)
+      if (stateWrites.has(file)) write(file, stateWrites.get(file));
     const result = {
       sent: state.sent,
       room: state.at,
@@ -1249,14 +1265,15 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
       add(`\n${game.key(game.summitRoad.at(-1))}[${state.hp},${state.mp},${state.movement}] `);
     }
     if (scriptState === "running" && file === summit && now() >= nextMinute) {
-      text += `\n싸움이 끝났습니다. 산촌 ${now()}\n`;
+      appendText(`\n싸움이 끝났습니다. 산촌 ${now()}\n`);
       nextMinute = now() + 60_000;
     }
     if (scriptState === "running" && file === summit && now() >= nextSummit) {
       if (summitLap === scenario.paperAtSummitLap) state.fullPaperLine = " 꽉 찬 흡령부\n";
-      text +=
+      appendText(
         `\n당신 : ${summitLap}회차 50/50 [9]마리 총[9]마리 잡음. ` +
-        `\n당신 : 스킬사냥 v1.1 ${summitLap}회차 완료 ${++summitLap}회차 시작 \n`;
+        `\n당신 : 스킬사냥 v1.1 ${summitLap}회차 완료 ${++summitLap}회차 시작 \n`,
+      );
       nextSummit = now() + 510_000;
     }
     if (skipped > scenario.minutes * 60_000) return finish();
@@ -1264,10 +1281,21 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
   };
   const chat = { on: () => chat, listen: () => chat };
   http.createServer = () => chat;
-  const write = fs.writeFileSync;
-  fs.writeFileSync = (path, ...rest) => {
-    if (path !== "/tmp/status.json") write(path, ...rest);
+  fs.writeFileSync = (path, data, ...options) => {
+    if (path === "/tmp/status.json") return;
+    if (!disk && statePaths.has(path)) stateWrites.set(path, data);
+    else write(path, data, ...options);
   };
+  if (!disk) {
+    // 임시 상태 파일은 rename 뒤에만 읽기에 반영하고, 종료 때 부모에게 전달한다.
+    fs.readFileSync = (path, ...options) =>
+      stateWrites.has(path) ? stateWrites.get(path) : read(path, ...options);
+    fs.renameSync = (from, to) => {
+      if (!stateWrites.has(from) || !statePaths.has(to)) return rename(from, to);
+      stateWrites.set(to, stateWrites.get(from));
+      stateWrites.delete(from);
+    };
+  }
   syncBuiltinESMExports();
   const character = () => ({
     id: characterId,
@@ -1310,7 +1338,7 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
       return new Response("{}", { status: 409 });
     const { squareTrim } = scenario.world ?? {};
     if (action === "output" && squareTrim && state.at === "광장" && !state.trimmed) {
-      const { trial } = JSON.parse(fs.readFileSync(process.env.STATUS_DIR + "/growth.json", "utf8"));
+      const { trial } = JSON.parse(fs.readFileSync(growthFile, "utf8"));
       if (trial?.departReady && trial.stage === "hunt") {
         state.trimmed = true;
         text = text.slice(-squareTrim);
@@ -1350,7 +1378,7 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
         state.hunting = true;
       }
       else state.at = game.summitRoad.at(-1);
-      text += "\n싸움이 끝났습니다.\n";
+      appendText("\n싸움이 끝났습니다.\n");
       nextSummit = now() + 510_000;
       return Response.json({});
     }
@@ -1402,8 +1430,7 @@ if (process.env.GRAVEYARD_SCENARIO_FILE) {
     return Response.json({ ok: true });
   };
   // 산촌 길의 방 기록은 시나리오가 직접 만들지 않고 가짜 지도에서 가져온다.
-  const growthFile = process.env.STATUS_DIR + "/growth.json";
   const memory = JSON.parse(fs.readFileSync(growthFile, "utf8"));
   if (!scenario.idle || scenario.idle.trail) memory.trail ??= game.summitRoad.map((name) => roomKey(game.key(name)));
-  write(growthFile, JSON.stringify(memory));
+  fs.writeFileSync(growthFile, JSON.stringify(memory));
 }

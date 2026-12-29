@@ -113,7 +113,7 @@ test("왕복을 확인하고 한 바퀴만 돈 뒤 광장으로 돌아와 묘지
 
 test("묘지 회차 사이 광장에서 시작하고 같은 번호는 다시 하지 않는다", () => {
   const first = runAgent(
-    { minutes: 30 },
+    { minutes: 30, disk: true },
     { trial: "1", hunt: "1", memory: proven() },
   );
   assert(runs(first, graveyard) >= 1, first.out);
@@ -231,7 +231,7 @@ test("돌아갈 길을 모르면 움직이지 않고 이유를 남긴다", () =>
 });
 
 test("회차 중 다시 시작해도 이어서 지켜보고, 설정을 끄면 멈추고 돌아온다", () => {
-  const cut = run({ cut: { cmd: "귀신 쳐", steps: 12 } });
+  const cut = run({ cut: { cmd: "귀신 쳐", steps: 12 }, disk: true });
   assert.equal(cut.memory.trial.stage, "hunt", cut.out);
   const settings = { trial: "1", hunt: "1", memory: cut.memory };
   const on = runAgent({ minutes: 20, saved: cut.saved }, { ...settings, nest: "1" });
@@ -240,7 +240,7 @@ test("회차 중 다시 시작해도 이어서 지켜보고, 설정을 끄면 �
   assert.equal(laps(on), 0);
   assert.deepEqual(after({ sent: [...on.sent] }).slice(0, 28), loop);
   // 이동을 보내는 순간 끊겼으면 이동을 되풀이하지 않고 현재 방을 확인해 돌아온다.
-  const moving = run({ cut: { cmd: "북", steps: 3 } });
+  const moving = run({ cut: { cmd: "북", steps: 3 }, disk: true });
   assert.equal(moving.memory.trial.path.pending.dir, "북", moving.out);
   const back = runAgent(
     { minutes: 20, saved: moving.saved },

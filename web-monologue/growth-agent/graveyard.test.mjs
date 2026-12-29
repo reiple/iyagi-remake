@@ -99,7 +99,7 @@ test("환경변수를 주지 않거나 0이면 묘지에 가지 않고, 같은 �
     assert.deepEqual(off.sent, [], off.out);
     assert.equal(off.memory.trial, undefined);
   }
-  const once = runAgent({ minutes: 120 });
+  const once = runAgent({ minutes: 120, disk: true });
   assert.equal(once.runs.filter(([name]) => name === graveyard).length, 1);
   // 에이전트를 다시 시작해도 저장된 번호와 같으면 반복하지 않는다.
   const again = runAgent({ minutes: 60, saved: once.saved }, { memory: once.memory });
@@ -337,7 +337,7 @@ test("교환에 성공하면 동전 대기 중 다음 회차에서 새로 얻은
 test("교환에 실패하면 에이전트를 다시 시작한 뒤에도 동전 대기 중에는 교환하러 가지 않는다", () => {
   const world = { ...paperWorld, paperReply: "교환할 수 없습니다.\n" };
   const first = runAgent(
-    { minutes: 2, world },
+    { minutes: 2, world, disk: true },
     { trial: "0", memory: coinWaitMemory() },
   );
   assert.equal(count(first.sent, "흡령부교환"), 1, first.out);
@@ -593,6 +593,17 @@ test("응답 대신 다른 출력만 오면 한 번 다시 묻고 묘지로 간�
     }
 });
 
+test("모의 출력은 운영과 같이 끝의 128000자만 보관한다", () => {
+  const r = hunting({
+    minutes: 5,
+    mute: { cmd: "점수", count: 1 },
+    chatter: "오래된 출력\n" + "행인이 남쪽으로 갑니다.\n".repeat(9000),
+  });
+  assert.equal(r.saved.text.length, 128000);
+  assert.doesNotMatch(r.saved.text, /오래된 출력/);
+  assert.match(r.saved.text, /행인이 남쪽으로 갑니다/);
+});
+
 test("묘지 준비에서 재조회까지 실패하면 90초 뒤 다시 준비하고, 세 번이면 산촌으로 간다", () => {
   const chatter = "행인이 남쪽으로 갑니다.\n";
   // 한 번 준비할 때 두 번씩 묻는다.
@@ -641,7 +652,7 @@ test("산촌에서 묘지로 옮기다 점수를 놓쳐도 산촌으로 돌아�
 });
 
 test("회차가 실패하면 산촌으로 돌아가고, 연달아 두 번이면 다시 가지 않는다", () => {
-  const r = hunting({ minutes: hours(4), world: { hurtAt: 5, heal: true } });
+  const r = hunting({ minutes: hours(4), world: { hurtAt: 5, heal: true }, disk: true });
   assert.deepEqual(
     r.runs.map(([name]) => name),
     [graveyard, summit, graveyard, summit],
@@ -776,7 +787,7 @@ test("마지막 방이 입구나 1번 방이 아니면 확인된 길이 나올 �
 });
 
 test("체력이 절반보다 낮아지면 새로 싸우지 않고 확인된 길로 돌아와 산촌을 재개한다", () => {
-  const r = runAgent({ minutes: 90, world: { hurtAt: 20 } });
+  const r = runAgent({ minutes: 90, world: { hurtAt: 20 }, disk: true });
   const { result } = r;
   assert.equal(result.complete, false, r.out);
   assert.match(result.reason, /체력 저하 · 1200 < 1430/);

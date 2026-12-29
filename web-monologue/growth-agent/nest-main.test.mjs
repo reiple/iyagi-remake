@@ -122,7 +122,7 @@ test("임무 1-4 뒤: 묘지 회차 없이 바로 마녀촌을 시험하고, 완
 
 test("재개: 마녀촌 완주를 확인한 캐릭터는 다시 켜도 벌레둥지를 거치지 않고 마녀촌으로 간다", () => {
   const r = go(
-    { minutes: 60, world: { start: { ownBanner: true } } },
+    { minutes: 60, world: { start: { ownBanner: true } }, disk: true },
     { memory: { missions: missions(true), witch: { no: 1, proof: { at: 1, no: 1 } } } },
   );
   const seq = trips(r);
