@@ -3276,7 +3276,7 @@ async function main() {
         trial.crowded = avoided?.users.length ? (trial.crowded ?? 0) + 1 : 0;
         trial.crowdedAt = avoided?.users.length ? n : null;
         save(state, memory);
-        if (n < west.end && trial.crowded >= maxCrowded)
+        if (west.key !== "cata2" && n < west.end && trial.crowded >= maxCrowded)
           return turnBack(`다른 사용자와 ${maxCrowded}곳 연속 겹침`);
       } else if (nestRoom?.attacked) {
         status("먼저 덤빈 몹 · 싸운 뒤 지나가기");
