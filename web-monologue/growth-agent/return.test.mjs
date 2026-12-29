@@ -1,17 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { syncBuiltinESMExports } from "node:module";
+import timers from "node:timers/promises";
 import {
   moveWithCheck,
   roomKey,
-  command,
   id,
   script,
-  resumeHunt,
 } from "./growth.mjs";
 const before =
   "<<  초가집 입구 >>\n-O- 출구는 동 서 쪽으로 길게 이어져 있다.\n... 갈수 있는 곳은 위 아래 이다.\n[1168,910,225]";
 const key = roomKey(before);
+const agentFor = (t) => {
+  // 가상 시각에서 쌓인 전송·조회 제한 상태가 다음 테스트에 남지 않게 한다.
+  const url = new URL("./growth.mjs", import.meta.url);
+  url.searchParams.set("test", t.name);
+  return import(url.href);
+};
+
 test("실행 응답이 유실돼도 한 번만 요청하고 새 이동 응답까지 기다린다", async (t) => {
+  const { resumeHunt } = await agentFor(t);
   let runs = 0,
     polls = 0;
   const character = {
@@ -42,7 +50,8 @@ test("실행 응답이 유실돼도 한 번만 요청하고 새 이동 응답까
   assert.equal(runs, 1);
   assert.equal(polls, 3);
 });
-function simulate(t, responses) {
+async function simulate(t, responses) {
+  const { command } = await agentFor(t);
   const seen = [];
   let text = "시작\n" + before;
   const c = {
@@ -68,7 +77,7 @@ function simulate(t, responses) {
   return { send: (...args) => command(1, ...args), seen, c };
 }
 test("수련 결과 한가운데 들어온 모니터 조회 기록만 제거", async (t) => {
-  const { send, seen } = simulate(t, [
+  const { send, seen } = await simulate(t, [
     "당신은 경험치 7462점과 동전 746개를 주고 인내를 수\n> 경험치\n련하였습니다.\n\n[1660,1694,374] 당신의 남은 경험치 : 17114",
     "인내를 수\n> 서\n련하였습니다.",
   ]);
@@ -80,7 +89,7 @@ test("수련 결과 한가운데 들어온 모니터 조회 기록만 제거", a
 test("조회만 한 번 재전송하고 무응답, 거절, 입력 기록 누락을 구분", async (t) => {
   let now = Date.now();
   t.mock.method(Date, "now", () => (now += 3500));
-  const { send, seen } = simulate(t, [
+  const { send, seen } = await simulate(t, [
     "",
     before,
     "[1,2,3]",
@@ -105,7 +114,17 @@ test("조회만 한 번 재전송하고 무응답, 거절, 입력 기록 누락�
   ]);
 });
 test("실제 이동 거부와 전투 종료 출력을 재생하고 세션 변경은 거부", async (t) => {
-  const { send, seen, c } = simulate(t, [
+  const wait = timers.setTimeout;
+  t.mock.method(timers, "setTimeout", (ms) => {
+    assert(ms <= 350, "이전 테스트의 전송 제한이 남음: " + ms + "ms");
+    return wait(ms);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const { send, seen, c } = await simulate(t, [
     "전투중엔 움직일수 없습니다!\n[1168,910,225] 당신은 뱀귀신을 엑토스탭으로 사는게 뭔지도 생각 안날만큼 후려갈겼다. [598]\n싸움이 끝났습니다.",
     before,
     "<< 폐가촌 입구 >>",

@@ -173,7 +173,7 @@ test("카타 2층 주 사냥은 다른 사용자가 있는 세 사냥 방을 연
 test("2층에서 멈춘 기록(stranded)이 있으면 다시 켠 뒤 오번으로 돌아온다", () => {
   const memory = structuredClone(proven().memory);
   memory.cata2.stranded = true;
-  const r = go({ minutes: 20, idle: {}, world: { start: { at: "지하 1,-2" } } }, { memory, env: { AUTO_RESUME: "1" } });
+  const r = go({ minutes: 20, idle: {}, world: { start: { at: "지하 1,-2" } }, disk: true }, { memory, env: { AUTO_RESUME: "1" } });
   assert.match(r.out, /카타 2층 쪽에서 멈춤/, r.out);
   assert(r.sent.includes("전산학과 오번"), r.out);
   assert.equal(r.memory.cata2.stranded, undefined);
@@ -241,7 +241,7 @@ test("식당 앞에서 다시 켜면 걸어서 광장으로 돌아온다", () =>
   const screen = "<< 광\t장 >>\n출구는 동 서 쪽\n갈수 있는 곳은 식당가 이다\n[1,2,3]";
   assert.equal(trainingPlace(screen), "식당 앞");
   const memory = structuredClone(proven().memory);
-  const r = go({ minutes: 20, idle: {}, world: { start: { at: "식당 앞" } } }, { memory, env: { AUTO_RESUME: "1" } });
+  const r = go({ minutes: 20, idle: {}, world: { start: { at: "식당 앞" } }, disk: true }, { memory, env: { AUTO_RESUME: "1" } });
   assert.doesNotMatch(r.out, /복귀 경로 미확인/, r.out);
 });
 
@@ -249,7 +249,7 @@ test("포만감 0이고 먹을 것이 없으면 정신력을 끝없이 기다리
   const memory = structuredClone(proven().memory);
   memory.cata2.stranded = true;
   const r = go(
-    { minutes: 20, idle: {}, world: { start: { at: "지하 1,-2", fullness: 0, mp: 0, starving: true } } },
+    { minutes: 20, idle: {}, world: { start: { at: "지하 1,-2", fullness: 0, mp: 0, starving: true } }, disk: true },
     { memory, env: { AUTO_RESUME: "1" } },
   );
   assert.match(r.out, /포만감 0 · 먹을 것 없음/, r.out);

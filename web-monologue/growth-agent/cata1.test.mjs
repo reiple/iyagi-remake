@@ -109,7 +109,7 @@ test("시험: 돌문으로 들어가 106방을 돌고 오번으로 돌아와 mem
 
 test("CATA1_HUNT를 켜면 RUIN·WITCH 설정이 켜져 있어도 카타 1층만 돌고, 다시 켜도 같다", () => {
   const all = { cata1Hunt: "1", ruin: "1", ruinHunt: "1", witch: "1", witchHunt: "1" };
-  const r = go({ minutes: 180 }, { ...all, memory: proven().memory });
+  const r = go({ minutes: 180, disk: true }, { ...all, memory: proven().memory });
   assert.equal(r.snapshot.witch.on, false, r.out);
   assert.equal(r.snapshot.ruin.on, false, r.out);
   assert(r.memory.cata1.runs.some((run) => run.hunt), r.out);

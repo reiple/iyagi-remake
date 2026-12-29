@@ -15,6 +15,10 @@ jobs:
   growth-agent:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [cata2, graveyard, remaining]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,12 +27,34 @@ jobs:
         with:
           node-version: 24 # Dockerfile과 같은 버전
       - name: OpenSpec 검증
+        if: matrix.shard == 'remaining'
         working-directory: web-monologue/growth-agent
         run: npx --yes @fission-ai/openspec@2.4.2 validate --all --strict --no-interactive
       - run: npm ci --omit=dev --ignore-scripts
+        if: matrix.shard == 'remaining'
         working-directory: web-monologue/growth-agent/overview
-      # 시험마다 모의 서버 프로세스를 띄우고 120초 제한이 있어 동시 실행을 2로 둔다.
-      - run: node --test --test-concurrency=2 web-monologue/growth-agent/*.test.mjs
+      - name: 성장 에이전트 테스트
+        env:
+          GROWTH_SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          tests=()
+          # 파일별 CI 실측으로 배분한다. 새 파일은 remaining에 자동으로 포함된다.
+          for file in web-monologue/growth-agent/*.test.mjs; do
+            case "${file##*/}" in
+              cata2.test.mjs) shard=cata2 ;;
+              cata1.test.mjs|goal.test.mjs|graveyard.test.mjs|nest-hunt.test.mjs|ruin.test.mjs)
+                shard=graveyard ;;
+              *) shard=remaining ;;
+            esac
+            if [[ "$shard" == "$GROWTH_SHARD" ]]; then
+              tests+=("$file")
+            fi
+          done
+          test "${#tests[@]}" -gt 0
+          # 시나리오 자식 프로세스의 120초 한도를 고려해 러너별 동시 실행은 2로 둔다.
+          node --test --test-concurrency=2 "${tests[@]}"
 
   app:
     runs-on: ubuntu-latest
