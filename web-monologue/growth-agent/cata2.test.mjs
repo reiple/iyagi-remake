@@ -132,6 +132,44 @@ test("CATA2_HUNT만 켜고 완주 기록이 없으면 광장에서 기다린다"
   assert.match(r.snapshot.msg, /광장 대기 · 카타 2층 시험 필요/, r.out);
 });
 
+const crowdedRooms = bundles.slice(0, 3).map((_, i) => {
+  const [x, y] = walk(bundles.slice(0, i + 1).flat());
+  return `지하 ${x},${-y}`;
+});
+const crowdedLine = "철수가 서 있다.";
+const crowdedWorld = { visitors: Object.fromEntries(crowdedRooms.map((room) => [room, crowdedLine])) };
+
+test("카타 2층 시험은 다른 사용자가 있는 세 사냥 방을 연달아 비켜 가도 완주 증거를 남긴다", () => {
+  const r = go({ world: crowdedWorld });
+  const { result, proof } = r.memory.cata2;
+  assert.equal(result.complete, true, result.reason);
+  assert.equal(result.home, true);
+  assert(result.kills > 0);
+  assert.deepEqual(result.users, [crowdedLine]);
+  assert(result.dodged >= crowdedRooms.length);
+  assert(Number.isFinite(proof?.at));
+  assert.equal(proof.no, 1);
+  assert.equal(proof.hunt, false);
+  assert(!r.timeline.some(([, cmd, room]) => cmd === "귀신 쳐" && crowdedRooms.includes(room)));
+});
+
+test("카타 2층 주 사냥은 다른 사용자가 있는 세 사냥 방을 연달아 비켜 간 뒤 다음 회차도 출발한다", () => {
+  const memory = structuredClone(proven().memory);
+  const r = go({ minutes: 240, world: crowdedWorld }, { cata2: "0", cata2Hunt: "1", memory });
+  const { runs, fails, failedAt, stopped } = r.memory.cata2;
+  const firstHunt = runs.findLast((run) => run.hunt);
+  assert(firstHunt);
+  assert.equal(firstHunt.complete, true, firstHunt.reason);
+  assert.equal(firstHunt.home, true);
+  assert.deepEqual(firstHunt.users, [crowdedLine]);
+  assert(firstHunt.dodged >= crowdedRooms.length);
+  assert.equal(fails, 0);
+  assert.equal(failedAt, undefined);
+  assert.equal(stopped, undefined);
+  assert(!r.timeline.some(([, cmd, room]) => cmd === "귀신 쳐" && crowdedRooms.includes(room)));
+  assert(r.sent.filter((cmd) => cmd === "서양이동").length >= 2, r.out);
+});
+
 test("2층에서 멈춘 기록(stranded)이 있으면 다시 켠 뒤 오번으로 돌아온다", () => {
   const memory = structuredClone(proven().memory);
   memory.cata2.stranded = true;
