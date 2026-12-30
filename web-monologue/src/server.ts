@@ -117,6 +117,10 @@ export function createApp(options: AppOptions) {
           case "connect":
             manager.connect(id);
             break;
+          case "connect-cold":
+            if (!manager.connectCold(id))
+              throw new HttpError(409, "자동 접속 조건이 바뀌었습니다.");
+            break;
           case "disconnect":
             manager.disconnect(id);
             break;

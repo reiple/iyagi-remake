@@ -1668,6 +1668,7 @@ async function main() {
   const nestMain = settingNumber("NEST_MAIN", process.env.NEST_MAIN) > 0;
   // AUTO_RESUME=1이면 에이전트를 켜거나 다시 접속했을 때 멈춰 있는 사냥을 넘겨받는다.
   const autoResume = process.env.AUTO_RESUME === "1";
+  const autoConnect = active && name === "영문학과" && process.env.AUTO_CONNECT_ON_BOOT === "1";
   if (nestMain) selected = nest;
   const dir = process.env.STATUS_DIR;
   const file = dir && dir + "/agent.json";
@@ -4343,11 +4344,45 @@ async function main() {
     );
     return !lapMissing;
   }
+  const coldConnectDelays = [30_000, 30_000, 90_000, 240_000, 480_000, 960_000];
+  const coldConnectLimit = coldConnectDelays.length;
+  let coldConnectAttempts = 0;
+  let lastColdConnectAt = -Infinity;
+  let coldConnectRejectedGen;
+  async function tryColdConnect(c) {
+    if (c.connectionGeneration === 0 && adoptGen > 0) {
+      coldConnectAttempts = 0;
+      coldConnectRejectedGen = undefined;
+    }
+    if (c.coldConnectRejected === true && c.connectionGeneration !== coldConnectRejectedGen) {
+      coldConnectRejectedGen = c.connectionGeneration;
+      log("자동 접속 포기 · 로그인 거부");
+    }
+    if (c.coldConnectAvailable !== true || c.connected || c.connecting || c.loginState !== "offline") return;
+    if (coldConnectAttempts > coldConnectLimit) return;
+    if (coldConnectAttempts === coldConnectLimit) {
+      coldConnectAttempts++;
+      log("자동 접속 포기 · " + coldConnectLimit + "회 시도");
+      return;
+    }
+    const now = Date.now();
+    if (now - lastColdConnectAt < coldConnectDelays[coldConnectAttempts]) return;
+    lastColdConnectAt = now;
+    coldConnectAttempts++;
+    const attempt = coldConnectAttempts + "/" + coldConnectLimit;
+    try {
+      await api(target + "connect-cold", {});
+      log("자동 접속 요청 · " + attempt);
+    } catch {
+      log("자동 접속 요청 실패 · " + attempt);
+    }
+  }
   for (;;) {
     try {
       const current = await output();
       const { character: c, text } = current;
       check(c.id === id && c.name === name, "대상 불일치");
+      if (autoConnect) await tryColdConnect(c);
       const gen = c.connectionGeneration;
       if (adoptGen !== gen) {
         adoptGen = gen;
