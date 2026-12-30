@@ -1501,11 +1501,11 @@ export function overview(c, threshold, skill, zodiac, mastered) {
 export function recoverPrices(text) {
   const prices = {};
   for (const part of text.split("\n> 수련도\n").slice(1)) {
-    // 줄바꿈까지 도착한 줄만 읽는다. 잘린 마지막 줄은 비용이 틀리거나 "인간의"가 마스터로 읽힌다.
-    const raw = part.split("\n> ")[0];
-    const body = raw.slice(0, raw.lastIndexOf("\n") + 1);
+    const body = part.split("\n> ")[0];
     if (!body.includes("필요경험치") || !body.includes("당신이 가진 경험치"))
       continue;
+    // 한계 표는 끝까지 왔는지 가릴 수 없어 복원하지 않고 다음 수련 방문에서 읽는다.
+    if (body.includes("인간의 한계")) continue;
     const { rows } = table(body);
     if (Object.keys(keys).every((k) => rows[k]) || (rows.오행술 && rows.부적술))
       Object.assign(prices, rows);

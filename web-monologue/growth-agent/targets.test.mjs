@@ -450,22 +450,33 @@ test("표에 능력치 줄이 정말 없으면 수련하지 않고, 읽지 못�
   assert.equal(r.room, "광장");
 });
 
-// 마지막 다리힘 줄이 도착하다 만 출력. 뒤에 상태 조회 에코가 끼어들어도 그 줄은 끝난 것이 아니다.
-const cutAt = (end) => limitReply.replaceAll("\r", "").split("다리힘 :")[0] + "다리힘 :" + end;
+const wholeReply = limitReply.replaceAll("\r", "");
+// 마지막 다리힘 줄이 도착하다 만 출력.
+const cutAt = (end) => wholeReply.split("다리힘 :")[0] + "다리힘 :" + end;
 
-test("시작 가격 복원은 끝까지 도착한 표를 그대로 읽는다", () => {
-  const whole = limitReply.replaceAll("\r", "");
-  const { rows } = table(limitBody);
-  assert.deepEqual(recoverPrices(whole), rows);
-  assert.deepEqual(recoverPrices(whole + "\n> 점수\n"), rows);
-  assert.deepEqual(recoverPrices(cutAt("   250      36148881      3614888\n\n> 점수\n")), rows);
+// 667f0ed는 "인간의 한계" 줄을 읽지 못해 이런 표를 복원하지 않았다. 가격은 다음 수련 방문에서 읽는다.
+test("시작 가격 복원은 숫자만 있는 표와 기술 표를 읽고, 온전한 한계 표는 버린다", () => {
+  const numbers = wholeReply.replace("지  능 : 인간의 한계", "지  능 :   380     350000000     35000000");
+  assert.deepEqual(recoverPrices(numbers), {
+    힘: rowOf(246, 30059125, 3005912),
+    지능: rowOf(380, 350000000, 35000000),
+    인내: rowOf(300, 350000000, 35000000),
+    민첩성: rowOf(340, 350000000, 35000000),
+    정확도: rowOf(300, 350000000, 35000000),
+    다리힘: rowOf(250, 36148881, 3614888),
+  });
+  const arts =
+    "\n> 수련도\n당신이 가진 경험치: 1568402572\n  특성치    수련도  필요경험치  필요동전수\n 오  행  술 : 마스터\n 십이지신술 : 마스터\n 부  적  술 : 마스터\n\n[22223,9950,1906]";
+  const master = (value) => ({ value, cost: 0, coins: 0, master: true });
+  assert.deepEqual(recoverPrices(arts), { 오행술: master(200), 십이지신술: master(100), 부적술: master(999) });
+  assert.deepEqual(recoverPrices(wholeReply), {});
 });
 
 for (const [label, end] of [
   ["동전 숫자", "   250      36148881      3"],
   ["\"인간의 한계\"", " 인간의"],
 ])
-  test("시작 가격 복원은 마지막 줄이 " + label + " 중간에서 끊긴 표를 버린다", () => {
-    assert.deepEqual(recoverPrices(cutAt(end)), {});
-    assert.deepEqual(recoverPrices(cutAt(end + "\n> 점수\n")), {});
+  test("시작 가격 복원은 한계 표가 " + label + " 중간에서 끊기고 다른 출력이 붙어도 버린다", () => {
+    for (const after of ["", "\n> 점수\n", "\n[퇴마요새에 접속합니다.]\n"])
+      assert.deepEqual(recoverPrices(cutAt(end + after)), {}, JSON.stringify(after));
   });
