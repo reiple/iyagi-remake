@@ -5,8 +5,9 @@ import { characterName } from "./character.mjs";
 // 큰 수를 쓴다. JSON에 남겨야 해서 Infinity는 쓰지 않는다.
 export const masterValue = { 오행술: 200, 십이지신술: 100 };
 export const masterOf = (name) => masterValue[name] ?? 999;
-// 숫자가 아닌 수련도 표기(마스터 등). 한 낱말이고 숫자가 없을 때만 인정한다.
-export const masterMark = /^[^\d\s:|]+$/;
+// 숫자가 아닌 수련도 표기(마스터 등). 숫자 없는 한 낱말이거나 "인간의 한계"(2026-12-31 영문학과 지능 380)일
+// 때만 인정한다.
+export const masterMark = /^(?:인간의 한계|[^\d\s:|]+)$/;
 
 // 주술사 기술 응답("기술" 또는 "능력")의 기술 수련도. 숫자나 마스터를 읽는다.
 export function observedSkills(text) {

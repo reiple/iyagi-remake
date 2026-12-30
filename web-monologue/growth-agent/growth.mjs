@@ -190,8 +190,9 @@ export function table(text) {
         cost: +m[3],
         coins: +m[4],
       };
-    // 다 배운 기술은 "마스터"처럼 숫자 대신 한 낱말로 나온다. 최고 수련도로 읽고 더 수련하지 않는다.
-    const done = /^\s*([가-힣 ]+?)\s*:\s*(\S+)\s*$/.exec(line);
+    // 다 배운 기술은 "마스터"처럼 숫자 대신 한 낱말로, 더 올릴 수 없는 능력치는 "인간의 한계"로
+    // 나온다. 최고 수련도로 읽고 더 수련하지 않는다.
+    const done = /^\s*([가-힣 ]+?)\s*:\s*(인간의 한계|\S+)\s*$/.exec(line);
     if (!m && done && masterMark.test(done[2])) {
       const name = done[1].replaceAll(" ", "");
       rows[name] = { value: masterOf(name), cost: 0, coins: 0, master: true };
@@ -1279,12 +1280,12 @@ async function trainFromSquare(send, walk, goal, report, observe, pause = wait) 
         await send(
           "수련도",
           skill
-            ? /부\s*적\s*술\s*:\s*(?:\d+\s+\d+\s+\d+|[^\d\s:|]+)\s*\n/
-            : /다리힘\s*:\s*(?:\d+\s+\d+\s+\d+|[^\d\s:|]+)\s*\n/,
+            ? /부\s*적\s*술\s*:\s*(?:\d+\s+\d+\s+\d+|인간의 한계|[^\d\s:|]+)\s*\n/
+            : /다리힘\s*:\s*(?:\d+\s+\d+\s+\d+|인간의 한계|[^\d\s:|]+)\s*\n/,
         ),
       );
-      if (!(skill ? Object.keys(arts) : Object.keys(keys)).every((k) => t.rows[k]))
-        throw new CommandFailed("불완전한 수련도");
+      const unread = (skill ? Object.keys(arts) : Object.keys(keys)).filter((k) => !t.rows[k]);
+      if (unread.length) throw new CommandFailed("불완전한 수련도 · " + unread.join(", "));
       return t;
     };
     let t = await read();
@@ -1503,6 +1504,8 @@ export function recoverPrices(text) {
     const body = part.split("\n> ")[0];
     if (!body.includes("필요경험치") || !body.includes("당신이 가진 경험치"))
       continue;
+    // 한계 표는 끝까지 왔는지 가릴 수 없어 복원하지 않고 다음 수련 방문에서 읽는다.
+    if (body.includes("인간의 한계")) continue;
     const { rows } = table(body);
     if (Object.keys(keys).every((k) => rows[k]) || (rows.오행술 && rows.부적술))
       Object.assign(prices, rows);
