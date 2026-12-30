@@ -38,6 +38,7 @@ type Session = {
   secrets: string[];
   revision: number;
   scriptToken: string;
+  coldConnectGeneration?: number;
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -172,6 +173,7 @@ export class SessionManager {
       s.status = status;
       s.revision++;
       if (status === "연결됨") {
+        delete s.coldConnectGeneration;
         login.start();
         s.timer = setTimeout(() => {
           login.manual();
@@ -239,6 +241,7 @@ export class SessionManager {
       connected: s.connection.connected,
       connecting: !!s.connection.socket && !s.connection.connected,
       connectionGeneration: s.connection.generation,
+      coldConnectAvailable: this.canColdConnect(s),
       gameStatus: s.scores.view(),
       inTrainingRoom: s.room.inTrainingRoom,
       connectionStatus: s.status,
@@ -296,6 +299,19 @@ export class SessionManager {
       throw error;
     }
     return this.view(session);
+  }
+  private canColdConnect(s: Session) {
+    return s.record.name === "영문학과" && !s.connection.socket &&
+      s.login.state === "offline" &&
+      (s.connection.generation === 0 || s.connection.generation === s.coldConnectGeneration);
+  }
+  connectCold(id: string) {
+    const s = this.get(id);
+    if (!this.canColdConnect(s)) return false;
+    // Only a failed automatic attempt can be retried. A manual action advances the generation.
+    s.coldConnectGeneration = s.connection.generation + 1;
+    this.connect(id);
+    return true;
   }
   connect(id: string) {
     const s = this.get(id);

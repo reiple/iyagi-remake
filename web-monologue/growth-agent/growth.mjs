@@ -1668,6 +1668,7 @@ async function main() {
   const nestMain = settingNumber("NEST_MAIN", process.env.NEST_MAIN) > 0;
   // AUTO_RESUME=1이면 에이전트를 켜거나 다시 접속했을 때 멈춰 있는 사냥을 넘겨받는다.
   const autoResume = process.env.AUTO_RESUME === "1";
+  const autoConnect = active && name === "영문학과" && process.env.AUTO_CONNECT_ON_BOOT === "1";
   if (nestMain) selected = nest;
   const dir = process.env.STATUS_DIR;
   const file = dir && dir + "/agent.json";
@@ -4343,11 +4344,44 @@ async function main() {
     );
     return !lapMissing;
   }
+  const coldConnectLimit = 6;
+  let coldConnectAttempts = 0;
+  let nextColdConnectAt = 0;
+  async function tryColdConnect(c) {
+    if (!autoConnect) return;
+    if (c?.connectionGeneration === 0 && adoptGen > 0) coldConnectAttempts = 0;
+    if (c && (c.connected || c.connecting || c.loginState !== "offline")) return;
+    if (c?.coldConnectAvailable === false ||
+      (c?.connectionGeneration > 0 && c.coldConnectAvailable !== true)) return;
+    if (Date.now() < nextColdConnectAt || coldConnectAttempts > coldConnectLimit) return;
+    if (coldConnectAttempts === coldConnectLimit) {
+      coldConnectAttempts++;
+      log("자동 접속 포기 · " + coldConnectLimit + "회 시도");
+      return;
+    }
+    coldConnectAttempts++;
+    nextColdConnectAt = Date.now() + 30000;
+    const attempt = coldConnectAttempts + "/" + coldConnectLimit;
+    if (c?.coldConnectAvailable !== true) {
+      log("자동 접속 대기 · 웹 모노로그 준비 확인 " + attempt);
+      return;
+    }
+    try {
+      await api(target + "connect-cold", {});
+      log("자동 접속 요청 · " + attempt);
+    } catch {
+      log("자동 접속 요청 실패 · " + attempt);
+    }
+  }
   for (;;) {
     try {
-      const current = await output();
+      const current = await output().catch(async (error) => {
+        await tryColdConnect();
+        throw error;
+      });
       const { character: c, text } = current;
       check(c.id === id && c.name === name, "대상 불일치");
+      await tryColdConnect(c);
       const gen = c.connectionGeneration;
       if (adoptGen !== gen) {
         adoptGen = gen;

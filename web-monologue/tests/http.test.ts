@@ -41,6 +41,100 @@ const requestWithHost = (
     request.end(body === undefined ? undefined : JSON.stringify(body));
   });
 
+test("자동 접속은 TCP 연결 전 실패만 재시도하며 수동 끊기와 연결 완료를 존중한다", async () => {
+  const listen = (server: net.Server, port = 0) =>
+    new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", resolve);
+    });
+  const close = (server: net.Server) =>
+    new Promise<void>((resolve) => server.close(() => resolve()));
+  let gameSocket: net.Socket | undefined;
+  let signedIn = false;
+  const mud = net.createServer((socket) => {
+    gameSocket = socket;
+    let buffer = "";
+    const lines: string[] = [];
+    socket.write(iconv.encode("이름을 입력하세요: ", "cp949"));
+    socket.on("data", (chunk) => {
+      buffer += typeof chunk === "string" ? chunk : iconv.decode(chunk, "cp949");
+      let end: number;
+      while ((end = buffer.indexOf("\r\n")) >= 0) {
+        lines.push(buffer.slice(0, end));
+        buffer = buffer.slice(end + 2);
+        if (lines.length === 1) socket.write(iconv.encode("암호를 입력하세요: ", "cp949"));
+        if (lines.length === 2) socket.write(iconv.encode("[리턴을 누르세요]", "cp949"));
+        if (lines.length === 4)
+          signedIn = lines.join("/") === "영문학과/fixture//광장";
+      }
+    });
+  });
+  await listen(mud);
+  const port = (mud.address() as net.AddressInfo).port;
+  await close(mud);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "iyagi-cold-"));
+  const start = async () => {
+    const app = createApp({
+      dataDir, workerPath: "unused", publicDir: path.resolve(__dirname, "../public"),
+      host: "127.0.0.1", port,
+    });
+    await listen(app.server);
+    return app;
+  };
+  let app = await start();
+  const request = (route: string, body?: unknown) => {
+    const host = `127.0.0.1:${(app.server.address() as net.AddressInfo).port}`;
+    return requestWithHost(`http://${host}/api/characters${route}`, host, body);
+  };
+  const until = async (check: () => boolean) => {
+    const deadline = Date.now() + 5000;
+    while (!check()) {
+      if (Date.now() >= deadline) throw Error("접속 상태 변경 시간 초과");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  const englishCharacter = () => app.manager.list().find((c) => c.name === "영문학과")!;
+  const offline = () => !englishCharacter().connected && !englishCharacter().connecting;
+  try {
+    const add = async (name: string) => {
+      const response = await request("", { name, password: "fixture" });
+      assert.equal(response.status, 201);
+      return "/" + JSON.parse(response.text).character.id;
+    };
+    const english = await add("영문학과");
+    const other = await add("심리학과");
+    assert.equal((await request(other + "/connect-cold", {})).status, 409);
+    const before = JSON.parse((await request(english + "/output")).text).character;
+    assert.equal(before.connectionGeneration, 0);
+    assert.equal(before.coldConnectAvailable, true);
+    assert.equal((await request(english + "/disconnect", {})).status, 200);
+    assert.equal((await request(english + "/connect-cold", {})).status, 409);
+
+    await app.close();
+    app = await start();
+    assert.equal((await request(english + "/connect-cold", {})).status, 200);
+    await until(offline);
+    const failed = englishCharacter();
+    assert.equal(failed.connectionGeneration, 1);
+    assert.equal(failed.coldConnectAvailable, true);
+    await listen(mud, port);
+    assert.equal((await request(english + "/connect-cold", {})).status, 200);
+    await until(() => signedIn && englishCharacter().loginState === "ready");
+    assert.equal((await request(english + "/connect-cold", {})).status, 409);
+    gameSocket!.end();
+    await until(offline);
+    const connectedThenClosed = englishCharacter();
+    assert.equal(connectedThenClosed.connectionGeneration, 2);
+    assert.equal(connectedThenClosed.coldConnectAvailable, false);
+    assert.equal((await request(english + "/connect-cold", {})).status, 409);
+  } finally {
+    await app.close();
+    gameSocket?.destroy();
+    if (mud.listening) await close(mud);
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("텍스트 화면 도움말을 UTF-8 Markdown으로 제공한다", async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "iyagi-help-"));
   const app = createApp({
