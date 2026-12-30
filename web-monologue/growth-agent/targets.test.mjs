@@ -9,6 +9,7 @@ import {
   levelPlan,
   masteredOf,
   pickLesson,
+  recoverPrices,
   stageOf,
   table,
 } from "./growth.mjs";
@@ -448,3 +449,23 @@ test("표에 능력치 줄이 정말 없으면 수련하지 않고, 읽지 못�
   assert.deepEqual(r.learned, []);
   assert.equal(r.room, "광장");
 });
+
+// 마지막 다리힘 줄이 도착하다 만 출력. 뒤에 상태 조회 에코가 끼어들어도 그 줄은 끝난 것이 아니다.
+const cutAt = (end) => limitReply.replaceAll("\r", "").split("다리힘 :")[0] + "다리힘 :" + end;
+
+test("시작 가격 복원은 끝까지 도착한 표를 그대로 읽는다", () => {
+  const whole = limitReply.replaceAll("\r", "");
+  const { rows } = table(limitBody);
+  assert.deepEqual(recoverPrices(whole), rows);
+  assert.deepEqual(recoverPrices(whole + "\n> 점수\n"), rows);
+  assert.deepEqual(recoverPrices(cutAt("   250      36148881      3614888\n\n> 점수\n")), rows);
+});
+
+for (const [label, end] of [
+  ["동전 숫자", "   250      36148881      3"],
+  ["\"인간의 한계\"", " 인간의"],
+])
+  test("시작 가격 복원은 마지막 줄이 " + label + " 중간에서 끊긴 표를 버린다", () => {
+    assert.deepEqual(recoverPrices(cutAt(end)), {});
+    assert.deepEqual(recoverPrices(cutAt(end + "\n> 점수\n")), {});
+  });
