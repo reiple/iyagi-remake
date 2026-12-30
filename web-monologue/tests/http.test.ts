@@ -41,7 +41,11 @@ const requestWithHost = (
     request.end(body === undefined ? undefined : JSON.stringify(body));
   });
 
-test("자동 접속은 TCP 연결 전 실패만 재시도하며 수동 끊기와 연결 완료를 존중한다", async () => {
+test("자동 접속은 로그인 전 끊김과 시간 초과를 재시도하며 로그인 성공·거부와 수동 끊기를 존중한다", async (t) => {
+  let flow = "drop";
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback: () => void, delay?: number) =>
+    schedule(callback, flow === "timeout" && delay === 20_000 ? 600 : delay));
   const listen = (server: net.Server, port = 0) =>
     new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -53,6 +57,8 @@ test("자동 접속은 TCP 연결 전 실패만 재시도하며 수동 끊기와
   let signedIn = false;
   const mud = net.createServer((socket) => {
     gameSocket = socket;
+    if (flow === "drop") return socket.end();
+    if (flow === "timeout") return;
     let buffer = "";
     const lines: string[] = [];
     socket.write(iconv.encode("이름을 입력하세요: ", "cp949"));
@@ -63,7 +69,8 @@ test("자동 접속은 TCP 연결 전 실패만 재시도하며 수동 끊기와
         lines.push(buffer.slice(0, end));
         buffer = buffer.slice(end + 2);
         if (lines.length === 1) socket.write(iconv.encode("암호를 입력하세요: ", "cp949"));
-        if (lines.length === 2) socket.write(iconv.encode("[리턴을 누르세요]", "cp949"));
+        if (lines.length === 2)
+          socket.write(iconv.encode(flow === "reject" ? "암호가 틀렸습니다." : "[리턴을 누르세요]", "cp949"));
         if (lines.length === 4)
           signedIn = lines.join("/") === "영문학과/fixture//광장";
       }
@@ -119,13 +126,44 @@ test("자동 접속은 TCP 연결 전 실패만 재시도하며 수동 끊기와
     assert.equal(failed.coldConnectAvailable, true);
     await listen(mud, port);
     assert.equal((await request(english + "/connect-cold", {})).status, 200);
+    await until(offline);
+    assert.equal(englishCharacter().coldConnectAvailable, true);
+    flow = "timeout";
+    assert.equal((await request(english + "/connect-cold", {})).status, 200);
+    await until(() => englishCharacter().connected);
+    assert.equal((await request(english + "/connect-cold", {})).status, 409);
+    await until(offline);
+    assert.equal(englishCharacter().coldConnectAvailable, true);
+
+    flow = "login";
+    assert.equal((await request(english + "/connect-cold", {})).status, 200);
     await until(() => signedIn && englishCharacter().loginState === "ready");
     assert.equal((await request(english + "/connect-cold", {})).status, 409);
     gameSocket!.end();
     await until(offline);
     const connectedThenClosed = englishCharacter();
-    assert.equal(connectedThenClosed.connectionGeneration, 2);
+    assert.equal(connectedThenClosed.connectionGeneration, 4);
     assert.equal(connectedThenClosed.coldConnectAvailable, false);
+    assert.equal((await request(english + "/connect-cold", {})).status, 409);
+
+    await app.close();
+    app = await start();
+    flow = "reject";
+    assert.equal((await request(english + "/connect-cold", {})).status, 200);
+    await until(() => englishCharacter().loginState === "failed");
+    assert.equal(englishCharacter().coldConnectRejected, true);
+    gameSocket!.end();
+    await until(offline);
+    assert.equal(englishCharacter().coldConnectRejected, true);
+    assert.equal((await request(english + "/connect-cold", {})).status, 409);
+
+    await app.close();
+    app = await start();
+    flow = "timeout";
+    assert.equal((await request(english + "/connect-cold", {})).status, 200);
+    await until(() => englishCharacter().connected);
+    assert.equal((await request(english + "/disconnect", {})).status, 200);
+    await until(offline);
     assert.equal((await request(english + "/connect-cold", {})).status, 409);
   } finally {
     await app.close();

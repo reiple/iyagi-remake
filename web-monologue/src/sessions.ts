@@ -39,6 +39,7 @@ type Session = {
   revision: number;
   scriptToken: string;
   coldConnectGeneration?: number;
+  coldConnectRejected?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -173,9 +174,14 @@ export class SessionManager {
       s.status = status;
       s.revision++;
       if (status === "연결됨") {
-        delete s.coldConnectGeneration;
         login.start();
         s.timer = setTimeout(() => {
+          if (connection.generation === s.coldConnectGeneration) {
+            // Preserve the generation so a login timeout can be retried.
+            s.error = "자동 로그인 시간이 초과되었습니다.";
+            connection.socket?.destroy();
+            return;
+          }
           login.manual();
           s.revision++;
         }, 20000);
@@ -207,7 +213,14 @@ export class SessionManager {
         s.error = "자동 로그인 전송에 실패했습니다.";
         login.manual();
       }
-      if (login.state === "ready") clearTimeout(s.timer);
+      if (login.state === "ready") {
+        clearTimeout(s.timer);
+        delete s.coldConnectGeneration;
+      } else if (login.state === "failed" && connection.generation === s.coldConnectGeneration) {
+        clearTimeout(s.timer);
+        delete s.coldConnectGeneration;
+        s.coldConnectRejected = true;
+      }
       if (login.state === "ready" && !s.secret) {
         spell.feed(text);
         s.scores.start(2000);
@@ -242,6 +255,7 @@ export class SessionManager {
       connecting: !!s.connection.socket && !s.connection.connected,
       connectionGeneration: s.connection.generation,
       coldConnectAvailable: this.canColdConnect(s),
+      coldConnectRejected: s.coldConnectRejected === true,
       gameStatus: s.scores.view(),
       inTrainingRoom: s.room.inTrainingRoom,
       connectionStatus: s.status,
@@ -317,6 +331,7 @@ export class SessionManager {
     const s = this.get(id);
     if (s.connection.socket)
       throw Error("이미 접속 중이거나 연결되어 있습니다.");
+    delete s.coldConnectRejected;
     s.error = "";
     s.secret = false;
     this.append(s, "\n[퇴마요새에 접속합니다.]\n");
@@ -331,6 +346,7 @@ export class SessionManager {
     if (!s.connection.connected || s.secret)
       throw Error("서버에 연결하고 비밀 입력을 종료하세요.");
     s.login.confirm();
+    delete s.coldConnectGeneration;
     clearTimeout(s.timer);
     s.revision++;
   }
@@ -471,6 +487,7 @@ export class SessionManager {
     }
     if (!ready) {
       s.login.manual();
+      delete s.coldConnectGeneration;
       clearTimeout(s.timer);
     }
     const recordable = ready && !hidden && !knownSecret;

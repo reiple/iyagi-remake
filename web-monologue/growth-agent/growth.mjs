@@ -4344,28 +4344,32 @@ async function main() {
     );
     return !lapMissing;
   }
-  const coldConnectLimit = 6;
+  const coldConnectDelays = [30_000, 30_000, 90_000, 240_000, 480_000, 960_000];
+  const coldConnectLimit = coldConnectDelays.length;
   let coldConnectAttempts = 0;
-  let nextColdConnectAt = 0;
+  let lastColdConnectAt = -Infinity;
+  let coldConnectRejectedGen;
   async function tryColdConnect(c) {
-    if (!autoConnect) return;
-    if (c?.connectionGeneration === 0 && adoptGen > 0) coldConnectAttempts = 0;
-    if (c && (c.connected || c.connecting || c.loginState !== "offline")) return;
-    if (c?.coldConnectAvailable === false ||
-      (c?.connectionGeneration > 0 && c.coldConnectAvailable !== true)) return;
-    if (Date.now() < nextColdConnectAt || coldConnectAttempts > coldConnectLimit) return;
+    if (c.connectionGeneration === 0 && adoptGen > 0) {
+      coldConnectAttempts = 0;
+      coldConnectRejectedGen = undefined;
+    }
+    if (c.coldConnectRejected === true && c.connectionGeneration !== coldConnectRejectedGen) {
+      coldConnectRejectedGen = c.connectionGeneration;
+      log("자동 접속 포기 · 로그인 거부");
+    }
+    if (c.coldConnectAvailable !== true || c.connected || c.connecting || c.loginState !== "offline") return;
+    if (coldConnectAttempts > coldConnectLimit) return;
     if (coldConnectAttempts === coldConnectLimit) {
       coldConnectAttempts++;
       log("자동 접속 포기 · " + coldConnectLimit + "회 시도");
       return;
     }
+    const now = Date.now();
+    if (now - lastColdConnectAt < coldConnectDelays[coldConnectAttempts]) return;
+    lastColdConnectAt = now;
     coldConnectAttempts++;
-    nextColdConnectAt = Date.now() + 30000;
     const attempt = coldConnectAttempts + "/" + coldConnectLimit;
-    if (c?.coldConnectAvailable !== true) {
-      log("자동 접속 대기 · 웹 모노로그 준비 확인 " + attempt);
-      return;
-    }
     try {
       await api(target + "connect-cold", {});
       log("자동 접속 요청 · " + attempt);
@@ -4375,13 +4379,10 @@ async function main() {
   }
   for (;;) {
     try {
-      const current = await output().catch(async (error) => {
-        await tryColdConnect();
-        throw error;
-      });
+      const current = await output();
       const { character: c, text } = current;
       check(c.id === id && c.name === name, "대상 불일치");
-      await tryColdConnect(c);
+      if (autoConnect) await tryColdConnect(c);
       const gen = c.connectionGeneration;
       if (adoptGen !== gen) {
         adoptGen = gen;
