@@ -685,6 +685,69 @@ test("가는 길에서 호롱불장수를 보면 소지품과 더블백에 호�
   assert(map.passBy.includes("호롱불장수"));
 });
 
+test("호롱불장수의 외침이 섞여도 빈 소지품과 더블백을 확인하고 구입한다", () => {
+  const { witchRooms } = build({});
+  const world = { lampSeller: witchRooms[map.gate + 3], lampSellerChatter: true };
+  const bought = go({ minutes: 20, world });
+  const at = bought.sent.indexOf("호롱불 사");
+  assert.equal(count(bought.sent, "호롱불 사"), 1);
+  assert.deepEqual(bought.sent.slice(at - 2, at), ["소지품", "더블백 속봐"]);
+  assert.equal(bought.memory.lamp.has, true);
+  assert.equal(bought.memory.lamp.last.ok, true);
+
+  const poor = go({ minutes: 20, world: { ...world, lampPoor: true } });
+  assert.equal(count(poor.sent, "호롱불 사"), 1);
+  assert.equal(poor.memory.lamp.last.ok, false);
+  assert.equal(poor.memory.lamp.has ?? false, false);
+});
+
+test("호롱불장수의 외침이 섞여도 보유한 호롱불은 켜고 중복 구입하지 않는다", () => {
+  const { witchRooms } = build({});
+  const world = { lampSeller: witchRooms[map.gate + 3], lampSellerChatter: true };
+  for (const lampItemLine of ["  호롱불 2개\r\n", "2개의\r\n 호롱불\r\n"]) {
+    const carried = go({ minutes: 20, world: { ...world, start: { lamp: true }, lampItemLine } });
+    const light = carried.sent.indexOf("호롱불켜");
+    assert.deepEqual(carried.sent.slice(light, light + 3), ["호롱불켜", "호롱불 버려", "호롱불 가져"]);
+    assert(light >= 0 && light < carried.sent.indexOf("서양이동"));
+    assert.equal(count(carried.sent, "호롱불 사"), 0);
+    assert.equal(carried.memory.lamp.has, true);
+  }
+
+  const stored = go({ minutes: 20, world: { ...world, doubleBag: { 호롱불: 1 } } });
+  assert(stored.timeline.some(([, cmd, room]) => cmd === "더블백 속봐" && room === world.lampSeller));
+  assert.equal(count(stored.sent, "호롱불 사"), 0);
+  assert.equal(stored.memory.lamp.has, true);
+});
+
+test("상태 표시 바로 뒤의 호롱불장수 외침은 호롱불 보유나 구입 성공으로 세지 않는다", () => {
+  const { witchRooms } = build({});
+  const r = go({
+    minutes: 20,
+    world: { lampSeller: witchRooms[map.gate + 3], lampSellerChatter: "afterPrompt", lampPoor: true },
+  });
+  const at = r.sent.indexOf("호롱불 사");
+  assert.equal(count(r.sent, "호롱불 사"), 1);
+  assert.deepEqual(r.sent.slice(at - 2, at), ["소지품", "더블백 속봐"]);
+  assert.equal(r.memory.lamp.last.ok, false);
+  assert.equal(r.memory.lamp.has ?? false, false);
+});
+
+test("같은 줄에서 호롱불장수 외침 앞의 실제 호롱불은 보유로 센다", () => {
+  const { witchRooms } = build({});
+  const r = go({
+    minutes: 20,
+    world: {
+      lampSeller: witchRooms[map.gate + 3],
+      start: { lamp: true },
+      lampItemLine: "1개의 호롱불 [100,200,300] 호롱불장수 : 어두운 밤에도 다닐 수 있는 호롱불 안사시려우?\n",
+    },
+  });
+  const light = r.sent.indexOf("호롱불켜");
+  assert(light >= 0 && light < r.sent.indexOf("서양이동"));
+  assert.equal(count(r.sent, "호롱불 사"), 0);
+  assert.equal(r.memory.lamp.has, true);
+});
+
 test("호롱불이 있으면 떠날 때 켜고, 어두운 방에서는 켜고 다시 보며, 켜도 어두우면 한 번만 더 해 보고 돌아온다", () => {
   const { witchRooms } = build({});
   // 떠날 때 옛 혼잣말과 같은 묶음으로 켠다.
