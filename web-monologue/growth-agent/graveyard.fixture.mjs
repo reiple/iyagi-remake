@@ -64,6 +64,7 @@ const burrow = `1 벌레둥지입구 북2|2 벌레둥지 남1 동3 서14|3 벌�
 //     roadHurtAt: 마녀촌 길의 이 번호 방에 들어가면 체력이 낮다. grabOnLeave { 방: 몹 } 그 방을
 //     처음 떠나려 하면 그 몹이 덤빈다. lampSeller: 이 방에 호롱불장수가 있다. lampPoor면 돈이 모자란다.
 //     lampSellerChatter면 장수의 외침이 소지품과 더블백 응답에도 섞인다. lampItemLine은 소지품의 호롱불 줄을 바꾼다.
+//     lampSellerChatter가 "afterPrompt"면 상태 표시 바로 뒤 같은 줄에 외침이 붙는다.
 //     darkRoom: 이 방(또는 방 목록)은 불을 켜기 전까지 어둡다. darkAlways면 켜도 어둡다. start.lamp: 호롱불을 갖고 시작한다.
 //     start.torch: 관솔불을 갖고 시작하며 값은 남은 횟수다. torchBurnAt: 마녀촌 안 이 이동에서 관솔불이 다 탄다. torchOutAt이면 꺼지기만 한다.
 //     start.fullness가 0이고 weak면 먹기 전까지 "굶주린 나머지"로 이동이 거절된다.
@@ -973,7 +974,8 @@ export function world(options = {}, saved) {
       const chatter = options.lampSellerChatter && state.at === options.lampSeller &&
         ["소지품", "더블백 속봐"].includes(cmd) ? lampPitch : "";
       // 방 화면 안에는 사람과 몹, 물건 줄만 있다. 제목 없는 숲 방도 출구 줄로 화면을 알아본다.
-      return chatter + (/^<<|출구는 /.test(reply) ? noise + reply : reply + noise) + prompt();
+      const body = (/^<<|출구는 /.test(reply) ? noise + reply : reply + noise) + prompt();
+      return options.lampSellerChatter === "afterPrompt" ? body + chatter : chatter + body;
     },
   };
 }

@@ -2473,7 +2473,7 @@ async function main() {
   const lampRetryMs = 5 * 60_000;
   // 소지품과 더블백 응답에 섞인 장수의 말에는 물품 이름도 나온다.
   const hasLamp = (text) =>
-    /호롱불/.test(text.replace(/^[ \t]*호롱불[ \t]*장수[ \t]*:[^\r\n]*|호롱불\s*장수/gm, ""));
+    /호롱불/.test(text.replace(/호롱불[ \t]*장수[ \t]*:[^\r\n]*|호롱불\s*장수/g, ""));
   // 호롱불을 켠다. 옛 혼잣말(혼잣말/2-1.scs 등)은 서양이동 뒤 "호롱불켜|호롱불 버려|호롱불 가져"를
   // 보낸다. 소유자: 켰다가 버리고 다시 주워 켜면 계속 켤 수 있었다. 호롱불이 없으면 false다.
   async function lightLamp(send) {
