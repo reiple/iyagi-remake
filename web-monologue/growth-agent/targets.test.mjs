@@ -383,3 +383,68 @@ test("광장에서 경험치 응답을 다시 물어도 놓치면 웹 모노로�
   assert.equal(r.sent.filter((x) => / 수련$/.test(x))[0], "인내 수련", r.out);
   assert(!r.sent.includes("서양이동"), r.out);
 });
+
+// 2026-12-31 01:11 영문학과 실서버 "수련도" 응답 원문. 지능 380은 숫자 대신 "인간의 한계"로 나온다.
+const limitReply =
+  "\n> 수련도\n\r\n 당신이 가진 경험치: 12285606122\r\n\r\n ------------------------------------------\r\n 특성치  수련도    필요경험치    필요동전수\r\n ------------------------------------------\r\n   힘   :   246      30059125      3005912\r\n 지  능 : 인간의 한계\r\n 인  내 :   300     350000000     35000000\r\n 민첩성 :   340     350000000     35000000\r\n 정확도 :   300     350000000     35000000\r\n 다리힘 :   250      36148881      3614888\r\n ------------------------------------------\r\n\r\n\r\n[40974,13800,4006] ";
+// growth.mjs의 output()처럼 \r을 걷어 낸 본문.
+const limitBody = limitReply.replaceAll("\r", "").slice("\n> 수련도\n".length);
+
+// 체질개선소의 "수련도"만 주어진 표로 바꿔 광장에서 수련을 다녀온다.
+async function visitClinic(goal, board) {
+  const world = game({ room: "사냥터" });
+  const events = [],
+    logs = [];
+  const send = async (cmd, pattern) => {
+    let reply = world.reply(cmd);
+    if (cmd === "소지품") reply = reply.replace("500000개의 동전", "940000000개의 동전");
+    if (world.room === "체질개선소" && (cmd === "수련도" || cmd.endsWith(" 수련")))
+      reply = board(cmd, reply);
+    if (!pattern.test(reply)) throw new CommandFailed(cmd + " 응답 확인 실패");
+    return reply;
+  };
+  await cycle(send, goal, (...a) => logs.push(a), (e) => events.push(e), null, false, async () => {});
+  return {
+    learned: world.sent.filter((x) => x.endsWith(" 수련")),
+    skipped: events.flatMap((e) => e.skipped ?? []),
+    table: logs.find(([name]) => name === "체질개선소")?.[1],
+    room: world.room,
+  };
+}
+
+test("\"인간의 한계\" 줄은 마스터처럼 읽고, 그 밖의 줄은 그대로 읽는다", () => {
+  const { xp, rows } = table(limitBody);
+  assert.equal(xp, 12285606122);
+  assert.deepEqual(rows, {
+    힘: rowOf(246, 30059125, 3005912),
+    지능: { value: 999, cost: 0, coins: 0, master: true },
+    인내: rowOf(300, 350000000, 35000000),
+    민첩성: rowOf(340, 350000000, 35000000),
+    정확도: rowOf(300, 350000000, 35000000),
+    다리힘: rowOf(250, 36148881, 3614888),
+  });
+});
+
+test("지능이 인간의 한계여도 남은 능력치를 수련하고, 마지막 줄 다리힘이 한계에 닿아도 결과를 확인한다", async () => {
+  let board = limitBody;
+  const r = await visitClinic({ 지능: 440, 다리힘: 500 }, (cmd) => {
+    if (cmd === "수련도") return board;
+    board = board
+      .replace("12285606122", String(12285606122 - 36148881))
+      .replace(/다리힘 :.*/, "다리힘 : 인간의 한계");
+    return "다리힘을 수련 하였습니다";
+  });
+  assert.deepEqual(r.skipped, []);
+  assert.deepEqual(r.learned, ["다리힘 수련"]);
+  assert.equal(r.table.지능, "마스터");
+  assert.equal(r.table.다리힘, "마스터");
+  assert.equal(r.room, "광장");
+});
+
+test("표에 능력치 줄이 정말 없으면 수련하지 않고, 읽지 못한 이름을 남긴다", async () => {
+  const board = limitBody.replace(/^ 지 +능 :.*\n/m, "").replace(/^ 인 +내 :.*\n/m, "");
+  const r = await visitClinic({ 힘: 500 }, () => board);
+  assert.deepEqual(r.skipped, ["불완전한 수련도 · 지능, 인내"]);
+  assert.deepEqual(r.learned, []);
+  assert.equal(r.room, "광장");
+});
