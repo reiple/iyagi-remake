@@ -253,6 +253,151 @@ test("회차 결과를 쌓고 연달아 두 번 실패하면 번호를 바꿀 �
   assert.equal(book.runs[0].reason, "체력 저하");
 });
 
+const crowdedStop = "다른 사용자와 3곳 연속 겹침";
+const darkStop = "어두운 방 · 호롱불·관솔불 없음";
+const minute = 60_000;
+const retryView = (book, now) => view(0, 1, { ...ready, witch: book }, stats, now);
+const endHunt = (book, now, result, fault = true) => recordWitch(book, {
+  hunt: true,
+  witch: "회차",
+  fault,
+  result: { complete: false, home: true, returned: "오번", endedAt: now, ...result },
+}, 1, now);
+
+for (const reason of [crowdedStop, darkStop]) {
+  test(`${reason} · 첫 중단은 15분 뒤 다시 출발한다`, () => {
+    const now = 100 * minute;
+    const book = { proof: {} };
+    endHunt(book, now, { reason });
+    assert.match(retryView(book, now).reason, /15분 뒤 다시 갑니다/);
+    const due = (at) => witchDue(0, 1, { ...ready, witch: book }, summit, stats, at);
+    assert.equal(due(now + 15 * minute - 1), null);
+    assert.equal(due(now + 15 * minute), "witchHunt");
+  });
+}
+
+test("두 짧은 대기 사유가 섞여 반복되면 60분을 쉬며 중지하지 않는다", () => {
+  const book = { proof: {} };
+  endHunt(book, 100 * minute, { reason: crowdedStop });
+  for (const [at, reason] of [[115, darkStop], [175, crowdedStop]]) {
+    endHunt(book, at * minute, { reason });
+    assert.match(retryView(book, at * minute).reason, /60분 뒤 다시 갑니다/);
+    assert.equal(retryView(book, (at + 60) * minute).label, "사용");
+  }
+  assert.equal(book.fails ?? 0, 0);
+});
+
+test("짧은 대기 사유가 위험 실패 사이에 있어도 중지하며 완주하면 초기화한다", () => {
+  const book = { proof: {} };
+  for (const [at, reason] of [[100, "체력 저하"], [160, crowdedStop], [175, "도망 · 체력 저하"]]) {
+    endHunt(book, at * minute, { reason });
+  }
+  assert.equal(book.fails, 2);
+  assert.equal(retryView(book, 175 * minute).label, "중지");
+
+  const completed = { proof: {} };
+  endHunt(completed, 100 * minute, { reason: "체력 저하" });
+  endHunt(completed, 160 * minute, { reason: crowdedStop });
+  endHunt(completed, 175 * minute, { complete: true }, false);
+  assert.equal(completed.fails, 0);
+  endHunt(completed, 180 * minute, { reason: darkStop });
+  assert.match(retryView(completed, 180 * minute).reason, /15분 뒤 다시 갑니다/);
+});
+
+test("60분 보류와 중지 횟수는 기존 실패에 같은 기준을 적용한다", () => {
+  const now = 100 * minute;
+  for (const [result, fault, fails] of [
+    [{ reason: crowdedStop, home: false }, true, 1],
+    [{ reason: darkStop, returned: "치료소" }, true, 0],
+    [{ reason: "길 잃음" }, true, 1],
+    [{ reason: "어두운 방 · 관솔불 남은 횟수 없음" }, true, 0],
+    [{ reason: crowdedStop + " 추가 정보" }, true, 1],
+    [{ reason: null }, true, 1],
+  ]) {
+    const book = { proof: {} };
+    endHunt(book, now, result, fault);
+    assert.match(retryView(book, now).reason, /60분 뒤 다시 갑니다/, result.reason);
+    assert.equal(book.fails ?? 0, fails, result.reason);
+    assert.equal(retryView(book, now + 60 * minute).label, "사용", result.reason);
+  }
+  const old = { proof: {}, failedAt: now };
+  assert.match(retryView(old, now).reason, /60분 뒤 다시 갑니다/);
+});
+
+// 26c0198의 recordWitch·witchView 결과. retryAt은 통합 화면에 추가한 표시용 값이다.
+test("일반 회차 결과와 다음 출발 판정은 기준 커밋과 같다", () => {
+  const now = 100 * minute;
+  for (const [reason, home, returned, fault, retries, fails, wait] of [
+    ["체력 저하", true, "오번", true, 0, 1, 60],
+    [null, true, "오번", true, 0, 1, 60],
+    [crowdedStop, false, null, true, 0, 1, 60],
+    [darkStop, true, "치료소", true, 0, 0, 60],
+    ["이동력 부족 · 50", true, "오번", true, 1, 0, 0],
+    ["동 응답 없음 · 실행 여부 불명", true, "오번", true, 1, 0, 0],
+    ["동 응답 확인 실패", true, "오번", true, 1, 0, 0],
+    ["도망을 다시 보냄 · 현재 방 미확인", true, "오번", true, 1, 0, 0],
+    ["접속 끊김", false, null, false, 0, 0, 0],
+    ["수동 조작 감지", false, null, false, 0, 0, 0],
+    ["접속이 바뀌어 위치 기록 무효", false, null, false, 0, 0, 0],
+  ]) {
+    const book = { proof: {} };
+    const run = endHunt(book, now, { reason, home, returned, xp: null, minutes: 1 }, fault);
+    const expectedRun = {
+      at: now, hunt: true, complete: false, home, returned, reason, minutes: 1, xp: null,
+      totalMinutes: undefined, xpPerHour: undefined, kills: undefined, dodged: undefined,
+      strange: undefined, lowHp: undefined, maxHp: undefined,
+      ...(retries && { retry: retries }),
+    };
+    assert.deepEqual(run, expectedRun, reason);
+    assert.deepEqual(book, {
+      proof: {}, runs: [expectedRun], total: { runs: 1, xp: 0, minutes: 0 }, retries,
+      ...(wait && { failedAt: now }), ...(fails && { fails }),
+    }, reason);
+    const { retryAt, ...display } = retryView(book, now);
+    assert.deepEqual(display, {
+      on: true, hunt: true, label: wait ? "보류" : "사용", laps: 0, fails, rate: null,
+      reason: wait ? "지난 회차 실패 · 60분 뒤 다시 갑니다." : "마녀촌에서 회차를 반복합니다.",
+      total: { runs: 1, xp: 0, minutes: 0 }, runs: [expectedRun], result: null,
+    }, reason);
+  }
+});
+
+for (const [reason, home, fault] of [
+  ["이동력 부족 · 50", true, true],
+  ["동 응답 확인 실패", true, true],
+  ["도망을 다시 보냄 · 현재 방 미확인", true, true],
+  ["접속 끊김", false, false],
+  ["수동 조작 감지", false, false],
+  ["접속이 바뀌어 위치 기록 무효", false, false],
+]) {
+  test(`15분 뒤 출발한 회차의 지난 보류를 되살리지 않는다 (${reason})`, () => {
+    const book = { proof: {} };
+    endHunt(book, 100 * minute, { reason: crowdedStop });
+    assert.equal(retryView(book, 115 * minute).label, "사용");
+    endHunt(book, 120 * minute, { reason, home }, fault);
+    assert.equal(book.failedAt, undefined);
+    assert.equal(retryView(book, 120 * minute).label, "사용");
+    endHunt(book, 125 * minute, { reason: darkStop });
+    assert.match(retryView(book, 125 * minute).reason, /15분 뒤 다시 갑니다/);
+  });
+}
+
+test("끊김이나 수동 조작은 이미 유효한 보류 시간을 연장하지 않는다", () => {
+  for (const reason of ["접속 끊김", "수동 조작 감지", "접속이 바뀌어 위치 기록 무효"]) {
+    const old = { proof: {}, failedAt: 100 * minute, fails: 1 };
+    endHunt(old, 110 * minute, { reason, home: false }, false);
+    assert.equal(old.failedAt, 100 * minute);
+    assert.equal(old.fails, 1);
+    assert.match(retryView(old, 110 * minute).reason, /50분 뒤 다시 갑니다/);
+
+    const book = { proof: {} };
+    endHunt(book, 100 * minute, { reason: crowdedStop });
+    endHunt(book, 110 * minute, { reason, home: false }, false);
+    assert.match(retryView(book, 110 * minute).reason, /5분 뒤 다시 갑니다/);
+    assert.equal(retryView(book, 115 * minute).label, "사용");
+  }
+});
+
 // 수련 목표를 모두 채우고 십이지번을 가진 캐릭터. 묘지 시험은 하지 않는다.
 const go = (scenario = {}, extra = {}) =>
   runAgent(
@@ -577,6 +722,17 @@ test("마녀촌에서도 다른 사용자와 세 곳 연속 겹치면 일찍 돌
   const result = r.memory.trial.result;
   assert.equal(result.reason, "다른 사용자와 3곳 연속 겹침", r.out);
   assert.equal(result.home, true);
+});
+
+test("마녀촌 주 사냥에서 겹쳐 복귀하면 실제 보류 시간을 로그에 남긴다", () => {
+  const visitors = Object.fromEntries(stopRooms(3).map((room) => [room, "철수가 서 있다."]));
+  const memory = { ...proven().memory, script: summit, agentStop: "manual-0" };
+  const r = go({ minutes: 30, idle: { file: summit, trail: true }, world: { visitors } }, {
+    witchHunt: "1", memory,
+  });
+  assert.equal(r.memory.witch.runs[0].reason, crowdedStop, r.out);
+  assert.equal(r.memory.witch.runs[0].home, true);
+  assert.match(r.out, /지난 회차 실패 · 15분 뒤 다시 갑니다/);
 });
 
 test("시험 4번의 몹을 공격 목록에 넣고, 몹이 주어인 줄과 그 회차에 싸운 몹은 사용자로 세지 않는다", () => {

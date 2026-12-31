@@ -26,8 +26,9 @@ export const startMovement = 200;
 export const startFullness = 50;
 export const minFullness = 20;
 export const holdMs = 30 * 60_000;
-// 묘지 회차가 실패하면 이 시간 동안 산촌에서 사냥하고, 연달아 실패하면 그만둔다.
+// 회차 실패의 기본 보류 시간이다. 서양 사냥터의 첫 겹침·불 없음 중단은 예외다.
 export const failHoldMs = 60 * 60_000;
+const westShortHoldMs = 15 * 60_000;
 export const maxFails = 2;
 // 광장에서 조회 응답을 놓쳐 묘지 준비를 마치지 못했을 때 다시 준비하는 횟수.
 export const maxPrepRetries = 2;
@@ -47,15 +48,19 @@ export const witchStartMp = 0.9;
 // 떠나 3분 만에 50이 되어 10/118방에서 멈췄다.
 export const witchStartMovement = 0.9;
 // 이동력 부족, 응답 확인 실패, 도착 방 미확인처럼 광장에서 회복하고 다시 가면 되는 중단이다.
-// 광장에 돌아왔으면 실패로 세지 않고 보류 없이 다시 떠난다(연달아 maxRetries번까지).
+// 광장에 돌아왔으면 연달아 maxRetries번까지 실패로 세지 않는다.
 export const recoverable = (reason = "") =>
   /이동력|응답 확인 실패|응답 없음|응답 지연|도착 방 미확인|현재 방 미확인|결과 불명|정신력 회복 제한/.test(
     reason,
   );
 export const maxRetries = 3;
-// 불이 없어 어두운 방을 못 지난 중단. 위험한 실패가 아니므로 중지 횟수에 세지 않고 failHoldMs만
-// 광장에서 기다린다.
+// 불이 없어 어두운 방을 못 지난 중단은 복귀하면 중지 횟수에 세지 않는다.
 export const unlit = (reason = "") => /^어두운 방 · [^\n]*없음$/.test(reason);
+const westShortReasons = new Set([
+  "다른 사용자와 3곳 연속 겹침",
+  "어두운 방 · 호롱불·관솔불 없음",
+]);
+const westFailureHold = (book) => book.benignFails === 1 ? westShortHoldMs : failHoldMs;
 // full이면 마녀촌 출발 기준(정신력 witchStartMp)을 쓴다.
 export function lapGaps(stats, full = false) {
   const gaps = resourceGaps(stats).filter(
@@ -360,7 +365,10 @@ export function witchView(no, hunt, memory, selected, stats, now = Date.now(), k
   const env = westEnv[key];
   const gaps = witchGaps(memory, stats, now, key);
   const held = book.holdAt + holdMs - now;
-  const failed = book.failedAt + failHoldMs - now;
+  const failHold = westFailureHold(book);
+  const failed = book.failedAt + failHold - now;
+  const heldAt = held > 0 && held <= holdMs ? book.holdAt + holdMs : null;
+  const failedAt = failed > 0 && failed <= failHold ? book.failedAt + failHold : null;
   const noKills = key === "cata2" && !book.proof &&
     book.result?.complete && book.result.home && book.result.kills === 0
     ? " 처치 0마리로 주 사냥 증거가 남지 않았습니다."
@@ -370,7 +378,7 @@ export function witchView(no, hunt, memory, selected, stats, now = Date.now(), k
       ? ["진행 중", "마치면 확인된 길이나 오번으로 광장에 돌아옵니다."]
       : !no && !hunt
         ? ["꺼짐", env + "_TRIAL 번호를 지정하면 한 바퀴를 한 번 시험합니다."]
-        : held > 0 && held <= holdMs
+        : heldAt !== null
           ? [
               "보류",
               `${book.holdReason ?? "준비를 마치지 못함"} · ${Math.ceil(held / 60_000)}분 뒤 다시 봅니다.`,
@@ -388,7 +396,7 @@ export function witchView(no, hunt, memory, selected, stats, now = Date.now(), k
                         "중지",
                         `${westNames[key]} 회차가 ${maxFails}번 연달아 실패했습니다. 다시 하려면 ${env}_HUNT 번호를 바꾸세요.`,
                       ]
-                    : failed > 0 && failed <= failHoldMs
+                    : failedAt !== null
                       ? ["보류", `지난 회차 실패 · ${Math.ceil(failed / 60_000)}분 뒤 다시 갑니다.`]
                       : ["사용", westNames[key] + "에서 회차를 반복합니다."];
   return {
@@ -396,6 +404,7 @@ export function witchView(no, hunt, memory, selected, stats, now = Date.now(), k
     hunt: !!hunt,
     label,
     reason,
+    ...(label === "보류" && { retryAt: heldAt ?? failedAt }),
     laps: book.laps ?? 0,
     fails: book.fails ?? 0,
     rate: witchRate(book),
@@ -443,16 +452,30 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
   // 몹을 모두 지나쳐 처치 0인 완주는 사냥할 수 있다는 증거가 아니다.
   if (r.complete && r.home && r.returned !== "치료소" && r.kills > 0)
     book.proof ??= { at: now, no: trial.witch, hunt: !!trial.hunt };
-  // 광장에 돌아온 복구 가능한 중단은 실패로 세지 않고 보류 없이 다시 떠난다. 시험이면 같은
-  // 번호를 다시 쓴다.
-  if (trial.fault && r.home && r.returned !== "치료소" && recoverable(r.reason) && (book.retries ?? 0) < maxRetries) {
+  // 광장에 돌아온 복구 가능한 중단은 실패로 세지 않는다. 시험이면 같은 번호를 다시 쓴다.
+  const normalHome = r.home && r.returned !== "치료소";
+  const retry = trial.fault && normalHome && recoverable(r.reason) && (book.retries ?? 0) < maxRetries;
+  if (retry) {
     book.retries = (book.retries ?? 0) + 1;
     run.retry = book.retries;
     if (!trial.hunt && book.no === trial.witch) delete book.no;
+  } else book.retries = 0;
+  if (!trial.hunt) return run;
+  if (retry || (!trial.fault && !(r.complete && r.home))) {
+    // 기존 보류는 유지하고, 복구나 접속 중단으로 끝난 새 회차에서 지난 보류만 정리한다.
+    if (book.benignFails && now >= book.failedAt + westFailureHold(book)) {
+      delete book.benignFails;
+      delete book.failedAt;
+    }
     return run;
   }
-  book.retries = 0;
-  if (!trial.hunt) return run;
+  const safeStop = trial.fault && !r.complete && normalHome && !trial.fled && !trial.dead;
+  if (safeStop && westShortReasons.has(r.reason)) {
+    book.benignFails = (book.benignFails ?? 0) + 1;
+    book.failedAt = now;
+    return run;
+  }
+  delete book.benignFails;
   if (trial.fault && r.home && unlit(r.reason)) {
     book.failedAt = now;
     return run;

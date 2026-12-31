@@ -1731,6 +1731,7 @@ async function main() {
     if (book.stopped && ((hunt && book.stopped !== hunt) || unfair)) {
       delete book.stopped;
       delete book.failedAt;
+      delete book.benignFails;
       book.fails = 0;
     }
   }

@@ -155,6 +155,16 @@ test("마녀촌 중지와 보류 시각, 동전 대기를 계획에 담는다", 
   assert.equal(waits.failHold, failHoldMs);
 });
 
+test("통합 화면은 에이전트의 보류 종료 시각을 사용한다", () => {
+  const retryAt = now + 15 * 60_000;
+  const held = summarize(computing, {
+    agent: agent({ witch: { on: true, label: "보류", reason: "15분 뒤 다시 갑니다", retryAt } }),
+    memory: { id: computing.id, witch: { failedAt: now } },
+    web: web(),
+  }, now);
+  assert.equal(held.hunt[0].at, retryAt);
+});
+
 test("phase를 활동으로 나눈다", () => {
   assert.equal(activityOf("복귀 대기"), "사냥");
   assert.equal(activityOf("복귀 중", "광장 복귀 · 영기 교환과 수련 시작"), "수련");
