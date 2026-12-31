@@ -54,12 +54,13 @@ export const recoverable = (reason = "") =>
     reason,
   );
 export const maxRetries = 3;
-// 불이 없어 어두운 방을 못 지난 중단은 광장에 정상 복귀하면 중지 횟수에 세지 않는다.
+// 불이 없어 어두운 방을 못 지난 중단은 복귀하면 중지 횟수에 세지 않는다.
 export const unlit = (reason = "") => /^어두운 방 · [^\n]*없음$/.test(reason);
 const westShortReasons = new Set([
   "다른 사용자와 3곳 연속 겹침",
   "어두운 방 · 호롱불·관솔불 없음",
 ]);
+const westFailureHold = (book) => book.benignFails === 1 ? westShortHoldMs : failHoldMs;
 // full이면 마녀촌 출발 기준(정신력 witchStartMp)을 쓴다.
 export function lapGaps(stats, full = false) {
   const gaps = resourceGaps(stats).filter(
@@ -364,7 +365,7 @@ export function witchView(no, hunt, memory, selected, stats, now = Date.now(), k
   const env = westEnv[key];
   const gaps = witchGaps(memory, stats, now, key);
   const held = book.holdAt + holdMs - now;
-  const failHold = book.benignFails === 1 ? westShortHoldMs : failHoldMs;
+  const failHold = westFailureHold(book);
   const failed = book.failedAt + failHold - now;
   const heldAt = held > 0 && held <= holdMs ? book.holdAt + holdMs : null;
   const failedAt = failed > 0 && failed <= failHold ? book.failedAt + failHold : null;
@@ -453,19 +454,21 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
     book.proof ??= { at: now, no: trial.witch, hunt: !!trial.hunt };
   // 광장에 돌아온 복구 가능한 중단은 실패로 세지 않는다. 시험이면 같은 번호를 다시 쓴다.
   const normalHome = r.home && r.returned !== "치료소";
-  if (trial.fault && normalHome && recoverable(r.reason) && (book.retries ?? 0) < maxRetries) {
+  const retry = trial.fault && normalHome && recoverable(r.reason) && (book.retries ?? 0) < maxRetries;
+  if (retry) {
     book.retries = (book.retries ?? 0) + 1;
     run.retry = book.retries;
     if (!trial.hunt && book.no === trial.witch) delete book.no;
-    if (trial.hunt) {
+  } else book.retries = 0;
+  if (!trial.hunt) return run;
+  if (retry || (!trial.fault && !(r.complete && r.home))) {
+    // 기존 보류는 유지하고, 복구나 접속 중단으로 끝난 새 회차에서 지난 보류만 정리한다.
+    if (book.benignFails && now >= book.failedAt + westFailureHold(book)) {
       delete book.benignFails;
-      if (/응답 없음|응답 지연|응답 확인 실패|도망|길 잃/.test(r.reason)) book.failedAt = now;
+      delete book.failedAt;
     }
     return run;
   }
-  book.retries = 0;
-  if (!trial.hunt) return run;
-  if (!trial.fault && !r.complete && r.home) return run; // 출발 전 준비 보류
   const safeStop = trial.fault && !r.complete && normalHome && !trial.fled && !trial.dead;
   if (safeStop && westShortReasons.has(r.reason)) {
     book.benignFails = (book.benignFails ?? 0) + 1;
@@ -473,12 +476,11 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
     return run;
   }
   delete book.benignFails;
-  if (safeStop && unlit(r.reason)) {
+  if (trial.fault && r.home && unlit(r.reason)) {
     book.failedAt = now;
     return run;
   }
   if (trial.fault) {
-    run.failed = true;
     book.fails = (book.fails ?? 0) + 1;
     book.failedAt = now;
     if (book.fails >= maxFails) book.stopped = hunt;
@@ -486,9 +488,6 @@ export function recordWitch(book, trial, hunt, now = Date.now()) {
     book.fails = 0;
     book.laps = (book.laps ?? 0) + 1;
     delete book.failedAt;
-  } else if (!r.home) {
-    // 접속이 바뀌거나 수동으로 넘겨받은 회차는 종전처럼 중지 횟수에 세지 않는다.
-    book.failedAt = now;
   }
   return run;
 }
