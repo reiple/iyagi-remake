@@ -129,7 +129,9 @@ function huntPlan(agent, memory, now) {
     const book = memory?.[key] ?? {};
     let at = null;
     if (view.label === "보류")
-      at = [book.holdAt + waits.hold, book.failedAt + waits.failHold].find((t) => t > now) ?? null;
+      at = view.retryAt !== undefined
+        ? (view.retryAt > now ? view.retryAt : null)
+        : [book.holdAt + waits.hold, book.failedAt + waits.failHold].find((t) => t > now) ?? null;
     // 진행 중인 방은 서쪽 사냥터 중 그 회차를 도는 곳에만 붙는다.
     plans.push({
       site,

@@ -253,6 +253,81 @@ test("회차 결과를 쌓고 연달아 두 번 실패하면 번호를 바꿀 �
   assert.equal(book.runs[0].reason, "체력 저하");
 });
 
+const crowdedStop = "다른 사용자와 3곳 연속 겹침";
+const darkStop = "어두운 방 · 호롱불·관솔불 없음";
+const minute = 60_000;
+const retryView = (book, now) => view(0, 1, { ...ready, witch: book }, stats, now);
+const endHunt = (book, now, result, fault = true) => recordWitch(book, {
+  hunt: true,
+  witch: "회차",
+  fault,
+  result: { complete: false, home: true, returned: "오번", endedAt: now, ...result },
+}, 1, now);
+
+for (const reason of [crowdedStop, darkStop]) {
+  test(`${reason} · 첫 중단은 15분 뒤 다시 출발한다`, () => {
+    const now = 100 * minute;
+    const book = { proof: {} };
+    endHunt(book, now, { reason });
+    assert.match(retryView(book, now).reason, /15분 뒤 다시 갑니다/);
+    const due = (at) => witchDue(0, 1, { ...ready, witch: book }, summit, stats, at);
+    assert.equal(due(now + 15 * minute - 1), null);
+    assert.equal(due(now + 15 * minute), "witchHunt");
+  });
+}
+
+test("두 짧은 대기 사유가 섞여 반복되면 60분을 쉬며 중지하지 않는다", () => {
+  const book = { proof: {} };
+  endHunt(book, 100 * minute, { reason: crowdedStop });
+  for (const [at, reason] of [[115, darkStop], [175, crowdedStop]]) {
+    endHunt(book, at * minute, { reason });
+    assert.match(retryView(book, at * minute).reason, /60분 뒤 다시 갑니다/);
+    assert.equal(retryView(book, (at + 60) * minute).label, "사용");
+  }
+  assert.equal(book.fails ?? 0, 0);
+});
+
+test("짧은 대기 사유가 위험 실패 사이에 있어도 중지하며 완주하면 초기화한다", () => {
+  const book = { proof: {} };
+  for (const [at, reason] of [[100, "체력 저하"], [160, crowdedStop], [175, "도망 · 체력 저하"]]) {
+    endHunt(book, at * minute, { reason });
+  }
+  assert.equal(book.fails, 2);
+  assert.equal(retryView(book, 175 * minute).label, "중지");
+
+  const completed = { proof: {} };
+  endHunt(completed, 100 * minute, { reason: "체력 저하" });
+  endHunt(completed, 160 * minute, { reason: crowdedStop });
+  endHunt(completed, 175 * minute, { complete: true }, false);
+  assert.equal(completed.fails, 0);
+  endHunt(completed, 180 * minute, { reason: darkStop });
+  assert.match(retryView(completed, 180 * minute).reason, /15분 뒤 다시 갑니다/);
+});
+
+test("허용 목록 밖의 사유와 광장 복귀 미확인, 치료소 복귀 및 옛 상태는 60분 쉰다", () => {
+  const now = 100 * minute;
+  for (const [result, fault, fails] of [
+    [{ reason: crowdedStop, home: false }, true, 1],
+    [{ reason: darkStop, returned: "치료소" }, true, 1],
+    [{ reason: "접속 끊김", home: false }, false, 0],
+    [{ reason: "동 응답 없음 · 실행 여부 불명" }, true, 0],
+    [{ reason: "동 응답 확인 실패" }, true, 0],
+    [{ reason: "도망을 다시 보냄 · 현재 방 미확인" }, true, 0],
+    [{ reason: "길 잃음" }, true, 1],
+    [{ reason: "어두운 방 · 관솔불 남은 횟수 없음" }, true, 0],
+    [{ reason: crowdedStop + " 추가 정보" }, true, 1],
+    [{ reason: null }, true, 1],
+  ]) {
+    const book = { proof: {} };
+    endHunt(book, now, result, fault);
+    assert.match(retryView(book, now).reason, /60분 뒤 다시 갑니다/, result.reason);
+    assert.equal(book.fails ?? 0, fails, result.reason);
+    assert.equal(retryView(book, now + 60 * minute).label, "사용", result.reason);
+  }
+  const old = { proof: {}, failedAt: now };
+  assert.match(retryView(old, now).reason, /60분 뒤 다시 갑니다/);
+});
+
 // 수련 목표를 모두 채우고 십이지번을 가진 캐릭터. 묘지 시험은 하지 않는다.
 const go = (scenario = {}, extra = {}) =>
   runAgent(
@@ -577,6 +652,17 @@ test("마녀촌에서도 다른 사용자와 세 곳 연속 겹치면 일찍 돌
   const result = r.memory.trial.result;
   assert.equal(result.reason, "다른 사용자와 3곳 연속 겹침", r.out);
   assert.equal(result.home, true);
+});
+
+test("마녀촌 주 사냥에서 겹쳐 복귀하면 실제 보류 시간을 로그에 남긴다", () => {
+  const visitors = Object.fromEntries(stopRooms(3).map((room) => [room, "철수가 서 있다."]));
+  const memory = { ...proven().memory, script: summit, agentStop: "manual-0" };
+  const r = go({ minutes: 30, idle: { file: summit, trail: true }, world: { visitors } }, {
+    witchHunt: "1", memory,
+  });
+  assert.equal(r.memory.witch.runs[0].reason, crowdedStop, r.out);
+  assert.equal(r.memory.witch.runs[0].home, true);
+  assert.match(r.out, /지난 회차 실패 · 15분 뒤 다시 갑니다/);
 });
 
 test("시험 4번의 몹을 공격 목록에 넣고, 몹이 주어인 줄과 그 회차에 싸운 몹은 사용자로 세지 않는다", () => {

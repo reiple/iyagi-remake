@@ -1726,11 +1726,13 @@ async function main() {
     book.links ??= [];
     // 불이 없어 연달아 실패한 것만으로 중지된 기록(2026-12-23 전산학과)은 푼다. 불 없음은 이제
     // 실패로 세지 않는다(recordWitch).
-    const unfair =
-      book.runs?.length >= maxFails && book.runs.slice(0, maxFails).every((r) => unlit(r.reason));
+    const unfair = book.runs?.length >= maxFails && book.runs.slice(0, maxFails).every(
+      (r) => r.hunt !== false && !r.failed && r.home !== false && r.returned !== "치료소" && unlit(r.reason),
+    );
     if (book.stopped && ((hunt && book.stopped !== hunt) || unfair)) {
       delete book.stopped;
       delete book.failedAt;
+      delete book.benignFails;
       book.fails = 0;
     }
   }
